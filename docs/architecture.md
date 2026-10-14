@@ -223,7 +223,7 @@ window.__ModuleLoader__.load({
    成员运行时与门禁执行器（`src/runtime/`）、工具面与插件入口（`src/tools/` + `src/index.ts`，15 个 `factory_*` 工具）、
    Web 状态路由（`src/web/`）、驾驶舱客户端（`src/client/` → `lib/client.js`）、
    `/factory` 命令与验证工具链（`scripts/verify.mjs` / `scripts/doctor.mjs` / `scripts/check-docs.mjs` / `compatibility.json`）
-   均已就位：`pnpm build` exit 0、`node scripts/verify.mjs` 67/67、`pnpm run doctor:install` 8/8，
+   均已就位：`pnpm build` exit 0、`node scripts/verify.mjs` 67/67、`pnpm run doctor:install` 9/9，
    且在 headless profile（`dsh factory-rehearsal`）里实测激活、`factory_plan` 真实落盘。
    仍未做的事：**多进程协调**（见第 1 条）。操作者向的用法手册已落地：[usage.md](usage.md)
    （15 个工具 / 状态模型 / 五类门禁 / 打回循环 / 人工审批点 / 故障排查）；能力边界见 [limitations.md](limitations.md)。
@@ -243,7 +243,7 @@ window.__ModuleLoader__.load({
 | M4 | 真实成员执行（子代理生命周期 / 兼容缝 / 工具面收窄） | ✅ `src/runtime/`（9 模块 4534 行：`members` / `compat` / `tool-surface` / `provider-guard` / `commands` / `gates-runner` / `scheduler` / `testing` / `index`）。**已核实到什么程度**：离线 harness（79 项）用真实 `defineTool` 定义 + mock subagents 跑通 spawn→首轮投递→报告→回收与六态派发决策；headless profile 里实测的是**插件激活 + `factory_plan` 真实落盘**（staged 阶段不创建子会话，所以真实 spawn 仍待在带成员的端到端里复核） |
 | M5 | 门禁执行器（`script` / `dod` 真跑 + 打回闭环 + 人工审批） | ✅ 判定侧（`domain/gates.ts` / `domain/dod.ts`，`verify.mjs` C/D 区全绿）+ 执行侧 `runtime/gates-runner.ts`（模板白名单 + 超时 + **拒绝执行即未达标**）。**已核实到什么程度**：离线 harness 覆盖 checklist/keyword 打回（failGoto 回退 + round+1 + 邮箱整改清单 + steer 唤醒）、`humanApproval` 挂起与确认后复用证据、轮次用尽升级、无执行器时脚本门禁绝不通过；**未做**：真实工作区里跑 `pytest` / `npm run build` 这类命令的端到端 |
 | M6 | Web 面板（状态路由 + 快照投影 + 客户端槽位） | ✅ 客户端面板已打包为 `lib/client.js`（`pnpm run doctor:install` 第 4 项验证 closure-factory 注册）；host 状态路由 `src/web/`（`/plugins/code-factory/state`，只读、防穿越）已落地，无 webServer 的 composition 里降级为不注册 |
-| M7 | 打包 / 兼容矩阵 / README / 验证工具链 | ✅ `scripts/verify.mjs`（2467 行，`node scripts/verify.mjs` → 67/67 exit 0）、`scripts/doctor.mjs`（327 行，8 项自检，`pnpm run doctor:install` → 8/8 exit 0）、`scripts/check-docs.mjs`（文档数字强制同步；行数口径=编辑器语义，见脚本头部）、`compatibility.json`（140 行）、README/README_ZH/本文件；[usage.md](usage.md)（操作者手册：15 个工具 / 状态模型 / 五类门禁 / 打回循环 / 人工审批点 / 故障排查） |
+| M7 | 打包 / 兼容矩阵 / README / 验证工具链 | ✅ `scripts/verify.mjs`（2467 行，`node scripts/verify.mjs` → 67/67 exit 0）、`scripts/doctor.mjs`（549 行，9 项自检，`pnpm run doctor:install` → 9/9 exit 0）、`scripts/check-docs.mjs`（文档数字强制同步；行数口径=编辑器语义，见脚本头部）、`compatibility.json`（140 行）、README/README_ZH/本文件；[usage.md](usage.md)（操作者手册：15 个工具 / 状态模型 / 五类门禁 / 打回循环 / 人工审批点 / 故障排查） |
 
 ---
 

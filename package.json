@@ -3,15 +3,20 @@
   "version": "0.1.0",
   "description": "Code Factory for DeepSeek Harness: an opinionated software-team pipeline (role registry / task router / stage gates / DoD) driving durable sub-agent members, with a full-width cockpit panel in the Web GUI",
   "license": "MIT",
+  "author": "alex_bug",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
+  "bin": {
+    "dsh-code-factory-doctor": "scripts/doctor.mjs"
+  },
   "exports": {
     ".": {
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
     },
     "./client": {
+      "types": "./types/client.d.ts",
       "default": "./lib/client.js"
     },
     "./cordis.patch.yml": "./cordis.patch.yml",
@@ -24,7 +29,10 @@
     "cordis.patch.yml",
     "compatibility.json",
     "README.md",
-    "README_ZH.md"
+    "README_ZH.md",
+    "LICENSE",
+    "types",
+    "scripts/doctor.mjs"
   ],
   "keywords": [
     "dsh",
@@ -59,30 +67,35 @@
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.client.json && tsdown -c tsdown.config.ts && node scripts/check-bundle.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit",
     "check:bundle": "node scripts/check-bundle.mjs",
+    "check:pack": "node scripts/check-pack.mjs",
     "test:self": "node scripts/check-docs-selftest.mjs",
+    "test:self:pack": "node scripts/check-pack-selftest.mjs",
     "verify": "node scripts/verify.mjs",
     "check:docs": "node scripts/check-docs.mjs",
     "check:docs:strict": "node scripts/check-docs.mjs --strict",
     "check:docs:concurrent": "node scripts/check-docs.mjs --concurrent",
-    "doctor:install": "node scripts/doctor.mjs"
+    "doctor:install": "node scripts/doctor.mjs",
+    "release:check": "pnpm run typecheck && pnpm run verify && pnpm run check:docs:strict && pnpm run test:self && pnpm run test:self:pack && pnpm run doctor:install && pnpm run check:pack",
+    "prepack": "pnpm run build",
+    "prepublishOnly": "pnpm run release:check"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.2",
-    "@deepseek-ai/dsh-agent": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-api-session-controller": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-client-connection": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-client-locale": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-client-ui-chat": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-client-ui-conversation": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-client-ui-layout": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-client-ui-sidebar-right": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-client-ui-slots": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-commands": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-llm": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-session": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-subagent": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-system-prompt": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-tools": "0.2.0-rc.2",
+    "@deepseek-ai/dsh-agent": "^0.2.0-rc.2",
+    "@deepseek-ai/dsh-api-session-controller": "^0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-connection": "^0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-locale": "^0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-chat": "^0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-conversation": "^0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-layout": "^0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-sidebar-right": "^0.2.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-slots": "^0.2.0-rc.2",
+    "@deepseek-ai/dsh-commands": "^0.2.0-rc.2",
+    "@deepseek-ai/dsh-llm": "^0.2.0-rc.2",
+    "@deepseek-ai/dsh-session": "^0.2.0-rc.2",
+    "@deepseek-ai/dsh-subagent": "^0.2.0-rc.2",
+    "@deepseek-ai/dsh-system-prompt": "^0.2.0-rc.2",
+    "@deepseek-ai/dsh-tools": "^0.2.0-rc.2",
     "@deepseek-ai/schemastery": "^3.18.2",
     "react": "^18.2.0"
   },

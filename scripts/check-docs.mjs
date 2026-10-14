@@ -474,6 +474,21 @@ const CLAIMS = [
     expect: () => [V.doctorPass, V.doctorChecks],
   },
   {
+    // The runbook's copy-paste block carried a stale 8/8 while every table said
+    // 8/8 — it only became wrong when doctor grew a ninth check, and no rule was
+    // anchored on this shape. Same hole H6 found in the README status paragraph.
+    id: 'doctor ratio (E2E runbook command)',
+    files: [DOCS.e2e],
+    re: /doctor:install\s+# 必须 (\d+)\/(\d+)/g,
+    expect: () => [V.doctorPass, V.doctorChecks],
+  },
+  {
+    id: 'doctor ratio (E2E runbook criterion)',
+    files: [DOCS.e2e],
+    re: /判定：doctor (\d+)\/(\d+)/g,
+    expect: () => [V.doctorPass, V.doctorChecks],
+  },
+  {
     id: 'compatibility.json lines (architecture M7)',
     files: [DOCS.architecture],
     re: /`compatibility\.json`（(\d+) 行）/g,
@@ -959,6 +974,16 @@ const STALE = [
   { id: 'store lines 2260', tokens: ['4 模块 2260 行'], now: `${MODULES.store.lines}` },
   { id: 'domain lines 2664', tokens: ['7 模块 2664 行'], now: `${MODULES.domain.lines}` },
   { id: 'verify sections A–E only', tokens: ['A 路由 / B 流水线 / C 门禁 / D DoD / E store）'], now: `A–${V.verifySectionList.at(-1)}` },
+  {
+    // Doctor went 8 → 9 checks when it learned to name the tree the runtime
+    // loads. The old literal survived in four sentence shapes, and only three of
+    // them had a CLAIMS rule anchored — the runbook's copy-paste block and its
+    // pass criterion went stale in silence. Banned outright so the next shape
+    // nobody thought to anchor is still caught by the scan.
+    id: 'doctor checks 8',
+    tokens: ['8/8', '8-8'],
+    now: `${V.doctorPass}/${V.doctorChecks}`,
+  },
 ]
 
 /**

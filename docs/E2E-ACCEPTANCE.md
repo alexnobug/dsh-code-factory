@@ -26,7 +26,7 @@
 
 | # | 门槛 | 判定命令（在仓库根 `dsh-code-factory\` 下跑） | 本次快照（须复跑） |
 |---|---|---|---|
-| G1 | 宿主入口已落地：`src/index.ts` 存在并产出 `lib/index.js` | `pnpm run doctor:install` → 第 2 项 `host bundle lib/index.js exists` 必须是 OK（即 **8/8**） | ✅ **已满足**：实测 **8/8**，exit 0 |
+| G1 | 宿主入口已落地：`src/index.ts` 存在并产出 `lib/index.js` | `pnpm run doctor:install` → 第 2 项 `host bundle lib/index.js exists` 必须是 OK（即 **9/9**） | ✅ **已满足**：实测 **9/9**，exit 0 |
 | G2 | 构建链路绿 | `pnpm build` → exit 0；`lib/index.js` 与 `lib/client.js` 都存在 | ✅ exit 0；两个产物均存在 |
 | G3 | 离线验证绿 | `node scripts/verify.mjs` → `SUCCESS: 67/67` | ✅ `SUCCESS: 67/67`，exit 0（A–I 九个分区） |
 | G4 | `factory_*` 工具已注册（`src/tools/` 落地并接线） | 会话里能看到/调用 `factory_plan` | ✅ `src/tools/`（5 模块，15 个 `defineTool`：12 队长 + 3 成员）已接线到 `src/index.ts`；headless profile 实测可调用 |
@@ -147,7 +147,7 @@ Get-ChildItem $backup -Recurse -File | Select-Object FullName, Length |
 ```powershell
 cd D:\DSH-Desktop\code-factory\dsh-code-factory
 pnpm build                  # 必须 exit 0，并产出 lib/index.js + lib/client.js
-pnpm run doctor:install     # 必须全绿（8/8）；任何一项失败 → 立即停手，不要安装
+pnpm run doctor:install     # 必须全绿（9/9）；任何一项失败 → 立即停手，不要安装
 
 # 装进 profile：dsh 的 plugin 子命令是 pnpm 直通（实测 dsh plugin --profile desktop ls 可跑通）
 dsh plugin --profile desktop add D:\DSH-Desktop\code-factory\dsh-code-factory
@@ -270,7 +270,7 @@ dsh --profile web --dump-config | Select-String -Pattern 'code-factory'     # �
 - **操作**：装好后**完全退出并重启 DSH Desktop**；打开 GUI；在会话里随便问一句。
 - **预期观察**：GUI 正常出现（不是白屏）；没有插件激活错误；`/` 列表里有 `factory`。
 - **判定依据**（全部满足才算通过）：
-  1. `cd D:\DSH-Desktop\code-factory\dsh-code-factory; pnpm run doctor:install` → **8/8**（第 2 项
+  1. `cd D:\DSH-Desktop\code-factory\dsh-code-factory; pnpm run doctor:install` → **9/9**（第 2 项
      `host bundle lib/index.js exists` OK）；
   2. 浏览器 DevTools Console 无红色错误、无 "plugin failed / cannot resolve profile bundle" 字样；
   3. 会话可用（能正常收发一条消息）。
@@ -546,11 +546,11 @@ $s = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | Conver
 1. **装 + 起**（前置 G1/G2）：
    ```powershell
    cd D:\DSH-Desktop\code-factory\dsh-code-factory
-   pnpm run doctor:install                 # 必须 8/8
+   pnpm run doctor:install                 # 必须 9/9
    dsh plugin --profile desktop add D:\DSH-Desktop\code-factory\dsh-code-factory
    # 完全重启 DSH Desktop → GUI 正常、Console 无错误、/ 列表里有 factory
    ```
-   判定：doctor 8/8 + GUI 可用 + `/factory` 可发现。
+   判定：doctor 9/9 + GUI 可用 + `/factory` 可发现。
 2. **规划不落子**：`/factory 做一个带登录的电商后端` → 回报任务类型/编制/阶段；
    `$s.phase -eq 'staged'`、成员 `sessionId` 全空、会话目录数不变。
    判定：**零子会话**。
@@ -606,7 +606,7 @@ $s = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | Conver
 | 客户端槽位 | `src/client/index.tsx` | `main`(key `code-factory`) / `sidebar.panellist`(order 60) / `conversation.chat.turnTail`(order 50) |
 | 侧栏条目只渲染 glyph | `src/client/FactoryCockpit.tsx`（`FactorySidebarEntry`） | 只输出 `<span class="cf-entry-icon">`，无 `<button>` |
 | 斜杠命令与 source kind | `src/command.ts` | 单命名空间 `/factory <目标>`；`source.kind = 'code-factory-command'` |
-| 离线验证现状 | `pnpm build` / `node scripts/verify.mjs` / `pnpm run doctor:install` / `node scripts/check-docs.mjs` | 实测：verify exit 0 / 67-67 绿（A–I）；doctor exit 0 / 8-8 绿；build exit 0；check-docs exit 0（文档数字与工具实测一致） |
+| 离线验证现状 | `pnpm build` / `node scripts/verify.mjs` / `pnpm run doctor:install` / `node scripts/check-docs.mjs` | 实测：verify exit 0 / 67-67 绿（A–I）；doctor exit 0 / 9-9 绿；build exit 0；check-docs exit 0（文档数字与工具实测一致） |
 | 环境变量 | `Get-ChildItem env:` | `DSH_HOME` / `DSH_PROFILE` / `DSH_PROFILE_DIR` / `DSH_SESSION_ID` / `DSH_WEB_URL` |
 | 状态路由在本机 desktop 上返回 404 | `Invoke-WebRequest http://127.0.0.1:19387/plugins/code-factory/state` | `404 未找到`（**desktop 还没安装本插件**，不是实现缺失；`src/web/` 已落地并接线，安装后按 §3 场景 8 判定 200 + 快照） |
 | 本文的只读片段可跑 | `Get-FileHash` 三文件 / 会话 slug 发现 | 返回 12 位短哈希；slug `--D-DSH-Desktop-code-factory--` |

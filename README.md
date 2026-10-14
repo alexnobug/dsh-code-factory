@@ -57,7 +57,7 @@ dsh plugin --profile desktop add D:\path\to\dsh-code-factory     # local path fo
 Then restart DSH (or reload the profile) and confirm the bundle line is mounted:
 
 ```bash
-dsh --profile desktop --dump-config      # expect a `code-factory` line
+dsh plugin --profile desktop ls          # expect a `dsh-code-factory` line
 ```
 
 The bundle patch ([cordis.patch.yml](cordis.patch.yml)) registers the plugin as `dsh-code-factory` and
@@ -70,7 +70,7 @@ pnpm install
 pnpm typecheck      # tsc -p tsconfig.json --noEmit  &&  tsc -p tsconfig.client.json --noEmit
 pnpm build          # host: tsc → lib/   client: tsc → lib/client/ → tsdown → lib/client.js
 pnpm verify         # L1 offline self-check: scripts/verify.mjs (67 checks, 9 sections)
-pnpm run doctor:install   # installation doctor: scripts/doctor.mjs (8 checks)
+pnpm run doctor:install   # installation doctor: scripts/doctor.mjs (9 checks)
 ```
 
 ⚠️ Use the **`run`** form for the doctor (`pnpm run doctor:install`): invoking a script named *doctor*
@@ -82,7 +82,7 @@ Measured on this refresh (re-run the commands to re-check):
 | Command | Result | Notes |
 |---|---|---|
 | `node scripts/verify.mjs` | ✅ exit 0 — 67/67 green (A–I: routing / pipeline / gates / DoD / store / lock / harness / stranded recovery / planner decisions) | Subject under test is the compiled `lib/domain` + `lib/store`; offline, no host, no network |
-| `pnpm run doctor:install` | ✅ exit 0 — 8/8 | Installation face: node engine, `lib/index.js`, `lib/client.js`, closure-factory registration, bundle patch, name match, `compatibility.json`, 17/17 peer packages |
+| `pnpm run doctor:install` | ✅ exit 0 — 9/9 | Installation face: node engine, `lib/index.js`, `lib/client.js`, closure-factory registration, bundle patch, name match, `compatibility.json`, 17/17 peer packages, and one identifiable copy of this plugin across every installed profile |
 | `pnpm build` | ✅ exit 0 — `tsc` host → `tsc` client → `tsdown` | Rebuilds `lib/` (host output) and `lib/client.js` (closure-factory bundle) |
 | `node scripts/check-docs.mjs` | ✅ exit 0 — every documented number matches its source | Guards the numbers above from drifting again (see below) |
 
@@ -191,7 +191,7 @@ docs/               API contract, role/pipeline spec, architecture, E2E acceptan
   15 `factory_*` tools), the prompt section (`src/prompt/`, 3 modules, wired at order 118), the HTTP state
   route (`src/web/`, 2 modules), the cockpit client (`src/client/`, 5 modules → `lib/client.js`) and the
   `/factory` command. Verification: `pnpm build` exit 0, `node scripts/verify.mjs` 67/67, `pnpm run
-  doctor:install` 8/8, `node scripts/check-docs.mjs` (every number in these docs). Still open: multi-process
+  doctor:install` 9/9, `node scripts/check-docs.mjs` (every number in these docs). Still open: multi-process
   coordination (see above). The operator's manual has since landed: [docs/usage.md](docs/usage.md)
   (two-phase protocol, 15 tools, state model, gate types, rework loop, human-approval points,
   troubleshooting); capability boundaries are in [docs/limitations.md](docs/limitations.md).
