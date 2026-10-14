@@ -132,10 +132,16 @@ const REQUIRED = [
   'package/README_ZH.md',
   'package/LICENSE',
   'package/types/client.d.ts',
-  // The one script that IS published: the installed copy must be able to answer
-  // "is this installation loadable?" without a source checkout. See FORBIDDEN
-  // below for the mirror-image rule that keeps the dev-only scripts out.
+  // The two scripts that ARE published. doctor.mjs answers "is this installation
+  // loadable?"; profile-backup.mjs answers "can I get back to a known-good
+  // profile?" — both questions are asked by whoever installed the package, on a
+  // machine that has no source checkout. See FORBIDDEN below for the
+  // mirror-image rule that keeps every other script out.
   'package/scripts/doctor.mjs',
+  'package/scripts/profile-backup.mjs',
+  // The rollback runbook itself. It used to live in docs/, which is not
+  // published, so the people who needed it could not read it (report item B4).
+  'package/ROLLBACK.md',
 ]
 
 /** Paths that must NEVER ship, each with the reason a reviewer needs. */
@@ -143,8 +149,8 @@ const FORBIDDEN = [
   [/^package\/lib\/client\//, 'lib/client/** is the tsc intermediate the bundler READS; it is not a published entry'],
   [/\.map$/, 'source maps are excluded by `files`; shipping them would break the `!**/*.map` contract'],
   [
-    /^package\/scripts\/(?!doctor\.mjs$)/,
-    'only scripts/doctor.mjs ships (it is the `bin` entry, and the installed copy must be able to self-check); every other script is dev-only — verify/check-docs read src/, docs/ and the checkout layout that a profile install does not have',
+    /^package\/scripts\/(?!doctor\.mjs$)(?!profile-backup\.mjs$)/,
+    'only scripts/doctor.mjs and scripts/profile-backup.mjs ship (a `bin` entry and the rollback tool an operator needs on a machine with no checkout); every other script is dev-only — verify/check-docs read src/, docs/ and the checkout layout that a profile install does not have',
   ],
   [/^package\/src\//, 'src/ is not published; the tarball ships build output only'],
   [/^package\/node_modules\//, 'node_modules must never be packed'],

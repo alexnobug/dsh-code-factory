@@ -31,8 +31,10 @@
     "README.md",
     "README_ZH.md",
     "LICENSE",
+    "ROLLBACK.md",
     "types",
-    "scripts/doctor.mjs"
+    "scripts/doctor.mjs",
+    "scripts/profile-backup.mjs"
   ],
   "keywords": [
     "dsh",
@@ -75,7 +77,10 @@
     "check:docs:strict": "node scripts/check-docs.mjs --strict",
     "check:docs:concurrent": "node scripts/check-docs.mjs --concurrent",
     "doctor:install": "node scripts/doctor.mjs",
-    "release:check": "pnpm run typecheck && pnpm run verify && pnpm run check:docs:strict && pnpm run test:self && pnpm run test:self:pack && pnpm run doctor:install && pnpm run check:pack",
+    "backup": "node scripts/profile-backup.mjs backup",
+    "backup:verify": "node scripts/profile-backup.mjs verify",
+    "backup:drill": "node scripts/profile-backup.mjs drill",
+    "release:check": "pnpm run typecheck && pnpm run verify && pnpm run check:docs:strict && pnpm run test:self && pnpm run test:self:pack && pnpm run doctor:install && pnpm run backup:drill && pnpm run check:pack",
     "prepack": "pnpm run build",
     "prepublishOnly": "pnpm run release:check"
   },

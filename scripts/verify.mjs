@@ -1056,11 +1056,135 @@ try {
     assert.equal(existsSync(store.archiveDir(created.id)), false)
     assert.equal(await store.remove(created.id, { archived: true }), false, 'removing twice must be a no-op')
   })
+
+  /*
+   * B3. A mailbox that only ever grows makes every read cost the whole history.
+   * These two checks pin the bound from both sides: the file stops growing, and
+   * the bounded read still returns exactly what a full read would have returned.
+   *
+   * They get their own factory because E7 archives and removes the first one.
+   */
+  const mailFactory = await store.create({
+    brief: 'mailbox bound probe',
+    taskType: 'script_tool',
+    pipeline: 'lightweight',
+    captainSessionId: 'session-verify-mailbox',
+    members: ['pm', 'dev', 'qa'],
+    stages: [...D.stageIds('lightweight')],
+  })
+
+  await checkAsync('E8 a mailbox rotates at its bound: unread stays live, consumed is archived', async () => {
+    const filler = 'x'.repeat(4096)
+    const sent = []
+    for (let index = 0; index < 80; index += 1) {
+      sent.push(await store.mail(mailFactory.id, { from: 'captain', to: 'qa', content: `${filler}#${index}` }))
+    }
+    // Mark the older two thirds consumed: rotation archives exactly those.
+    await store.markRead(mailFactory.id, 'qa', sent.slice(0, 60).map((message) => message.id))
+    // One more append is what crosses the byte bound and triggers the rotation.
+    const last = await store.mail(mailFactory.id, { from: 'captain', to: 'qa', content: `${filler}#tail` })
+
+    const archive = store.mailboxArchiveFile(mailFactory.id, 'qa')
+    assert.equal(existsSync(archive), true, 'the rotated generation was never written')
+    const live = store.mailboxFile(mailFactory.id, 'qa')
+    const liveSize = statSync(live).size
+    // 80 × ~4 KiB would be ~330 KiB with no bound; the live file must be small.
+    assert.equal(liveSize < 4 * 1024 * 1024, true, `the live mailbox is still unbounded: ${liveSize} bytes`)
+    assert.equal(liveSize < statSync(archive).size, true, 'the archive is not the larger side after rotation')
+
+    // A rotated file must never be mistaken for a member's inbox: only `qa` has
+    // ever been written to, so `['qa']` proves the `.jsonl.1` archive is invisible
+    // to inboxKeys() rather than being parsed as a recipient named `qa.jsonl`.
+    assert.deepEqual(await store.inboxKeys(mailFactory.id), ['qa'], 'the archive leaked into inboxKeys()')
+
+    const remaining = await store.readMailbox(mailFactory.id, 'qa')
+    assert.equal(remaining.length >= 21, true, `rotation dropped unconsumed messages: ${remaining.length} left`)
+    assert.equal(
+      remaining.every((message) => message.readAt === undefined),
+      true,
+      'a consumed message survived in the live file',
+    )
+    assert.equal(remaining[remaining.length - 1].id, last.id, 'the newest message is not the last live line')
+
+    // listUnread and a bounded read agree with the live file.
+    const unread = await store.listUnread(mailFactory.id, 'qa')
+    assert.equal(unread.length, remaining.length, 'listUnread disagrees with readMailbox after rotation')
+    assert.equal((await store.readMailbox(mailFactory.id, 'qa', { limit: 5 })).length, 5)
+
+    // The archived generation is still readable as data, not as a mailbox.
+    const archivedText = readFileSync(archive, 'utf8')
+    assert.equal(archivedText.split('\n').filter((line) => line.trim() !== '').length >= 60, true)
+    assert.equal(archivedText.includes(sent[0].id), true, 'the oldest consumed message was not archived')
+  })
+
+  await checkAsync('E9 a bounded mailbox read returns exactly what a full read returns', async () => {
+    for (const limit of [1, 2, 7, 19, 20, 21, 1000]) {
+      const full = await store.readMailbox(mailFactory.id, 'qa')
+      const expected = full.slice(Math.max(0, full.length - limit))
+      const bounded = await store.readMailbox(mailFactory.id, 'qa', { limit })
+      assert.deepEqual(
+        bounded.map((message) => message.id),
+        expected.map((message) => message.id),
+        `limit:${limit} disagreed with a full read`,
+      )
+      const unreadFull = await store.readMailbox(mailFactory.id, 'qa', { unreadOnly: true })
+      const unreadExpected = unreadFull.slice(Math.max(0, unreadFull.length - limit))
+      const unreadBounded = await store.listUnread(mailFactory.id, 'qa', { limit })
+      assert.deepEqual(
+        unreadBounded.map((message) => message.id),
+        unreadExpected.map((message) => message.id),
+        `unreadOnly limit:${limit} disagreed with a full read`,
+      )
+    }
+    // A limit of 0 is a legal request and must not be treated as "no limit".
+    assert.deepEqual(await store.readMailbox(mailFactory.id, 'qa', { limit: 0 }), [])
+  })
+
+  await checkAsync('E10 the cockpit feed bounds how many inboxes it reads, and says so', async () => {
+    // A full team is 11 roles plus `captain`; go past that so the bound engages.
+    const recipients = Array.from({ length: S.MAILBOX_FEED_MAX_INBOXES + 3 }, (_, index) => `probe-${index}`)
+    for (const [index, recipient] of recipients.entries()) {
+      await store.mail(mailFactory.id, {
+        from: 'captain',
+        to: recipient,
+        content: `probe ${recipient}`,
+        ts: 1_000 + index,
+      })
+    }
+    const keys = await store.inboxKeys(mailFactory.id)
+    assert.equal(keys.length >= S.MAILBOX_FEED_MAX_INBOXES + 3, true, 'the probe inboxes were not created')
+
+    const warnings = []
+    const feed = await store.readAllMessages(mailFactory.id, {
+      limit: 5,
+      onWarning: (warning) => warnings.push(warning),
+    })
+    assert.equal(feed.length, 5, 'the feed did not honour its limit')
+    assert.equal(warnings.length, 1, 'the feed pruned inboxes without reporting it')
+    assert.equal(warnings[0].code, 'mailbox-feed-pruned')
+    assert.match(warnings[0].message, /most recently written and skipped \d+/, 'the warning must name the drop')
+
+    // Below the bound nothing is pruned and nothing is reported.
+    const small = await store.create({
+      brief: 'small feed probe',
+      taskType: 'script_tool',
+      pipeline: 'lightweight',
+      captainSessionId: 'session-verify-feed',
+      members: ['pm', 'dev', 'qa'],
+      stages: [...D.stageIds('lightweight')],
+    })
+    await store.mail(small.id, { from: 'captain', to: 'pm', content: 'one' })
+    await store.mail(small.id, { from: 'pm', to: 'captain', content: 'two' })
+    const quiet = []
+    const complete = await store.readAllMessages(small.id, { onWarning: (warning) => quiet.push(warning) })
+    assert.equal(complete.length, 2, 'a small feed lost messages')
+    assert.deepEqual(quiet, [], 'a small feed reported a prune it did not do')
+  })
 } finally {
   await rm(tmpRoot, { recursive: true, force: true })
 }
 
-check('E8 the temp workspace is cleaned up (no leftovers)', () => {
+check('E11 the temp workspace is cleaned up (no leftovers)', () => {
   assert.equal(existsSync(tmpRoot), false, `temp workspace still on disk: ${tmpRoot}`)
 })
 
@@ -1678,6 +1802,27 @@ check('G1 no checkAsync(...) verdict escaped the summary (every call site is awa
  * so anything measured here is structurally blind to them. (This bit for real —
  * the floor read 45 of 67 and failed on the first run.)
  */
+
+/*
+ * B4: rollback used to be a claim. The runbook described a backup that wrote
+ * checksums; what was on disk was five copied files and no manifest, and the
+ * directory the runbook named did not exist. `scripts/profile-backup.mjs` is the
+ * missing half, and this check runs its self-test, which asserts that a
+ * corrupted byte, a deleted file, an added file, a tampered manifest and a
+ * missing seal are each caught and named — and that a restore refuses a backup
+ * that no longer verifies. Without a check like this the tool would be one more
+ * untested script that only looks like a safety net.
+ */
+check('G2 the rollback tool catches every way a backup can be wrong (drill)', () => {
+  const result = spawnSync(process.execPath, [join(repoRoot, 'scripts', 'profile-backup.mjs'), 'drill'], {
+    encoding: 'utf8',
+  })
+  const out = `${result.stdout ?? ''}${result.stderr ?? ''}`
+  assert.equal(result.status, 0, `profile-backup drill failed:\n${out}`)
+  assert.match(out, /all \d+ stages behaved as designed/, 'the drill must report its stage count')
+  const failed = out.split('\n').filter((one) => one.includes('[FAIL]'))
+  assert.deepEqual(failed, [], `drill stages failed:\n${failed.join('\n')}`)
+})
 
 /* ------------------------ H. stranded recovery & executor verdict (t21) ---- */
 

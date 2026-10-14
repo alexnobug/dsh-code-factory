@@ -104,6 +104,63 @@ export const DEFAULT_STATE_DIR = '.code-factory'
 /** Prefix of the lock key handed to `withFactoryLock`. */
 export const FACTORY_LOCK_PREFIX = 'factory:'
 
+/* ------------------------------------------------------- mailbox bounds (B3) */
+
+/**
+ * Rotate a mailbox once its live file exceeds this many bytes.
+ *
+ * The live file is what {@link FactoryStore.readMailbox} and
+ * {@link FactoryStore.listUnread} parse on every call, so this is the number that
+ * decides whether a long-running factory stays cheap to read.
+ */
+export const MAILBOX_MAX_BYTES = 256 * 1024
+/** Rotate a mailbox once its live file exceeds this many lines. */
+export const MAILBOX_MAX_LINES = 2000
+/**
+ * Hard ceiling for one rotated generation (`<key>.jsonl.1`).
+ *
+ * Rotated content is append-only until this cap, after which the oldest lines are
+ * dropped. Consumed history is exactly the part it is safe to lose, and dropping
+ * it here is what keeps the whole mailbox bounded rather than merely smaller.
+ */
+export const MAILBOX_ARCHIVE_MAX_BYTES = 4 * 1024 * 1024
+/**
+ * Suffix appended AFTER `.jsonl` for the rotated generation.
+ *
+ * Deliberately not `<key>.1.jsonl`: {@link FactoryStore.inboxKeys} selects by
+ * `endsWith('.jsonl')`, so a suffix that starts with a dot would make every
+ * archive look like a member's inbox. `<key>.jsonl.1` cannot match.
+ */
+export const MAILBOX_ARCHIVE_SUFFIX = '.1'
+/**
+ * Floor for a bounded tail read of one mailbox.
+ *
+ * A tail read is only a win if it starts far enough back to contain the newest
+ * `limit` messages; this floor covers a few hundred typical JSONL lines.
+ */
+export const MAILBOX_TAIL_FLOOR_BYTES = 64 * 1024
+/** Per-message byte budget used to size a bounded tail read. */
+export const MAILBOX_LINE_BUDGET_BYTES = 2048
+/**
+ * Above this many inboxes, the cockpit feed reads only the most recently written
+ * ones instead of all of them.
+ *
+ * A full team is 11 roles plus `captain`, so no healthy factory ever reaches this
+ * number — it only engages on a factory whose directory accumulated inboxes over
+ * a long life, and it reports itself when it does.
+ */
+export const MAILBOX_FEED_MAX_INBOXES = 12
+/**
+ * Smallest possible serialised mailbox line, in bytes.
+ *
+ * `{"id":"","from":"","to":"","content":"","ts":0}` is 45 bytes, so any file whose
+ * size is below `MAILBOX_MAX_LINES × this` provably holds fewer than
+ * `MAILBOX_MAX_LINES` lines. That turns the per-append rotation check into a
+ * single `stat` for every mailbox that is nowhere near its bound, instead of a
+ * whole-file read on the hot append path.
+ */
+export const MAILBOX_MIN_LINE_BYTES = 40
+
 /* ------------------------------------------------------------------ errors */
 
 /** A store-level failure: unreadable target, refused clobber, failed archive… */
@@ -398,6 +455,14 @@ export interface FeedReadOptions {
   /** Only messages nobody has read yet. */
   readonly unreadOnly?: boolean
   readonly onMalformedLine?: MalformedLineHandler
+  /**
+   * Observe the feed's own bounds.
+   *
+   * The feed prunes which inboxes it reads once a factory has more of them than a
+   * full team could produce; a caller that cannot see that happen cannot tell a
+   * complete feed from a bounded one.
+   */
+  readonly onWarning?: WarningHandler
 }
 
 /* --------------------------------------------------------------- internals */
@@ -560,6 +625,16 @@ export class FactoryStore {
     const file = path.join(dir, `${this.mailboxKey(key)}.jsonl`)
     assertInside(dir, file, `mailbox for ${JSON.stringify(key)}`)
     return file
+  }
+
+  /**
+   * `<root>/<factoryId>/inbox/<sanitizedKey>.jsonl.1` — the rotated generation.
+   *
+   * The mailbox path is built first, so this inherits its containment proof and
+   * cannot escape the inbox directory even for a hostile key.
+   */
+  mailboxArchiveFile(factoryId: string, key: string): string {
+    return `${this.mailboxFile(factoryId, key)}${MAILBOX_ARCHIVE_SUFFIX}`
   }
 
   /** `<root>/<factoryId>/artifacts.json`. */
@@ -943,6 +1018,7 @@ export class FactoryStore {
     const file = this.mailboxFile(id, input.to)
     await this.primitives.mkdir(path.dirname(file), { recursive: true })
     await this.primitives.appendFile(file, `${JSON.stringify(message)}\n`, { encoding: 'utf8', flag: 'a' })
+    await this.rotateMailboxIfNeeded(id, input.to)
     return message
   }
 
@@ -951,9 +1027,48 @@ export class FactoryStore {
    *
    * Malformed lines are skipped and reported to `onMalformedLine` (per-call, then
    * the store default): a single corrupt line never makes a factory unreadable.
+   *
+   * When `limit` is set the read is answered from the **tail** of the file
+   * whenever the tail alone can prove the answer: the newest `limit` messages of
+   * a chronological file are the last `limit` lines, and the newest `limit`
+   * unread messages are the last `limit` unread lines. If the tail turns out to
+   * be too small to contain that many, the whole file is read instead — the fast
+   * path is an optimisation, never an approximation.
    */
   async readMailbox(factoryId: string, key: string, options: MailboxReadOptions = {}): Promise<FactoryMessage[]> {
     const file = this.mailboxFile(factoryId, key)
+    const limit = options.limit
+    const bounded = limit !== undefined && Number.isFinite(limit) && limit >= 0
+
+    const finish = (messages: FactoryMessage[]): FactoryMessage[] => {
+      if (!bounded) return messages
+      return messages.length > limit ? messages.slice(messages.length - limit) : messages
+    }
+
+    if (bounded && limit > 0 && this.primitives.readTail) {
+      const budget = Math.max(MAILBOX_TAIL_FLOOR_BYTES, limit * MAILBOX_LINE_BUDGET_BYTES)
+      let tail: string | undefined
+      try {
+        tail = await this.primitives.readTail(file, budget)
+      } catch (error) {
+        if (isNotFound(error)) return []
+        // A tail read is an optimisation: any failure falls back to a full read
+        // rather than failing the call. The public failure mode stays the same.
+        tail = undefined
+      }
+      if (tail !== undefined) {
+        // The slice may begin mid-line. Dropping everything before the first
+        // newline loses at most one partial line, and only when the message that
+        // line belongs to is outside the requested window anyway.
+        const whole = tail.startsWith('{') || tail.startsWith('\ufeff') ? tail : tail.slice(tail.indexOf('\n') + 1)
+        const parsed = this.parseMailboxLines(file, whole, options.onMalformedLine)
+          .map((entry) => entry.message)
+          .filter((message): message is FactoryMessage => message !== undefined)
+          .filter((message) => options.unreadOnly !== true || message.readAt === undefined)
+        if (parsed.length >= limit) return finish(parsed)
+      }
+    }
+
     let text: string
     try {
       text = await this.readText(file)
@@ -965,11 +1080,7 @@ export class FactoryStore {
       .map((entry) => entry.message)
       .filter((message): message is FactoryMessage => message !== undefined)
     if (options.unreadOnly === true) messages = messages.filter((message) => message.readAt === undefined)
-    const limit = options.limit
-    if (limit !== undefined && Number.isFinite(limit) && limit >= 0 && messages.length > limit) {
-      messages = messages.slice(messages.length - limit)
-    }
-    return messages
+    return finish(messages)
   }
 
   /** Messages nobody has consumed yet. */
@@ -997,24 +1108,75 @@ export class FactoryStore {
   /**
    * Every message of every inbox, oldest first — the cockpit's live feed.
    * `limit` keeps the newest N (still returned oldest-first).
+   *
+   * Two bounds keep this from degenerating on a long-lived factory: each inbox is
+   * read through {@link readMailbox}'s tail path, and once a factory has more
+   * inboxes than a full team could produce the feed reads only the most recently
+   * written ones. The prune is reported, never silent.
    */
   async readAllMessages(factoryId: string, options: FeedReadOptions = {}): Promise<FactoryMessage[]> {
     const keys = await this.inboxKeys(factoryId)
+    const limit = options.limit
+    const bounded = limit !== undefined && Number.isFinite(limit) && limit >= 0
+    const selected = await this.feedInboxKeys(factoryId, keys, options.onWarning)
     const collected: FactoryMessage[] = []
-    for (const key of keys) {
+    for (const key of selected) {
       collected.push(
         ...(await this.readMailbox(factoryId, key, {
           unreadOnly: options.unreadOnly,
           onMalformedLine: options.onMalformedLine,
+          ...(bounded ? { limit: limit + 1 } : {}),
         })),
       )
     }
     collected.sort((a, b) => a.ts - b.ts)
-    const limit = options.limit
-    if (limit !== undefined && Number.isFinite(limit) && limit >= 0 && collected.length > limit) {
-      return collected.slice(collected.length - limit)
-    }
+    if (bounded && collected.length > limit) return collected.slice(collected.length - limit)
     return collected
+  }
+
+  /**
+   * Choose which inboxes the feed reads.
+   *
+   * Below {@link MAILBOX_FEED_MAX_INBOXES} every inbox is read, which is the
+   * correct answer. Above it the most recently written ones win — an inbox nobody
+   * has appended to in a long time cannot hold the newest feed entries — and the
+   * drop is reported through the warning sink.
+   */
+  private async feedInboxKeys(
+    factoryId: string,
+    keys: readonly string[],
+    onWarning?: WarningHandler,
+  ): Promise<readonly string[]> {
+    if (keys.length <= MAILBOX_FEED_MAX_INBOXES) return keys
+    const stamped: { key: string; mtimeMs: number }[] = []
+    for (const key of keys) {
+      let mtimeMs = 0
+      try {
+        const info = await this.primitives.stat(this.mailboxFile(factoryId, key))
+        mtimeMs = info.mtimeMs ?? 0
+      } catch (error) {
+        // An inbox we cannot stat is kept (0 sorts last but is never dropped for
+        // being unreadable) — losing messages to a permissions error would be
+        // exactly the silent failure this bound exists to avoid.
+        if (!isNotFound(error)) stamped.push({ key, mtimeMs: Number.POSITIVE_INFINITY })
+        continue
+      }
+      stamped.push({ key, mtimeMs })
+    }
+    stamped.sort((a, b) => b.mtimeMs - a.mtimeMs)
+    const kept = stamped.slice(0, MAILBOX_FEED_MAX_INBOXES).map((entry) => entry.key)
+    const dropped = stamped.length - kept.length
+    if (dropped > 0) {
+      this.reportWarning(
+        onWarning ?? this.warningHandler,
+        'mailbox-feed-pruned',
+        `factory ${factoryId} has ${stamped.length} inboxes; the feed read the ${kept.length} most recently written and skipped ${dropped} (${stamped
+          .slice(MAILBOX_FEED_MAX_INBOXES)
+          .map((entry) => entry.key)
+          .join(', ')})`,
+      )
+    }
+    return kept
   }
 
   /**
@@ -1232,6 +1394,117 @@ export class FactoryStore {
       )
     }
     return sanitized
+  }
+
+  /**
+   * Report a non-fatal store condition through the store-level warning sink.
+   *
+   * Used by the mailbox bound: rotation and feed pruning are normal outcomes of a
+   * long-lived factory, and a caller that never hears about them cannot tell a
+   * bounded mailbox from a truncated one.
+   */
+  private warnStore(code: string, message: string): void {
+    this.reportWarning(this.warningHandler, code, message)
+  }
+
+  /**
+   * Rotate one mailbox when it has outgrown its bounds.
+   *
+   * Consumed messages (`readAt` set) are the ones that only history needs, so they
+   * move to `<key>.jsonl.1`, oldest first, which is itself capped at
+   * {@link MAILBOX_ARCHIVE_MAX_BYTES}. Everything still unconsumed stays live.
+   *
+   * A mailbox can also be over the line cap while *every* line is unconsumed
+   * (a factory nobody ever read from). Past {@link MAILBOX_MAX_LINES} the newest
+   * lines are kept and the rest are archived, and the drop is reported: at that
+   * point the only bounded behaviour is to drop the oldest, and doing it silently
+   * would be the actual defect.
+   */
+  private async rotateMailboxIfNeeded(factoryId: string, key: string): Promise<void> {
+    const file = this.mailboxFile(factoryId, key)
+
+    /*
+     * The append path calls this on every message, so it must be cheap in the
+     * common case. A file below the provable line floor is returned on the stat
+     * alone — see MAILBOX_MIN_LINE_BYTES for why that inference is sound.
+     */
+    let size: number
+    try {
+      size = (await this.primitives.stat(file)).size
+    } catch (error) {
+      if (isNotFound(error)) return
+      throw new FactoryStoreError(`cannot rotate mailbox ${file}: ${describeError(error)}`)
+    }
+    const provablyUnderLineCap = size < MAILBOX_MAX_LINES * MAILBOX_MIN_LINE_BYTES
+    if (size <= MAILBOX_MAX_BYTES && provablyUnderLineCap) return
+
+    let text: string
+    try {
+      text = await this.readText(file)
+    } catch (error) {
+      if (isNotFound(error)) return
+      throw new FactoryStoreError(`cannot rotate mailbox ${file}: ${describeError(error)}`)
+    }
+
+    const entries = this.parseMailboxLines(file, text)
+    if (size <= MAILBOX_MAX_BYTES && entries.length <= MAILBOX_MAX_LINES) return
+
+    const consumed = entries.filter((entry) => entry.message?.readAt !== undefined)
+    let live = entries.filter((entry) => entry.message?.readAt === undefined)
+    let overflow: MailboxLine[] = []
+    if (live.length > MAILBOX_MAX_LINES) {
+      overflow = live.slice(0, live.length - MAILBOX_MAX_LINES)
+      live = live.slice(live.length - MAILBOX_MAX_LINES)
+    }
+
+    const archived = [...consumed, ...overflow]
+    if (archived.length > 0) await this.appendToArchive(factoryId, key, archived)
+    // Write even when nothing remains: an empty live file is the point of the
+    // rotation, and leaving the old bytes in place would undo it.
+    await this.writeText(file, live.length === 0 ? '' : `${live.map((entry) => entry.raw).join('\n')}\n`)
+
+    if (overflow.length > 0) {
+      this.warnStore(
+        'mailbox-overflow',
+        `mailbox ${key} of factory ${factoryId} held ${entries.length} lines with nothing consumed; kept the newest ${live.length} and archived ${overflow.length} older ones`,
+      )
+    }
+  }
+
+  /**
+   * Append lines to the rotated generation, trimming the oldest when it is full.
+   *
+   * The trim is computed in one pass over the byte sizes rather than by repeated
+   * string slicing, so appending to a 4 MiB archive does not become quadratic.
+   */
+  private async appendToArchive(factoryId: string, key: string, entries: readonly MailboxLine[]): Promise<void> {
+    if (entries.length === 0) return
+    const archive = this.mailboxArchiveFile(factoryId, key)
+    let existing = ''
+    try {
+      existing = await this.readText(archive)
+    } catch (error) {
+      if (!isNotFound(error)) {
+        throw new FactoryStoreError(`cannot read mailbox archive ${archive}: ${describeError(error)}`)
+      }
+    }
+    const lines = existing === '' ? [] : existing.split(/\r?\n/).filter((line) => line.trim() !== '')
+    for (const entry of entries) lines.push(entry.raw)
+
+    const sizes = lines.map((line) => Buffer.byteLength(line, 'utf8') + 1)
+    let total = sizes.reduce((sum, size) => sum + size, 0)
+    let start = 0
+    while (total > MAILBOX_ARCHIVE_MAX_BYTES && start < lines.length - 1) {
+      total -= sizes[start]
+      start += 1
+    }
+    await this.writeText(archive, `${lines.slice(start).join('\n')}\n`)
+    if (start > 0) {
+      this.warnStore(
+        'mailbox-archive-trimmed',
+        `mailbox archive ${key}.jsonl${MAILBOX_ARCHIVE_SUFFIX} of factory ${factoryId} reached its ${MAILBOX_ARCHIVE_MAX_BYTES}-byte cap; dropped the ${start} oldest consumed line(s)`,
+      )
+    }
   }
 
   private reportWarning(handler: WarningHandler | undefined, code: string, message: string, error?: unknown): void {

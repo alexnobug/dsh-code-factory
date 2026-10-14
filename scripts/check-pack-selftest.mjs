@@ -67,14 +67,15 @@ const patch = (from, to) => {
 // whitelist still produced 74 entries with package/LICENSE present. So the
 // interesting mutation is an entry npm does NOT protect, whose absence must be
 // reported by BOTH the required-entry rule and the exports-target rule.
-const FILE_TYPES = '    "LICENSE",\n    "types",\n'
-const FILE_DOCTOR = '    "scripts/doctor.mjs"\n'
+const FILE_TYPES = '    "types",\n'
+const FILE_DOCTOR = '    "scripts/doctor.mjs",\n'
+const FILE_ROLLBACK = '    "ROLLBACK.md",\n'
 const FILE_CLIENT_NEGATION = '    "!lib/client/**",\n'
 const CLIENT_TYPES = '      "types": "./types/client.d.ts",'
 
 try {
   // A. a published entry dropped from the file list (npm does not protect this)
-  patch(FILE_TYPES, '    "LICENSE",\n')
+  patch(FILE_TYPES, '')
   const a = run('A: types/ removed from files[]')
   expect(a.status === 1, 'a dropped published entry exits 1')
   expect(a.out.includes('package/types/client.d.ts'), 'the missing entry is named')
@@ -93,12 +94,21 @@ try {
   expect(c.status === 1, 'a dangling exports target exits 1')
   expect(c.out.includes('does not exist in the checkout'), 'the dangling target is named')
 
-  // E. the dev-only scripts start shipping alongside the one that must
-  patch(FILE_DOCTOR, '    "scripts/doctor.mjs",\n    "scripts/verify.mjs"\n')
+  // E. the dev-only scripts start shipping alongside the two that must
+  patch(FILE_DOCTOR, '    "scripts/doctor.mjs",\n    "scripts/verify.mjs",\n')
   const e = run('E: a dev-only script added to files[]')
   expect(e.status === 1, 'publishing verify.mjs exits 1')
   expect(e.out.includes('package/scripts/verify.mjs'), 'the offending packed path is named')
-  expect(e.out.includes('only scripts/doctor.mjs ships'), 'the reason distinguishes the one script that may ship')
+  expect(
+    e.out.includes('only scripts/doctor.mjs and scripts/profile-backup.mjs ship'),
+    'the reason distinguishes the scripts that may ship',
+  )
+
+  // F. the rollback runbook stops being published
+  patch(FILE_ROLLBACK, '')
+  const f = run('F: ROLLBACK.md removed from files[]')
+  expect(f.status === 1, 'an unpublished runbook exits 1')
+  expect(f.out.includes('package/ROLLBACK.md'), 'the missing runbook is named')
 
   // D. nothing fires on the pristine manifest
   writeFileSync(manifest, original)

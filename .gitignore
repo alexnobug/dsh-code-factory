@@ -6,6 +6,10 @@ lib/
 # 运行期状态（工厂把状态写在会话工作区，不在仓库里）
 .code-factory/
 
+# 临时的提交信息文件（PowerShell 没有 heredoc，提交信息必须先落盘；
+# 它绝不该进仓库 —— 曾经因为 git add -A 抢先一步而被提交过）
+.git-msg-*.txt
+
 # 编辑器 / 系统
 .vscode/
 .idea/

@@ -94,6 +94,18 @@ export interface FilePrimitives {
   writeFileDurable?(file: string, data: string, options?: WritePrimitiveOptions): Promise<DurabilityReport>
   /** Read a whole file as text. */
   readFile(file: string, options?: { encoding?: BufferEncoding }): Promise<string>
+  /**
+   * Read at most the last `maxBytes` bytes of a file as text.
+   *
+   * Optional on purpose, like {@link FilePrimitives.writeFileDurable}: a fake that
+   * omits it makes the caller fall back to a whole-file read, which is slower but
+   * never wrong. The real adapter uses a positioned read, so a mailbox that has
+   * grown for months is never loaded whole just to answer `limit: 20`.
+   *
+   * The returned text MAY begin mid-line. Callers that need whole lines must drop
+   * everything up to the first newline.
+   */
+  readTail?(file: string, maxBytes: number): Promise<string>
   /** Append one chunk. The mailbox writer relies on this being `O_APPEND`. */
   appendFile(file: string, data: string, options?: WritePrimitiveOptions): Promise<unknown>
   /** Rename/move. May throw `EPERM` on Windows when the target is held open. */
@@ -103,7 +115,7 @@ export interface FilePrimitives {
   /** List directory entry names. */
   readdir(dir: string): Promise<readonly string[]>
   /** Stat a file. Only the size is needed by the artifact register. */
-  stat(file: string): Promise<{ size: number }>
+  stat(file: string): Promise<{ size: number; mtimeMs?: number }>
   /** Recursive copy, used by the cross-device archive fallback. */
   cp(from: string, to: string, options?: { recursive?: boolean }): Promise<unknown>
 }
@@ -159,13 +171,28 @@ export const nodeFilePrimitives: FilePrimitives = {
     return { fileSynced: true, dirSynced: directory.dirSynced, ...(directory.note === undefined ? {} : { note: directory.note }) }
   },
   readFile: (file, options) => fsReadFile(file, { encoding: options?.encoding ?? 'utf8' }),
+  readTail: async (file, maxBytes) => {
+    const handle = await fsOpen(file, 'r')
+    try {
+      const info = await handle.stat()
+      const length = Math.max(0, Math.min(Math.floor(maxBytes), info.size))
+      if (length === 0) return ''
+      const buffer = Buffer.allocUnsafe(length)
+      // Positioned read: only the requested range is ever materialised, so the
+      // cost tracks `maxBytes` and not the file's history.
+      const { bytesRead } = await handle.read(buffer, 0, length, info.size - length)
+      return buffer.subarray(0, bytesRead).toString('utf8')
+    } finally {
+      await handle.close().catch(() => undefined)
+    }
+  },
   appendFile: (file, data, options) => fsAppendFile(file, data, options ?? {}),
   rename: (from, to) => fsRename(from, to),
   rm: (target, options) => fsRm(target, { force: options?.force ?? true, recursive: options?.recursive ?? false }),
   readdir: async (dir) => await fsReaddir(dir),
   stat: async (file) => {
     const info = await fsStat(file)
-    return { size: info.size }
+    return { size: info.size, mtimeMs: info.mtimeMs }
   },
   cp: (from, to, options) => fsCp(from, to, { recursive: options?.recursive ?? true }),
 }

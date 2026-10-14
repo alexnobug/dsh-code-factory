@@ -106,37 +106,32 @@ dsh --profile web --port 8099 --no-open
 
 ### 2.1 备份（逐条可复制）
 
+**用仓库自带的工具，不要手写拷贝。** 手写拷贝正是 B4 的成因：它产出了 5 个文件、**没有 manifest、
+没有任何校验和**，落在 runbook 声称的目录之外，而且没人能发现「备份当时就已经是错的」。
+
 ```powershell
-# —— 变量：一次设好，后面各节复用 ——
-$stamp  = Get-Date -Format 'yyyyMMdd-HHmmss'
-$prof   = "$env:DSH_HOME\profiles\desktop"          # = C:\Users\15456\.dsh\profiles\desktop
-$backup = "D:\DSH-Desktop\code-factory\.e2e-backups\$stamp"   # 仓库外，带时间戳
-New-Item -ItemType Directory -Path $backup -Force | Out-Null
-"$backup" | Out-File "$env:TEMP\last-e2e-backup.txt" -Encoding utf8
-
-# —— 必存：profile 的声明面 ——
-Copy-Item -LiteralPath "$prof\package.json"     -Destination "$backup\package.json"     -Force
-Copy-Item -LiteralPath "$prof\cordis.patch.yml" -Destination "$backup\cordis.patch.yml" -Force
-# 应用合成的组合树（可选但便宜，回滚时可比对）
-Copy-Item -LiteralPath "$prof\cordis.yml"       -Destination "$backup\cordis.yml"       -Force
-# 锁文件（可选但推荐：回滚后靠它把 node_modules 同步回原状）
-Copy-Item -LiteralPath "$prof\pnpm-lock.yaml"      -Destination "$backup\pnpm-lock.yaml"      -Force
-Copy-Item -LiteralPath "$prof\pnpm-workspace.yaml" -Destination "$backup\pnpm-workspace.yaml" -Force
-# 应用自己的登记目录（小；用于"字节级一致"的恢复与取证）
-Copy-Item -LiteralPath "$prof\.dsh-market"      -Destination "$backup\.dsh-market"      -Recurse -Force
-Copy-Item -LiteralPath "$prof\.plugin-manager"  -Destination "$backup\.plugin-manager"  -Recurse -Force
-
-# —— 记录安装前的哈希（回滚自证要用）——
-Get-FileHash "$prof\package.json","$prof\cordis.patch.yml","$prof\cordis.yml" -Algorithm SHA256 |
-  Format-Table Path, Hash -AutoSize | Out-File "$backup\hashes-before.txt" -Encoding utf8
-Get-ChildItem $backup -Recurse -File | Select-Object FullName, Length |
-  Out-File "$backup\manifest-before.txt" -Encoding utf8
+cd D:\DSH-Desktop\code-factory\dsh-code-factory
+node scripts/profile-backup.mjs backup --profile desktop --into D:\DSH-Desktop\code-factory\.e2e-backups
 ```
 
-**`node_modules/` 要不要一起备份？** 不需要整棵树（体积大、耗时长）。只要 `package.json` +
-`pnpm-lock.yaml` 在，回滚后用 `dsh plugin --profile desktop install` 就能同步回原状（该用法由 dsh CLI
-自己的报错信息给出："run 'dsh plugin --profile <name> install' if its dependency is not installed"）。
-只有在"离线且必须字节级一致"的极端情形下才整树拷贝（`$prof\node_modules` 可能上百 MB）。
+它写出一个带封印的目录：
+
+| 内容 | 说明 |
+| --- | --- |
+| `payload/` | `package.json`、`cordis.patch.yml`、`cordis.yml`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`，以及 `.dsh-market/` 与 `.plugin-manager/`（registry 全量 + `logs/` 最近 20 份） |
+| `manifest.json` | 每个文件的 `{path, bytes, sha256, mtimeMs}` |
+| `manifest.sha256` | **对 manifest 本身的封印**（先验封印、再比文件） |
+| `plugin-ls.txt` | 备份时刻 `dsh plugin --profile desktop ls` 的原始输出 |
+| `hashes-before.txt`、`manifest-before.txt` | 老 runbook 点名的两个清单，保留兼容 |
+
+回滚步骤、校验顺序的理由、以及「还没做的那一半」，见仓库根目录的 **[`ROLLBACK.md`](../ROLLBACK.md)**
+（该文件随包发布，所以装着插件的人手里也有）。
+
+**`node_modules/` 要不要一起备份？** 不需要整棵树（体积大、耗时长），工具刻意不备份它。
+只要 `package.json` + `pnpm-lock.yaml` 在，回滚后用 `dsh plugin --profile desktop install` 就能同步回原状
+（该用法由 dsh CLI 自己的报错信息给出："run 'dsh plugin --profile <name> install' if its dependency is not installed"）。
+只有在"离线且必须字节级一致"的极端情形下才整树拷贝（`$prof\node_modules` 可能上百 MB）——那种情形请手工拷贝，
+并自行记录哈希；工具不会替你做，也不会假装做了。
 
 **小抄**：应用自己也会在每次插件操作时留 `.bak-<ISO 时间戳>` 文件（本机实测存在
 `package.json.bak-2026-10-10T13-17-42-223Z` 等 3 对），可作为**第二来源**，但它**不能替代**你的备份
@@ -190,42 +185,47 @@ desktop 的挂载判定改为**三条独立信号**（全部满足才算挂载�
 
 ### 2.4 回滚（完整卸载）
 
+执行顺序和理由写在仓库根的 **[`ROLLBACK.md`](../ROLLBACK.md)**；下面是本机的一次具体展开。
+
 ```powershell
-# —— 变量：$prof / $backup 见 §2.1（若换了终端，从 $env:TEMP\last-e2e-backup.txt 取回）——
-$backup = Get-Content "$env:TEMP\last-e2e-backup.txt" -Raw
-$backup = $backup.Trim()
+cd D:\DSH-Desktop\code-factory\dsh-code-factory
+$backup = 'D:\DSH-Desktop\code-factory\.e2e-backups\desktop-<stamp>'   # §2.1 产出的目录
+$prof   = "$env:DSH_HOME\profiles\desktop"
 
 # 0) 先彻底退出 DSH Desktop（见 UNCONFIRMED #6：确认托盘进程也退出），再执行下面步骤
 
-# 1) 卸载依赖（pnpm rm 直通：从 dependencies 与 node_modules 移除）
+# 1) 备份必须先过校验 —— 工具会拒绝校验不过的备份，这一步是给操作者看的
+node scripts/profile-backup.mjs verify $backup
+
+# 2) 卸载依赖（pnpm rm 直通：从 dependencies 与 node_modules 移除）
 dsh plugin --profile desktop remove dsh-code-factory
 
-# 2) 用备份覆盖回去（package.json 会连同 dsh.profile.bundles 一起恢复）
-Copy-Item -LiteralPath "$backup\package.json"     -Destination "$prof\package.json"     -Force
-Copy-Item -LiteralPath "$backup\cordis.patch.yml" -Destination "$prof\cordis.patch.yml" -Force
-Copy-Item -LiteralPath "$backup\cordis.yml"       -Destination "$prof\cordis.yml"       -Force
-Copy-Item -LiteralPath "$backup\pnpm-lock.yaml"      -Destination "$prof\pnpm-lock.yaml"      -Force
-Copy-Item -LiteralPath "$backup\pnpm-workspace.yaml" -Destination "$prof\pnpm-workspace.yaml" -Force
-# 应用登记目录也还原（若备份里存在）
-foreach ($d in @('.dsh-market','.plugin-manager')) {
-  if (Test-Path "$backup\$d") { Copy-Item -LiteralPath "$backup\$d" -Destination "$prof\$d" -Recurse -Force }
-}
+# 3) 用备份覆盖回去（package.json 会连同 dsh.profile.bundles 一起恢复）
+#    默认是干跑；确认列出的文件无误后加 --apply
+node scripts/profile-backup.mjs restore $backup --into $prof
+node scripts/profile-backup.mjs restore $backup --into $prof --apply
 
-# 3) 按恢复后的锁文件同步 node_modules
+# 4) 按恢复后的锁文件同步 node_modules
 dsh plugin --profile desktop install
 
-# 4) 重启 GUI，确认一切如常
+# 5) 重启 GUI，确认一切如常
 ```
+
+⚠️ `restore` **只覆盖备份里有的文件，不删除备份里没有的文件**。回滚不是「把目录变回那一刻」，
+而是「把那一刻已知的内容放回去」。多出来的文件由 §2.5 的 `compare` 报出来，人工确认后再删。
 
 ### 2.5 回滚后自证已恢复
 
 ```powershell
-# 逐文件比对安装前哈希与当前哈希，必须一致
-foreach ($f in @('package.json','cordis.patch.yml','cordis.yml')) {
-  $before = (Get-FileHash "$backup\$f" -Algorithm SHA256).Hash
-  $now    = (Get-FileHash "$prof\$f"   -Algorithm SHA256).Hash
-  "{0,-18} before={1} now={2} {3}" -f $f, $before.Substring(0,12), $now.Substring(0,12), $(if ($before -eq $now) {'OK'} else {'MISMATCH'})
-}
+cd D:\DSH-Desktop\code-factory\dsh-code-factory
+$backup = 'D:\DSH-Desktop\code-factory\.e2e-backups\desktop-<stamp>'
+$prof   = "$env:DSH_HOME\profiles\desktop"
+
+# 备份自身仍然完好（封印 + 逐文件哈希）
+node scripts/profile-backup.mjs verify $backup
+
+# 活动 profile 现在与备份逐字节一致；多出来的文件也会被点名
+node scripts/profile-backup.mjs compare $backup --against $prof
 
 # 依赖面已无插件残留
 dsh plugin --profile desktop ls | Select-String -Pattern 'code-factory'     # 期望：无输出
@@ -234,8 +234,8 @@ dsh plugin --profile desktop ls | Select-String -Pattern 'code-factory'     # �
 dsh --profile web --dump-config | Select-String -Pattern 'code-factory'     # 期望：无输出
 ```
 
-三条全绿才算恢复：**哈希一致 + 依赖面干净 + 组合树无条目**。任何一条不满足 → 继续排查，
-不要开始第二次安装。
+四条全绿才算恢复：**备份可校验 + profile 与备份一致 + 依赖面干净 + 组合树无条目**。
+任何一条不满足 → 继续排查，不要开始第二次安装。
 
 ### 2.6 纪律
 
