@@ -106,6 +106,7 @@ import type { StageStaffing } from '../domain/pipeline.js'
 import { canonicalRoleId, getRole, roleTitle } from '../domain/roles.js'
 import type { MemberDispatchFocus, MemberReworkInstruction } from '../prompt/member-brief.js'
 import { renderMemberBrief } from '../prompt/member-brief.js'
+import { transitionMember, transitionStage } from '../store/state.js'
 import { isUnresumableDeliveryError } from './compat.js'
 import type { MemberSpawnOptions, MemberSpawnResult } from './members.js'
 import { dispatchToMember, findMember, memberLiveness, spawnMember } from './members.js'
@@ -969,7 +970,7 @@ export async function applyStageDispatch(
       // `working` instead of showing an idle LED while the member runs.
       const spawnedMember = findMember(state, spawnResult.role)
       if (spawnedMember !== undefined && !spawnResult.reused) {
-        spawnedMember.status = 'working'
+        transitionMember(spawnedMember, 'working', now())
         spawnedMember.currentStage = decision.stageId
         spawnedMember.startedAt = spawnedMember.startedAt ?? now()
       }
@@ -1031,7 +1032,7 @@ export async function applyStageDispatch(
       const deadSessionId = member.sessionId
       delete member.sessionId
       delete member.spawnError
-      member.status = 'idle'
+      transitionMember(member, 'idle', now())
       const replacement = await spawnFor()
       if (replacement.ok) {
         noteSpawnSuccess(replacement)
@@ -1080,7 +1081,7 @@ export async function applyStageDispatch(
     const consumed = plan.dispatches.filter((decision) => decision.consumesAttempt).length
     if (consumed > 0) rec.attempts += consumed
     if (rec.status === 'pending' || rec.status === 'rejected') {
-      rec.status = 'active'
+      transitionStage(rec, 'active', now())
       stageMarkedActive = true
     }
     rec.startedAt = rec.startedAt ?? now()
@@ -1127,7 +1128,7 @@ function applyReconcile(
     const member = findMember(state, action.role)
     if (member === undefined) continue
     if (member.status !== action.from) continue
-    member.status = action.to
+    transitionMember(member, action.to, now())
     member.endedAt = member.endedAt ?? now()
     done.push(action)
   }

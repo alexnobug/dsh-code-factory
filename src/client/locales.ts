@@ -163,6 +163,7 @@ export const zh = {
   'dod.passed': '通过 {passed}/{total}',
   'dod.itemOk': '通过',
   'dod.itemFail': '未通过',
+  'dod.itemSkip': '未触发',
   'dod.evidence': '证据',
 
   /* --------------------------------------------------------- empty states */
@@ -342,6 +343,7 @@ export const en: Record<CodeFactoryLocaleKey, string> = {
   'dod.passed': 'Passed {passed}/{total}',
   'dod.itemOk': 'pass',
   'dod.itemFail': 'fail',
+  'dod.itemSkip': 'n/a',
   'dod.evidence': 'Evidence',
 
   'empty.title': 'No factory yet',

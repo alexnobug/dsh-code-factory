@@ -47,7 +47,11 @@ import type { DodAudit, DodEvalResult, DodExecuted, DodGitFacts } from '../domai
 import { DOD_GIT_COMMANDS, DOD_ITEMS, evaluateDod } from '../domain/dod.js'
 import { getPipeline, PIPELINE_IDS } from '../domain/pipeline.js'
 import type { CommandOutcome, CommandRunner, CommandRunnerKind } from './commands.js'
-import { DEFAULT_GATE_TIMEOUT_MS, DEFAULT_MAX_OUTPUT_BYTES, resolveCommandRunner } from './commands.js'
+import {
+  DEFAULT_GATE_TIMEOUT_MS,
+  DEFAULT_MAX_OUTPUT_BYTES,
+  resolveCommandRunnerDetailed,
+} from './commands.js'
 
 /* ----------------------------------------------------------- allow-list */
 
@@ -315,7 +319,16 @@ export function parseGitTags(text: string): readonly string[] {
 }
 
 function dodStateOf(item: DodEvalResult): DodState {
-  return { id: item.id, label: item.label, ok: item.ok, ...(item.evidence !== undefined ? { evidence: item.evidence } : {}) }
+  // `status` must survive the projection: it is the machine-readable field the
+  // `dod` gate switches on, and dropping it here would let a `skipped` item
+  // fall back to `ok: true` = "satisfied" (review finding H5).
+  return {
+    id: item.id,
+    label: item.label,
+    ok: item.ok,
+    status: item.status,
+    ...(item.evidence !== undefined ? { evidence: item.evidence } : {}),
+  }
 }
 
 /* --------------------------------------------------------------- factory */
@@ -338,15 +351,20 @@ export function createGateRunner(options: GateRunnerOptions): GateRunner {
     createWorkspaceArtifactReader(options.workspace, (info) => {
       readErrors.push(info)
     })
-  const runner =
-    options.runner ??
-    resolveCommandRunner(options.ctx, {
-      ...(options.allowNodeFallback !== undefined ? { allowNodeFallback: options.allowNodeFallback } : {}),
-      ...(options.preferNodeRunner !== undefined ? { preferNode: options.preferNodeRunner } : {}),
-    })
+  const resolution =
+    options.runner !== undefined
+      ? ({ runner: options.runner, source: 'injected' } as const)
+      : resolveCommandRunnerDetailed(options.ctx, {
+          ...(options.allowNodeFallback !== undefined ? { allowNodeFallback: options.allowNodeFallback } : {}),
+          ...(options.preferNodeRunner !== undefined ? { preferNode: options.preferNodeRunner } : {}),
+        })
 
-  const runOnce = async (command: string, signal: AbortSignal | undefined): Promise<CommandOutcome> => {
-    const outcome = await runner!.run(command, {
+  const runOnce = async (
+    command: string,
+    signal: AbortSignal | undefined,
+    runner: CommandRunner,
+  ): Promise<CommandOutcome> => {
+    const outcome = await runner.run(command, {
       cwd: options.workspace,
       timeoutMs,
       maxOutputBytes,
@@ -356,35 +374,49 @@ export function createGateRunner(options: GateRunnerOptions): GateRunner {
     return outcome
   }
 
-  /** Everything that must be true before a template command may be started. */
-  const refusalFor = (command: string, pipeline: PipelineId | undefined): string | undefined => {
+  /**
+   * Everything that must be true before a template command may be started.
+   *
+   * Returns the runner on success, so a caller cannot reach {@link runOnce}
+   * without one: the old shape returned a bare refusal string and left the call
+   * site to apply `runner!`, an invariant that lived in the ordering of two
+   * functions rather than in the types. A refusal that only exists because the
+   * probe failed quotes the probe's own reason instead of asserting a cause.
+   */
+  const refusalFor = (
+    command: string,
+    pipeline: PipelineId | undefined,
+  ): { readonly allowed: true; readonly runner: CommandRunner } | { readonly allowed: false; readonly refusal: string } => {
     const trimmed = command.trim()
-    if (trimmed.length === 0) return '空命令，拒绝执行'
+    if (trimmed.length === 0) return { allowed: false, refusal: '空命令，拒绝执行' }
     if (!isSafeGateCommand(trimmed)) {
-      return `命令未通过安全校验（含 shell 元字符或危险动词），拒绝执行: ${trimmed}`
+      return { allowed: false, refusal: `命令未通过安全校验（含 shell 元字符或危险动词），拒绝执行: ${trimmed}` }
     }
     const allow = collectTemplateCommands(pipeline ?? PIPELINE_IDS[0] ?? 'fullstack')
     if (!allow.has(trimmed)) {
-      return `命令不在流水线模板 ${String(pipeline)} 的白名单内，拒绝执行: ${trimmed}（命令只能来自模板，不接受模型自由指定）`
+      return {
+        allowed: false,
+        refusal: `命令不在流水线模板 ${String(pipeline)} 的白名单内，拒绝执行: ${trimmed}（命令只能来自模板，不接受模型自由指定）`,
+      }
     }
-    if (runner === undefined) {
-      return `无可用命令执行器（ctx.subprocess 不可用且未启用 node 回退），拒绝执行: ${trimmed}`
+    if (resolution.runner === undefined) {
+      return { allowed: false, refusal: `无可用命令执行器（${resolution.reason}），拒绝执行: ${trimmed}` }
     }
-    return undefined
+    return { allowed: true, runner: resolution.runner }
   }
 
   const collectGitFacts = async (signal?: AbortSignal): Promise<GitFactsResult> => {
     const outcomes: CommandOutcome[] = []
     const texts: string[] = []
     for (const command of DOD_GIT_COMMANDS) {
-      const refusal = refusalFor(command, undefined)
-      if (refusal !== undefined) {
+      const verdict = refusalFor(command, undefined)
+      if (!verdict.allowed) {
         return {
           outcomes,
-          error: refusal,
+          error: verdict.refusal,
         }
       }
-      const outcome = await runOnce(command, signal)
+      const outcome = await runOnce(command, signal, verdict.runner)
       outcomes.push(outcome)
       texts.push(outcome.stdout)
       if (!outcome.ok) {
@@ -418,13 +450,13 @@ export function createGateRunner(options: GateRunnerOptions): GateRunner {
         continue
       }
       const command = (item.run ?? '').trim()
-      const refusal = refusalFor(command, context.pipeline)
-      if (refusal !== undefined) {
-        executed[item.id] = { ok: false, detail: refusal }
+      const verdict = refusalFor(command, context.pipeline)
+      if (!verdict.allowed) {
+        executed[item.id] = { ok: false, detail: verdict.refusal }
         evidence.set(item.id, [])
         continue
       }
-      const outcome = await runOnce(command, context.signal)
+      const outcome = await runOnce(command, context.signal, verdict.runner)
       executed[item.id] = {
         ok: outcome.ok,
         detail: outcome.detail,
@@ -448,14 +480,17 @@ export function createGateRunner(options: GateRunnerOptions): GateRunner {
     }))
     const failed = audit.summary.failed
     const pending = audit.summary.pending
+    const skippedCount = audit.summary.skipped
     return {
       audit,
       items,
       git,
       skipped,
       detail:
+        // `summary.passed` counts machine-verified items only, so a skipped
+        // security audit is reported as skipped and never as a pass (H5).
         `DoD ${audit.summary.passed}/${audit.summary.total} 通过`
-        + (skipped.length > 0 ? `（跳过 ${skipped.length} 条 securityOnly）` : '')
+        + (skippedCount > 0 ? `（跳过 ${skippedCount} 条 securityOnly）` : '')
         + (failed > 0 ? `，未达标 ${failed} 条` : '')
         + (pending > 0 ? `，待执行 ${pending} 条` : ''),
     }
@@ -477,13 +512,13 @@ export function createGateRunner(options: GateRunnerOptions): GateRunner {
     const wanted = new Set(dry.pendingCommands.map((command) => command.trim()))
     for (const node of collectGateScripts(def)) {
       if (!wanted.has(node.command)) continue
-      const refusal = refusalFor(node.command, context.pipeline)
-      if (refusal !== undefined) {
-        executed[node.signature] = refusedResult(refusal, at)
-        refused.push(refusal)
+      const verdict = refusalFor(node.command, context.pipeline)
+      if (!verdict.allowed) {
+        executed[node.signature] = refusedResult(verdict.refusal, at)
+        refused.push(verdict.refusal)
         continue
       }
-      const outcome = await runOnce(node.command, context.signal)
+      const outcome = await runOnce(node.command, context.signal, verdict.runner)
       outcomes.push(outcome)
       executed[node.signature] = outcomeResult(outcome, at)
     }
@@ -512,7 +547,7 @@ export function createGateRunner(options: GateRunnerOptions): GateRunner {
   }
 
   return {
-    executor: runner?.kind,
+    executor: resolution.runner?.kind,
     workspace: options.workspace,
     timeoutMs,
     templateCommands: (pipeline: PipelineId) => [...collectTemplateCommands(pipeline)].sort(),

@@ -21,9 +21,9 @@
  * The store has **no internal global mutex**. Serialisation is the caller's job:
  *
  * ```ts
- * await withFactoryLock(store.lockKey(id), async () => {
+ * await store.withLock(id, async () => {
  *   const state = await store.loadOrThrow(id)
- *   state.members[0].status = 'working'
+ *   transitionMember(state.members[0]!, 'working')
  *   await store.save(state)
  * })
  * ```
@@ -447,6 +447,27 @@ export interface MailboxPatchOptions {
   /** Acquire the factory lock around the mailbox rewrite. Default false. */
   readonly lock?: boolean
   readonly onMalformedLine?: MalformedLineHandler
+}
+
+/** Options for {@link FactoryStore.consumeMailbox}. */
+export interface MailboxConsumeOptions {
+  /** How to read; `unreadOnly` is the usual choice for an inbox. */
+  readonly read?: MailboxReadOptions
+  /**
+   * Mark the returned messages read in the same locked window. Default `true`;
+   * `false` is the "read without consuming" mode (`includeRead`).
+   */
+  readonly markRead?: boolean
+}
+
+/** What {@link FactoryStore.consumeMailbox} observed and changed. */
+export interface MailboxConsumeResult {
+  /** The messages returned by the read, oldest first. */
+  readonly messages: FactoryMessage[]
+  /** How many of them this call actually flipped to read. */
+  readonly markedRead: number
+  /** Unread messages still in the mailbox afterwards. */
+  readonly remainingUnread: number
 }
 
 /** Options for {@link FactoryStore.readAllMessages} (the cockpit feed). */
@@ -1087,6 +1108,34 @@ export class FactoryStore {
   /** Messages nobody has consumed yet. */
   async listUnread(factoryId: string, key: string, options: MailboxReadOptions = {}): Promise<FactoryMessage[]> {
     return await this.readMailbox(factoryId, key, { ...options, unreadOnly: true })
+  }
+
+  /**
+   * Read a mailbox and, **inside one locked window**, mark what was returned read.
+   *
+   * Reading and marking used to be two separate calls with the lock only on the
+   * second one. Once mailboxes rotate (see `rotateMailboxIfNeeded`) that is a
+   * message-loss window rather than a theoretical one: a message that rotation
+   * moves into the archive between the read and the mark is no longer in the
+   * live file, so the mark matches nothing and the archived copy stays unread
+   * forever — and archives are never read back.
+   */
+  async consumeMailbox(
+    factoryId: string,
+    key: string,
+    options: MailboxConsumeOptions = {},
+  ): Promise<MailboxConsumeResult> {
+    const id = this.assertSafeFactoryId(factoryId)
+    return await this.withLock(id, async () => {
+      const messages = await this.readMailbox(id, key, options.read ?? {})
+      let markedRead = 0
+      if (options.markRead !== false) {
+        const unread = messages.filter((message) => message.readAt === undefined).map((message) => message.id)
+        if (unread.length > 0) markedRead = await this.markRead(id, key, unread)
+      }
+      const remainingUnread = (await this.readMailbox(id, key, { unreadOnly: true })).length
+      return { messages, markedRead, remainingUnread }
+    })
   }
 
   /** Mailbox file stems that exist for this factory (sorted). */

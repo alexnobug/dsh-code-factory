@@ -123,6 +123,23 @@ export function getTaskType(id: string): TaskTypeDef | undefined {
   return TASK_TYPES.find((def) => def.id === key)
 }
 
+/**
+ * How many members one family's roster needs: its declared `team` plus the
+ * corners the router guarantees (two of which every roster already lists, so
+ * this is `team.length` today — the computation keeps it honest if a roster ever
+ * forgets one). This is the number a roster cap must never fall below, which is
+ * why {@link import('./router.js').DEFAULT_MAX_MEMBERS} is derived from it.
+ */
+export function requiredTeamSize(task: TaskTypeDef | undefined): number {
+  if (task === undefined) return 0
+  return new Set([...task.team, 'pm', 'qa']).size
+}
+
+/** The widest family roster — the smallest cap that trims nothing, ever. */
+export function widestTeamSize(): number {
+  return TASK_TYPES.reduce((widest, def) => Math.max(widest, requiredTeamSize(def)), 0)
+}
+
 /** True when `id` names a registered family. */
 export function isTaskTypeId(id: string): boolean {
   return getTaskType(id) !== undefined

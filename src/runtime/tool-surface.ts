@@ -52,7 +52,7 @@ import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
 
 /**
  * The three member-facing factory tools. This is the member's factory surface —
- * the 9 captain tools below are denied for every member.
+ * every one of the {@link CAPTAIN_TOOL_NAMES} below is denied for every member.
  *
  * Names are the stable operation names this plugin registers; they are the same
  * three the plan fixes (实施方案 §4.5 「成员工具（3 个）」).
@@ -63,17 +63,43 @@ export const MEMBER_BASE_TOOL_NAMES: readonly string[] = ['factory_report', 'fac
 export const MEMBER_BASE_TOOL_SET: ReadonlySet<string> = new Set(MEMBER_BASE_TOOL_NAMES)
 
 /**
- * Captain-only factory tools (实施方案 §4.5). Denied for members by name.
- * Kept as the static fallback for compositions whose registry view is not
- * enumerable; `tools.get()` decides whether each name actually exists.
+ * The 12 captain-only factory tools (实施方案 §4.5) — and the **single source of
+ * truth for the captain tool set** (review finding M14).
+ *
+ * Nothing else may re-declare these names. `tools/captain.ts` registers exactly
+ * this set and re-exports this array as `CAPTAIN_TOOL_ORDER`
+ * (`tools/member.ts` does the same for `MEMBER_TOOL_NAMES` above), so adding,
+ * renaming or retiring a captain tool is a one-line edit *here*.
+ *
+ * The array order **is** the registration order in `tools/captain.ts` — the
+ * `effect(...)` calls there appear in this order — because that is the one
+ * property a name list can carry that the definitions themselves do not. It is
+ * the contract an offline structural assertion compares against; the member
+ * deny-filter below does not care about order.
+ *
+ * Why a single list is load-bearing (the silent-drop failure mode this fixes):
+ * every candidate is verified against the live registry before it enters a
+ * filter, so a name that is listed here but *not* registered is quietly dropped
+ * — it lands in `droppedUnknown` and never in `deny`, the member spawn still
+ * succeeds, and `factory_x` silently stays visible to every member. Drift in
+ * the other direction is worse: a tool that *is* registered but is missing from
+ * this list is never denied to anyone, so a member can adjudicate. Neither
+ * direction throws, and neither shows up in a spawn result — which is exactly
+ * why the set must be declared once and asserted structurally.
+ *
+ * Also kept as the static fallback for compositions whose registry view is not
+ * enumerable; `tools.get()` decides whether each name actually exists — that
+ * per-name check is the runtime backstop against precisely the list ↔ registry
+ * divergence described above (it degrades a stale name to "dropped", never to a
+ * hard `tools.restrict()` failure).
  */
 export const CAPTAIN_TOOL_NAMES: readonly string[] = [
   'factory_plan',
   'factory_edit_plan',
   'factory_approve',
-  'factory_status',
   'factory_dispatch',
   'factory_gate',
+  'factory_status',
   'factory_message',
   'factory_dod_check',
   'factory_halt',
@@ -177,6 +203,11 @@ export function probeToolSurface(ctx: Context, agent?: Agent): ToolSurfaceProbe 
     }
   }
 
+  // The runtime backstop for the declared lists above (`CAPTAIN_TOOL_NAMES` /
+  // `MEMBER_BASE_TOOL_NAMES`): `tools.get()` is what turns "listed" into
+  // "really registered". A name that fails this check is dropped from the
+  // filter instead of being forwarded to `tools.restrict()`, which rejects an
+  // unknown name with a hard error that would abort the spawn.
   const isRegistered = (name: string): boolean => {
     if (restrictable?.has(name) === true) return true
     if (typeof runtime?.get !== 'function') return false

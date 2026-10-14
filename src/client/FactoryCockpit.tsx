@@ -25,7 +25,16 @@ import type { CSSProperties, ReactNode } from 'react'
 // Type-only: the framework's props-composition helpers. Erased at build time,
 // so `@deepseek-ai/dsh-client-ui-slots` never enters the bundle's require list.
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type { FactorySnapshot, MemberStatus, MessageKind, SnapshotAlert, SnapshotMember, SnapshotStage } from '../shared/types.js'
+import type {
+  DodState,
+  DodStatus,
+  FactorySnapshot,
+  MemberStatus,
+  MessageKind,
+  SnapshotAlert,
+  SnapshotMember,
+  SnapshotStage,
+} from '../shared/types.js'
 import type { FactoryStateFeed, PollTarget } from './api.js'
 import { currentSessionId, useFactoryState, useNow } from './api.js'
 import type { CodeFactoryTranslate } from './locales.js'
@@ -232,6 +241,16 @@ interface Aggregate {
   readonly elapsedMs: number
 }
 
+/**
+ * Verdict of one DoD row.
+ *
+ * A row persisted before `status` existed carries only `ok`, which cannot tell
+ * a skipped audit from a passed one — `ok` is all we have for those.
+ */
+function dodVerdict(item: DodState): DodStatus {
+  return item.status ?? (item.ok ? 'passed' : 'failed')
+}
+
 /** One pass over the snapshot for everything the header and meters show. */
 function aggregate(snapshot: FactorySnapshot, now: number): Aggregate {
   let tokens = 0
@@ -251,7 +270,7 @@ function aggregate(snapshot: FactorySnapshot, now: number): Aggregate {
     }
   }
   const stagesTotal = snapshot.stages.length
-  const dodPassed = snapshot.dod.filter(item => item.ok).length
+  const dodPassed = snapshot.dod.filter(item => dodVerdict(item) === 'passed').length
   const settled = snapshot.phase === 'delivered' || snapshot.phase === 'discarded'
   const overall = snapshot.phase === 'delivered' ? 100 : stagesTotal > 0 ? Math.round((units / stagesTotal) * 100) : 0
   const start = snapshot.createdAt || now
@@ -791,12 +810,15 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
                 <EmptyBlock title={t('dod.empty')} wide />
               ) : (
                 snapshot.dod.map(item => {
-                  const color = item.ok ? TOKEN.success : TOKEN.idle
+                  const verdict = dodVerdict(item)
+                  const skipped = verdict === 'skipped'
+                  const good = verdict === 'passed'
+                  const color = good ? TOKEN.success : skipped ? TOKEN.labelSecondary : TOKEN.idle
                   return (
-                    <div key={item.id} className="cf-card" style={item.ok ? { borderColor: wash(TOKEN.success, 35) } : undefined} title={item.evidence}>
-                      <span style={{ color, flex: 'none', marginTop: 1 }}>{item.ok ? <IconCheck /> : <IconCross />}</span>
+                    <div key={item.id} className="cf-card" style={good ? { borderColor: wash(TOKEN.success, 35) } : undefined} title={item.evidence}>
+                      <span style={{ color, flex: 'none', marginTop: 1 }}>{good ? <IconCheck /> : <IconCross />}</span>
                       <div className="cf-card-main">
-                        <div className="cf-card-name" style={{ whiteSpace: 'normal', color: item.ok ? TOKEN.labelPrimary : TOKEN.labelSecondary }}>
+                        <div className="cf-card-name" style={{ whiteSpace: 'normal', color: good ? TOKEN.labelPrimary : TOKEN.labelSecondary }}>
                           {item.id}. {item.label}
                         </div>
                         {item.evidence ? (
@@ -806,7 +828,7 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
                         ) : null}
                       </div>
                       <span className="cf-card-num cf-mono" style={{ color }}>
-                        {item.ok ? t('dod.itemOk') : t('dod.itemFail')}
+                        {good ? t('dod.itemOk') : skipped ? t('dod.itemSkip') : t('dod.itemFail')}
                       </span>
                     </div>
                   )

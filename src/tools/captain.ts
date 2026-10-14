@@ -31,6 +31,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ParameterPropertySpec, ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
 
 import { TASK_TYPE_IDS } from '../domain/task-types.js'
+import { CAPTAIN_TOOL_NAMES } from '../runtime/tool-surface.js'
 import {
   approveFactory,
   checkDod,
@@ -50,27 +51,22 @@ import { renderToolResult, resolveToolCall, type FactoryToolConfig } from './con
 /* ---------------------------------------------------------------- fragments */
 
 /**
- * The 12 captain tool names, in registration order.
+ * The 12 captain tool names, in registration order — an alias of
+ * {@link CAPTAIN_TOOL_NAMES} in `runtime/tool-surface.ts`, which is the **single
+ * source of truth** for the captain tool set (review finding M14).
  *
- * Kept beside the definitions so the registration order (and the whole surface)
- * can be asserted without a live registry; `runtime/tool-surface` owns the
- * *policy* lists — what a member may see. `MEMBER_TOOL_NAMES` in `member.ts` is
- * the member-facing counterpart.
+ * It stays a separate exported *name* only because the registration order is the
+ * thing worth asserting: the `effect(...)` calls below pass exactly these names,
+ * in exactly this order, so an offline check can compare the two without a live
+ * registry (`runtime/tool-surface` owns the *policy* side — what a member may
+ * see; `MEMBER_TOOL_NAMES` in `member.ts` is the member-facing counterpart).
+ *
+ * Never re-fork this into its own literal: a literal that drifts from the policy
+ * list drops a captain tool out of the member deny-filter **silently** — the
+ * spawn still succeeds and the tool stays callable by members. See the M14 note
+ * on `CAPTAIN_TOOL_NAMES` for the full failure mode.
  */
-export const CAPTAIN_TOOL_ORDER: readonly string[] = [
-  'factory_plan',
-  'factory_edit_plan',
-  'factory_approve',
-  'factory_dispatch',
-  'factory_gate',
-  'factory_status',
-  'factory_message',
-  'factory_dod_check',
-  'factory_halt',
-  'factory_resume',
-  'factory_deliver',
-  'factory_delete',
-]
+export const CAPTAIN_TOOL_ORDER: readonly string[] = CAPTAIN_TOOL_NAMES
 
 /** Shared parameter: a factory id, always validated with `isSafeFactoryId`. */
 const FACTORY_ID = {
@@ -139,6 +135,7 @@ const DOD_ITEMS = {
       id: { type: 'number', required: true },
       label: { type: 'string', required: true },
       ok: { type: 'boolean', required: true },
+      status: { type: 'string', required: true },
       skipped: { type: 'boolean', required: true },
       evidence: { type: 'string', required: true },
       needsExecution: { type: 'boolean', required: true },
@@ -364,7 +361,13 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
             items: { type: 'string' },
             description: '显式指定编制（角色 id 或别名）；省略则由路由组队。铁三角（pm + qa + 一个 *_dev）与安全岗会被强制保留。',
           },
-          maxMembers: { type: 'number', description: '编制上限；默认取插件配置（8）。低于地板时会保留强制岗位并报告 overCap。' },
+          maxMembers: {
+            type: 'number',
+            description:
+              '编制上限（硬限制）。省略时取插件配置 maxMembers，其默认值等于最宽模板的编制数。'
+              + '装不下模板需要的岗位时不会静默：结果里的 trimmedRequired 会列出被裁掉的岗位，'
+              + '对应阶段将退回 ROLE_FALLBACKS。',
+          },
         },
         output: {
           schema: {
@@ -385,6 +388,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
               stages: PLAN_STAGE_ROWS,
               reasoning: { type: 'array', required: true, items: { type: 'string' } },
               trimmed: { type: 'array', required: true, items: { type: 'string' } },
+              trimmedRequired: { type: 'array', required: true, items: { type: 'string' } },
               overCap: { type: 'boolean', required: true },
               factoryFile: { type: 'string', required: true },
               reusedPlan: { type: 'boolean', required: true },
@@ -444,6 +448,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
               stages: PLAN_STAGE_ROWS,
               reasoning: { type: 'array', required: true, items: { type: 'string' } },
               trimmed: { type: 'array', required: true, items: { type: 'string' } },
+              trimmedRequired: { type: 'array', required: true, items: { type: 'string' } },
               overCap: { type: 'boolean', required: true },
               factoryFile: { type: 'string', required: true },
               reusedPlan: { type: 'boolean', required: true },

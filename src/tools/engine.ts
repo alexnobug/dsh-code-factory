@@ -54,6 +54,7 @@ import { randomUUID } from 'node:crypto'
 
 import type {
   ArtifactRecord,
+  DodStatus,
   FactoryMessage,
   FactoryPhase,
   FactoryState,
@@ -65,11 +66,13 @@ import type {
   StageStateRec,
 } from '../shared/types.js'
 import { getDodItem } from '../domain/dod.js'
+import { dodStatusOf } from '../domain/gates.js'
 import { getPipeline, getStage, isFinalStage, resolveStageRoles, stageIds, stageIndex } from '../domain/pipeline.js'
 import {
   DEFAULT_DEV_ROLE,
   assembleTeam,
   normaliseRoster,
+  requiredRolesFor,
   sanitizeCap,
   securitySignal,
   teamFloor,
@@ -103,7 +106,7 @@ import {
   type StageDispatchOutcome,
   type StageDispatchPlan,
 } from '../runtime/scheduler.js'
-import { activeStage, pendingStages } from '../store/state.js'
+import { activeStage, pendingStages, transitionMember, transitionPhase, transitionStage } from '../store/state.js'
 import { mailboxStatus } from '../store/store.js'
 import {
   FactoryToolError,
@@ -226,6 +229,8 @@ export interface DodItemRow {
   readonly id: number
   readonly label: string
   readonly ok: boolean
+  /** Verdict of this item; `ok` alone cannot tell `skipped` from `passed`. */
+  readonly status: DodStatus
   readonly skipped: boolean
   readonly evidence: string
   readonly needsExecution: boolean
@@ -348,12 +353,48 @@ function freshMemberRecords(team: readonly string[]): MemberState[] {
   return team.map((role) => ({ role, status: 'staged', tokens: 0 }))
 }
 
+/** True when `id` names a stage of this factory's own pipeline. */
+function hasStage(state: FactoryState, id: string): boolean {
+  return state.stages.some((rec) => rec.id === id)
+}
+
+/** The stage ids of this factory, for error text. */
+function stageIdList(state: FactoryState): string {
+  return state.stages.map((rec) => rec.id).join(' / ')
+}
+
+/**
+ * Resolves a stage **the caller named itself** (a tool argument).
+ *
+ * An unknown value is an error, not a fallback: `member.currentStage` and
+ * `artifacts.json` both record this string, so accepting a typo invents a
+ * phantom stage that no gate ever reads while the member's real stage silently
+ * stays active. The message lists the ids that would have been accepted.
+ */
+function resolveReportedStage(state: FactoryState, requested: string): string {
+  const trimmed = requested.trim()
+  if (!hasStage(state, trimmed)) {
+    throw new FactoryToolError(
+      `code-factory: 阶段 ${JSON.stringify(trimmed)} 不在工厂 ${state.id} 的流水线里。`
+      + `本工厂的阶段是：${stageIdList(state)}。`
+      + '请用其中之一，或省略 stage 让系统按你当前所在阶段归属。',
+    )
+  }
+  return trimmed
+}
+
 /**
  * The stage a member's artifact belongs to when neither the member nor its roster
  * row names one: the stage it is working, else the first stage that has not passed.
+ *
+ * `preferred` here is a **derived hint** (the member's own `currentStage`), not a
+ * tool argument, so it is only used when it names a real stage of this pipeline —
+ * a stale value left by a re-planned factory must not throw, or that record could
+ * never report again. Caller-supplied values go through {@link resolveReportedStage}.
  */
 function artifactStageId(state: FactoryState, preferred?: string): string {
-  if (preferred !== undefined && preferred.trim() !== '') return preferred
+  const hint = preferred?.trim() ?? ''
+  if (hint !== '' && hasStage(state, hint)) return hint
   const active = activeStage(state)
   if (active !== undefined) return active.id
   const next = pendingStages(state)[0]
@@ -421,6 +462,27 @@ function settleAttempts(state: FactoryState, role: string, stageId: string | und
     settled += 1
   }
   return settled
+}
+
+/**
+ * Parks a stage at its gate once its owner has reported `done`.
+ *
+ * `gate` is the state the whole design assumes between "the member finished" and
+ * "the captain adjudicated": `scheduler.selectDispatchStage` refuses to re-dispatch
+ * a stage that is parked, `scheduler`'s `awaitingVerdict` and the "阶段等待裁决"
+ * alert both key off `status === 'gate'`, and `STAGE_STATUS_TRANSITIONS` allows
+ * `active -> gate`. Until this ran, the only writer was the humanApproval branch of
+ * `gateFactory`, so every ordinary stage went `active -> passed` and those three
+ * readers were unreachable.
+ *
+ * Only `active` is moved: `pending` has no work to adjudicate yet and the state
+ * machine forbids `pending -> gate`, while `passed`/`rejected` are already decided
+ * verdicts that a late report must not reopen. A second `done` report is a no-op.
+ */
+function parkStageAtGate(state: FactoryState, stageId: string, now: number): void {
+  const rec = state.stages.find((stage) => stage.id === stageId)
+  if (rec === undefined || rec.status !== 'active') return
+  transitionStage(rec, 'gate', now)
 }
 
 /** Records every dispatch one applied plan actually delivered. */
@@ -542,6 +604,8 @@ interface RosterDecision {
   readonly team: string[]
   readonly securityTriggered: boolean
   readonly trimmed: string[]
+  /** Template-required roles the cap forced out; see {@link PlanFactoryResult.trimmedRequired}. */
+  readonly trimmedRequired: string[]
   readonly overCap: boolean
   readonly reasons: string[]
 }
@@ -578,9 +642,11 @@ function shapeRoster(
   seed: readonly string[],
   securityTriggered: boolean,
   cap: number,
+  required: readonly string[] = [],
 ): {
   readonly team: string[]
   readonly trimmed: string[]
+  readonly trimmedRequired: string[]
   readonly overCap: boolean
   readonly notes: string[]
 } {
@@ -604,12 +670,24 @@ function shapeRoster(
   }
 
   const pinned = securityTriggered ? [...TRIAD_BASE_ROLES, SECURITY_ROLE_ID] : [...TRIAD_BASE_ROLES]
-  const result = trimToCap(roster, cap, pinned)
+  const result = trimToCap(roster, cap, pinned, required)
   if (result.trimmed.length > 0) notes.push(`裁剪: ${result.trimmed.join('、')}`)
+  if (result.trimmedRequired.length > 0) {
+    notes.push(
+      `需要 ${required.length} 人，当前上限 ${sanitizeCap(cap)}，已裁掉 ${result.trimmedRequired.join('、')}`
+        + '，这些岗位的阶段将退回 ROLE_FALLBACKS，请提高 maxMembers',
+    )
+  }
   if (result.overCap) {
     notes.push(`编制上限 ${sanitizeCap(cap)} 低于地板 ${teamFloor(securityTriggered)}，已保留强制岗位`)
   }
-  return { team: [...normaliseRoster(result.team)], trimmed: [...result.trimmed], overCap: result.overCap, notes }
+  return {
+    team: [...normaliseRoster(result.team)],
+    trimmed: [...result.trimmed],
+    trimmedRequired: [...result.trimmedRequired],
+    overCap: result.overCap,
+    notes,
+  }
 }
 
 /**
@@ -655,7 +733,7 @@ function decideRoster(
   }
 
   const securityTriggered = routed.securityTriggered || securitySignal(brief).triggered
-  const shaped = shapeRoster(seed, securityTriggered, cap)
+  const shaped = shapeRoster(seed, securityTriggered, cap, requiredRolesFor(taskType, securityTriggered))
   reasons.push(...shaped.notes)
   reasons.push(`最终编制 ${shaped.team.length} 人 / 上限 ${cap} → 流水线 ${pipeline}`)
 
@@ -665,6 +743,7 @@ function decideRoster(
     team: shaped.team,
     securityTriggered,
     trimmed: shaped.trimmed,
+    trimmedRequired: shaped.trimmedRequired,
     overCap: shaped.overCap,
     reasons,
   }
@@ -697,6 +776,16 @@ export interface PlanFactoryResult {
   readonly stages: PlanStageRow[]
   readonly reasoning: string[]
   readonly trimmed: string[]
+  /**
+   * Roles this task type's template requires that the cap forced out.
+   *
+   * Separate from {@link trimmed} on purpose: for a template whose every role is
+   * required (all of `web_fullstack`), the cap drops required roles and nothing
+   * else, so `trimmed` stays empty while the roster is genuinely short — and the
+   * stages those roles staff will silently fall back through `ROLE_FALLBACKS`
+   * unless somebody raises `maxMembers`.
+   */
+  readonly trimmedRequired: string[]
   readonly overCap: boolean
   readonly factoryFile: string
   readonly reusedPlan: boolean
@@ -714,6 +803,7 @@ function projectPlan(
     readonly maxMembers: number
     readonly reasons: readonly string[]
     readonly trimmed: readonly string[]
+    readonly trimmedRequired?: readonly string[]
     readonly overCap: boolean
   },
   extra: { readonly reusedPlan: boolean; readonly notes: readonly string[] },
@@ -721,6 +811,15 @@ function projectPlan(
   const childSessions = state.members.filter(
     (member) => typeof member.sessionId === 'string' && member.sessionId !== '',
   ).length
+  const trimmedRequired = [...(decision.trimmedRequired ?? [])]
+  const notes = [...extra.notes]
+  if (trimmedRequired.length > 0) {
+    notes.push(
+      `编制上限 ${decision.maxMembers} 装不下 ${state.taskType} 模板需要的全部岗位，已裁掉 `
+        + `${trimmedRequired.map(roleTitle).join('、')}；这些岗位的阶段会退回 ROLE_FALLBACKS，`
+        + '请让用户提高 maxMembers 或接受替补。',
+    )
+  }
   return {
     summary:
       `工厂 ${state.id}（${state.name}）已 staged：任务类型 ${state.taskType}，编制 ${state.members.length} 人，`
@@ -739,12 +838,13 @@ function projectPlan(
     stages: pipelineRows(state.pipeline),
     reasoning: [...decision.reasons],
     trimmed: [...decision.trimmed],
+    trimmedRequired,
     overCap: decision.overCap,
     factoryFile: planPath(call, state.id),
     reusedPlan: extra.reusedPlan,
     spawnedMembers: 0,
     childSessions,
-    notes: [...extra.notes],
+    notes,
     nextAction:
       '把任务类型、每个角色的职责与工件边界、阶段顺序与门禁（含 failGoto / maxRounds）呈现给用户，然后结束本轮等批准。',
   }
@@ -795,7 +895,7 @@ export async function planFactory(call: ToolCallContext, input: PlanFactoryInput
     return projectPlan(
       call,
       existing,
-      { maxMembers: cap, reasons: decision.reasons, trimmed: decision.trimmed, overCap: decision.overCap },
+      { maxMembers: cap, reasons: decision.reasons, trimmed: decision.trimmed, trimmedRequired: decision.trimmedRequired, overCap: decision.overCap },
       { reusedPlan: true, notes },
     )
   }
@@ -827,7 +927,7 @@ export async function planFactory(call: ToolCallContext, input: PlanFactoryInput
   return projectPlan(
     call,
     state,
-    { maxMembers: cap, reasons: decision.reasons, trimmed: decision.trimmed, overCap: decision.overCap },
+    { maxMembers: cap, reasons: decision.reasons, trimmed: decision.trimmed, trimmedRequired: decision.trimmedRequired, overCap: decision.overCap },
     { reusedPlan: false, notes },
   )
 }
@@ -947,7 +1047,7 @@ export async function editFactoryPlan(call: ToolCallContext, input: EditPlanInpu
     ...projectPlan(
       call,
       edited,
-      { maxMembers: cap, reasons: decision.reasons, trimmed: decision.trimmed, overCap: decision.overCap },
+      { maxMembers: cap, reasons: decision.reasons, trimmed: decision.trimmed, trimmedRequired: decision.trimmedRequired, overCap: decision.overCap },
       { reusedPlan: false, notes: ['修订后仍处于 awaiting_review：必须重新等待用户批准，再调用 factory_approve。'] },
     ),
     changedFields,
@@ -1109,7 +1209,7 @@ export async function approveFactory(call: ToolCallContext, input: ApproveFactor
         approvedAt: state.approvedAt,
       }
     }
-    state.phase = 'running'
+    transitionPhase(state, 'running', call.store.now())
     state.approvedAt = call.store.now()
     delete state.planReviewState
 
@@ -1260,9 +1360,12 @@ export async function dispatchFactory(call: ToolCallContext, input: DispatchFact
       throw new FactoryToolError(`code-factory: 工厂 ${factoryId} 处于 ${current.phase}，不能派发。`)
     }
     const upstream = await upstreamArtifacts(call, factoryId)
+    // Inside this callback the live record is `current`; the outer `state` from
+    // `const { value, state } = await mutateFactory(...)` is still in its temporal
+    // dead zone here, so reaching for it is a ReferenceError, not a state read.
     const plan = planStageDispatch({
       state: current,
-      attempts: ledgerFor(state),
+      attempts: ledgerFor(current),
       now: call.store.now(),
       isLive: probes.isLive,
       isRunning: probes.isRunning,
@@ -1277,7 +1380,7 @@ export async function dispatchFactory(call: ToolCallContext, input: DispatchFact
       now: () => call.store.now(),
       upstreamArtifacts: upstream,
     })
-    recordPlanAttempts(state, plan, applied, call.store.now())
+    recordPlanAttempts(current, plan, applied, call.store.now())
     return { plan, applied }
   })
 
@@ -1344,14 +1447,12 @@ function rollbackFor(state: FactoryState, def: StageDef, currentIndex: number): 
   for (let index = from; index < currentIndex; index += 1) {
     const rec = state.stages[index]
     if (rec === undefined) continue
-    rec.status = 'pending'
-    delete rec.endedAt
+    transitionStage(rec, 'pending')
     resetStages.push(rec.id)
   }
   const targetRec = targetIndex >= 0 ? state.stages[targetIndex] : undefined
   if (targetRec !== undefined && targetRec.id !== def.id) {
-    targetRec.status = 'pending'
-    delete targetRec.endedAt
+    transitionStage(targetRec, 'pending')
     targetRec.round += 1
     resetStages.push(targetRec.id)
   }
@@ -1537,14 +1638,13 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
 
     // 1. humanApproval that has not been confirmed parks the stage.
     if (gateOk && def.humanApproval === true && !confirm) {
-      stageRec.status = 'gate'
+      transitionStage(stageRec, 'gate', now)
       return { action: 'await_approval', round: stageRec.round, rollback: undefined, woken: [], dodSummary, dodItems: dodItemRows }
     }
 
     // 2. pass.
     if (gateOk) {
-      stageRec.status = 'passed'
-      stageRec.endedAt = now
+      transitionStage(stageRec, 'passed', now)
       return {
         action: isFinalStage(current.pipeline, def.id) ? 'delivered' : 'advance',
         round: stageRec.round,
@@ -1560,7 +1660,7 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
     stageRec.endedAt = now
     const exhausted = def.maxRounds > 0 && stageRec.round >= def.maxRounds
     const currentIndex = stageIndex(current.pipeline, def.id)
-    stageRec.status = 'rejected'
+    transitionStage(stageRec, 'rejected', now)
     const rollback = rollbackFor(current, def, currentIndex >= 0 ? currentIndex : 0)
     for (const role of def.roles) settleAttempts(state, role, def.id, call.store.now())
 
@@ -1858,14 +1958,41 @@ function dodItemSkipped(id: number, securityTriggered: boolean): boolean {
   return !securityTriggered && getDodItem(id)?.securityOnly === true
 }
 
+/**
+ * Resolves one *persisted* DoD row to its verdict.
+ *
+ * Rows written before `status` existed carry only `ok`, so a non-applicable
+ * audit is re-derived from the item definition (exactly as {@link dodItemSkipped}
+ * does). Both shapes therefore roll up honestly without a migration.
+ */
+function dodStateStatus(
+  item: { readonly id: number; readonly ok: boolean; readonly status?: DodStatus },
+  securityTriggered: boolean,
+): DodStatus {
+  return dodStatusOf({
+    ok: item.ok,
+    ...(item.status === undefined ? {} : { status: item.status }),
+    skipped: dodItemSkipped(item.id, securityTriggered),
+  })
+}
+
 /** Roll-up over the persisted DoD states. */
 function summarizeDodStates(
-  items: readonly { readonly id: number; readonly ok: boolean }[],
+  items: readonly { readonly id: number; readonly ok: boolean; readonly status?: DodStatus }[],
   securityTriggered: boolean,
 ): DodSummaryRow {
-  const passed = items.filter((item) => item.ok).length
-  const skipped = items.filter((item) => dodItemSkipped(item.id, securityTriggered)).length
-  return { passed, total: items.length, failed: items.length - passed, pending: 0, skipped, ok: passed === items.length }
+  const verdicts = items.map((item) => dodStateStatus(item, securityTriggered))
+  const count = (status: DodStatus) => verdicts.filter((verdict) => verdict === status).length
+  const failed = count('failed')
+  const pending = count('pending')
+  return {
+    passed: count('passed'),
+    total: items.length,
+    failed,
+    pending,
+    skipped: count('skipped'),
+    ok: failed === 0 && pending === 0,
+  }
 }
 
 /** Roll-up of one live DoD audit. */
@@ -1893,6 +2020,7 @@ function dodRows(
     readonly id: number
     readonly label: string
     readonly ok: boolean
+    readonly status: DodStatus
     readonly skipped: boolean
     readonly evidence: string
     readonly needsExecution: boolean
@@ -1902,6 +2030,7 @@ function dodRows(
     id: item.id,
     label: item.label,
     ok: item.ok,
+    status: item.status,
     skipped: item.skipped,
     evidence: item.evidence,
     needsExecution: item.needsExecution,
@@ -1910,17 +2039,27 @@ function dodRows(
 
 /** Projection of the persisted DoD states. */
 function dodStateRows(
-  items: readonly { readonly id: number; readonly label: string; readonly ok: boolean; readonly evidence?: string }[],
+  items: readonly {
+    readonly id: number
+    readonly label: string
+    readonly ok: boolean
+    readonly status?: DodStatus
+    readonly evidence?: string
+  }[],
   securityTriggered: boolean,
 ): DodItemRow[] {
-  return items.map((item) => ({
-    id: item.id,
-    label: item.label,
-    ok: item.ok,
-    skipped: dodItemSkipped(item.id, securityTriggered),
-    evidence: item.evidence ?? '',
-    needsExecution: false,
-  }))
+  return items.map((item) => {
+    const status = dodStateStatus(item, securityTriggered)
+    return {
+      id: item.id,
+      label: item.label,
+      ok: item.ok,
+      status,
+      skipped: status === 'skipped',
+      evidence: item.evidence ?? '',
+      needsExecution: false,
+    }
+  })
 }
 
 /**
@@ -2027,6 +2166,12 @@ export async function readFactoryStatus(call: ToolCallContext, input: StatusFact
     scope: 'factory',
     workspace: call.workspace,
     stateDir: call.config.stateDir,
+    // A bare `factory_status` (no factoryId, no sessionId) is documented as "list
+    // the workspace index, falling back to this session's own factory". The
+    // fallback must not swallow the index: without it the caller cannot discover
+    // any factory other than its own, and `factories` being optional meant the
+    // omission was silent.
+    ...(requestedId === undefined && requestedSession === undefined ? { factories: index } : {}),
     factoryId: state.id,
     name: state.name,
     phase: state.phase,
@@ -2407,6 +2552,7 @@ export async function checkDod(call: ToolCallContext, input: DodCheckInput): Pro
       id: item.id,
       label: item.label,
       ok: item.ok,
+      status: item.status,
       evidence: item.evidence,
     }))
     return audit.audit.summary
@@ -2504,13 +2650,12 @@ export async function haltFactory(call: ToolCallContext, input: HaltFactoryInput
       const result = interruptMember(call.plugin, call.caller, sessionId)
       if (result.ok) {
         interrupted.push(canonicalRoleId(member.role))
-        member.status = 'idle'
-        member.endedAt = call.store.now()
+        transitionMember(member, 'idle', call.store.now())
       } else {
         failed.push(`${canonicalRoleId(member.role)}: ${result.error ?? '中断失败'}`)
       }
     }
-    current.phase = 'halted'
+    transitionPhase(current, 'halted', call.store.now())
     return { interrupted, failed }
   })
 
@@ -2578,7 +2723,7 @@ export async function resumeFactory(call: ToolCallContext, input: ResumeFactoryI
     if (current.captainSessionId !== call.callerId) {
       throw new FactoryToolError(`code-factory: 只有队长能恢复工厂 ${factoryId}。`)
     }
-    current.phase = 'running'
+    transitionPhase(current, 'running', call.store.now())
     return current.phase
   })
 
@@ -2641,7 +2786,7 @@ export async function deliverFactory(call: ToolCallContext, input: DeliverFactor
       alreadyDelivered: true,
       phase: state.phase,
       deliveryPath: state.deliveryPath ?? deliveryPath,
-      dodPassed: state.dod.filter((item) => item.ok).length,
+      dodPassed: state.dod.filter((item) => dodStateStatus(item, state.securityTriggered) === 'passed').length,
       dodTotal: state.dod.length,
       blocked: [],
       stagesPassed: true,
@@ -2682,10 +2827,11 @@ export async function deliverFactory(call: ToolCallContext, input: DeliverFactor
       id: item.id,
       label: item.label,
       ok: item.ok,
+      status: item.status,
       evidence: item.evidence,
     }))
     if (blocked.length === 0) {
-      current.phase = 'delivered'
+      transitionPhase(current, 'delivered', call.store.now())
       current.deliveryPath = deliveryPath
     }
     return current.phase
@@ -2769,7 +2915,7 @@ export async function deleteFactory(call: ToolCallContext, input: DeleteFactoryI
     if (current.captainSessionId !== call.callerId) {
       throw new FactoryToolError(`code-factory: 只有队长能结束工厂 ${factoryId}。`)
     }
-    current.phase = 'discarded'
+    transitionPhase(current, 'discarded', call.store.now())
     const errors: string[] = []
     const sessionIds: string[] = []
     for (const member of current.members) {
@@ -2785,7 +2931,9 @@ export async function deleteFactory(call: ToolCallContext, input: DeleteFactoryI
       if (drain.ok) {
         drained = sessionIds
         for (const member of current.members) {
-          if (member.sessionId !== undefined && sessionIds.includes(member.sessionId)) member.status = 'removed'
+          if (member.sessionId !== undefined && sessionIds.includes(member.sessionId)) {
+            transitionMember(member, 'removed', call.store.now())
+          }
         }
       } else {
         errors.push(drain.error ?? '回收成员失败')
@@ -2904,7 +3052,10 @@ export async function reportFromMember(call: ToolCallContext, input: MemberRepor
   const summaryText = required(input.summary, 'summary（本次工作的一句话结论）')
   const resolved = await resolveMemberFactory(call, input.factoryId)
   const factoryId = resolved.state.id
-  const stageId = artifactStageId(resolved.state, optional(input.stage) ?? resolved.stage)
+  const requestedStageRaw = optional(input.stage)
+  const stageId = requestedStageRaw !== undefined
+    ? resolveReportedStage(resolved.state, requestedStageRaw)
+    : artifactStageId(resolved.state, resolved.stage)
   const artifacts = (input.artifacts ?? []).map((item) => String(item).trim()).filter((item) => item !== '')
   const commands = (input.commands ?? []).map((item) => String(item).trim()).filter((item) => item !== '')
   const next = optional(input.next)
@@ -2918,14 +3069,14 @@ export async function reportFromMember(call: ToolCallContext, input: MemberRepor
     }
     const now = call.store.now()
     if (statusRaw === 'done') {
-      member.status = 'done'
-      member.endedAt = now
+      transitionMember(member, 'done', now)
       member.currentStage = stageId
+      parkStageAtGate(state, stageId, now)
     } else if (statusRaw === 'blocked') {
-      member.status = 'blocked'
+      transitionMember(member, 'blocked', now)
       member.currentStage = stageId
     } else if (statusRaw === 'working') {
-      member.status = 'working'
+      transitionMember(member, 'working', now)
       member.currentStage = stageId
       member.startedAt = member.startedAt ?? now
     }
@@ -3026,16 +3177,16 @@ export async function readMemberInbox(call: ToolCallContext, input: MemberInboxI
   const limit = optionalCount(input.limit, 1) ?? 20
   const includeRead = input.includeRead === true
 
-  const messages = await call.store.readMailbox(factoryId, role, {
-    ...(includeRead ? {} : { unreadOnly: true }),
-    limit,
+  const consumed = await call.store.consumeMailbox(factoryId, role, {
+    read: {
+      ...(includeRead ? {} : { unreadOnly: true }),
+      limit,
+    },
+    markRead: input.markRead !== false,
   })
-  let markedRead = 0
-  if (input.markRead !== false) {
-    const unreadIds = messages.filter((message) => message.readAt === undefined).map((message) => message.id)
-    if (unreadIds.length > 0) markedRead = await call.store.markRead(factoryId, role, unreadIds, { lock: true })
-  }
-  const remaining = (await call.store.listUnread(factoryId, role)).length
+  const messages = consumed.messages
+  const markedRead = consumed.markedRead
+  const remaining = consumed.remainingUnread
 
   return {
     summary:
@@ -3087,7 +3238,10 @@ export async function blockFromMember(call: ToolCallContext, input: MemberBlockI
   const reason = required(input.reason, 'reason（卡住的具体原因：缺什么、被什么挡住）')
   const resolved = await resolveMemberFactory(call, input.factoryId)
   const factoryId = resolved.state.id
-  const stageId = artifactStageId(resolved.state, optional(input.stage) ?? resolved.stage)
+  const requestedStageRaw = optional(input.stage)
+  const stageId = requestedStageRaw !== undefined
+    ? resolveReportedStage(resolved.state, requestedStageRaw)
+    : artifactStageId(resolved.state, resolved.stage)
   const need = optional(input.need)
 
   const { value } = await mutateFactory(call, factoryId, (state) => {
@@ -3095,7 +3249,7 @@ export async function blockFromMember(call: ToolCallContext, input: MemberBlockI
     if (member === undefined) {
       throw new FactoryToolError(`code-factory: 会话 ${call.callerId} 已不在工厂 ${factoryId} 的编制里。`)
     }
-    member.status = 'blocked'
+    transitionMember(member, 'blocked', call.store.now())
     member.currentStage = stageId
     const role = canonicalRoleId(member.role)
     settleAttempts(state, role, stageId, call.store.now())

@@ -2,10 +2,9 @@
 #
 # WHY `build` MUST PRECEDE THE GATES
 # ----------------------------------
-# `lib/` is a build product: it is listed in `.gitignore` and is deliberately
-# absent from the git tree (and from `files` in package.json, where it is
-# re-added as a pack input). A fresh clone therefore has no `lib/`, and the
-# gates below are written to *not* forgive that:
+# `lib/` is a build product: `.gitignore` lists it, so it is deliberately absent
+# from the git tree. A fresh clone therefore has no `lib/` at all, and the gates
+# below are written to *not* forgive that:
 #   - `scripts/verify.mjs` and `scripts/check-docs.mjs` hard-fail (exit 2) when
 #     the subject under test is stale or missing, rather than silently checking
 #     an older bundle;

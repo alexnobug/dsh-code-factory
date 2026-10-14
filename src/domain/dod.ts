@@ -22,8 +22,15 @@
  * @module dsh-code-factory/domain/dod
  */
 
-import type { DodItemDef, DodKind, DodState } from '../shared/types.js'
-import { isSafeArtifactPath, isSafeGateCommand, missingHeadings, normalizeForMatch, scanConclusion } from './gates.js'
+import type { DodItemDef, DodKind, DodState, DodStatus } from '../shared/types.js'
+import {
+  dodStatusOf,
+  isSafeArtifactPath,
+  isSafeGateCommand,
+  missingHeadings,
+  normalizeForMatch,
+  scanConclusion,
+} from './gates.js'
 
 /* --------------------------------------------------------------- consts */
 
@@ -140,6 +147,8 @@ export interface DodEvalInput {
 
 /** One evaluated DoD item: `DodState` (the persisted shape) plus hints. */
 export interface DodEvalResult extends DodState {
+  /** Three-state verdict; this layer always decides, so it is never absent (see `DodStatus`). */
+  readonly status: DodStatus
   readonly evidence: string
   /** True when the runtime must still read a file or run a command. */
   readonly needsExecution: boolean
@@ -152,13 +161,14 @@ export interface DodEvalResult extends DodState {
 /** Roll-up of one full DoD audit. */
 export interface DodSummary {
   readonly total: number
-  /** Items that are ok (skipped items count as ok here, see `skipped`). */
+  /** Items with `status: 'passed'` — verified. Skipped items are **not** counted here. */
   readonly passed: number
   readonly failed: number
   /** `securityOnly` items skipped because the security path was not triggered. */
   readonly skipped: number
+  /** Items still owing execution (`status: 'pending'`). */
   readonly pending: number
-  /** True only when nothing failed and nothing is pending. */
+  /** True only when nothing failed and nothing is pending (`skipped` does not block delivery). */
   readonly ok: boolean
   /** Labels of the failed / pending items, for the rejection email. */
   readonly missing: readonly string[]
@@ -228,7 +238,7 @@ function result(
   evidence: string,
   extra: Partial<DodEvalResult> = {},
 ): DodEvalResult {
-  return {
+  const base: Omit<DodEvalResult, 'status'> = {
     id: def.id,
     label: def.label,
     ok,
@@ -238,6 +248,10 @@ function result(
     skipped: false,
     ...extra,
   }
+  // The three-state verdict is derived in exactly one place, so `ok`, `skipped`,
+  // `needsExecution` and `status` can never drift apart — see `DodStatus` for
+  // why the boolean alone is not enough (review finding H5).
+  return { ...base, status: dodStatusOf(base) }
 }
 
 /**
@@ -246,6 +260,9 @@ function result(
  */
 export function evaluateDodItem(def: DodItemDef, input: DodEvalInput = {}): DodEvalResult {
   if (def.securityOnly && !input.securityTriggered) {
+    // `ok: true` here means only "does not block delivery"; the verdict is
+    // `skipped` ("never checked", not "checked and fine"). Collapsing the two
+    // is exactly the defect review finding H5 reported.
     return result(def, true, '已跳过：本次工厂未触发安全路径（securityOnly）', { skipped: true })
   }
 
@@ -349,13 +366,17 @@ export function evaluateDodItem(def: DodItemDef, input: DodEvalInput = {}): DodE
 /** Runs the whole audit and rolls it up. */
 export function evaluateDod(input: DodEvalInput = {}, defs: readonly DodItemDef[] = DOD_ITEMS): DodAudit {
   const results = defs.map((def) => evaluateDodItem(def, input))
-  const failed = results.filter((item) => !item.ok && !item.needsExecution)
-  const pending = results.filter((item) => item.needsExecution)
+  const withStatus = (status: DodStatus): readonly DodEvalResult[] =>
+    results.filter((item) => item.status === status)
+  const failed = withStatus('failed')
+  const pending = withStatus('pending')
   const summary: DodSummary = {
     total: results.length,
-    passed: results.filter((item) => item.ok).length,
+    // Only machine-verified items are passes; a `skipped` item is counted in
+    // `skipped` alone, so "N/7 通过" can never absorb an item nobody checked (H5).
+    passed: withStatus('passed').length,
     failed: failed.length,
-    skipped: results.filter((item) => item.skipped).length,
+    skipped: withStatus('skipped').length,
     pending: pending.length,
     ok: failed.length === 0 && pending.length === 0,
     missing: [...failed, ...pending].map((item) => `#${item.id} ${item.label}`),

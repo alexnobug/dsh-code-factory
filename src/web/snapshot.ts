@@ -111,11 +111,13 @@ export function buildFactorySnapshot(state: FactoryState, sources: SnapshotSourc
     securityTriggered: state.securityTriggered,
     members: state.members.map(toSnapshotMember),
     stages: state.stages.map((stage) => toSnapshotStage(state.pipeline, stage)),
-    dod: state.dod.map((item) =>
-      item.evidence === undefined
-        ? { id: item.id, label: item.label, ok: item.ok }
-        : { id: item.id, label: item.label, ok: item.ok, evidence: item.evidence },
-    ),
+    dod: state.dod.map((item) => ({
+      id: item.id,
+      label: item.label,
+      ok: item.ok,
+      ...(item.status === undefined ? {} : { status: item.status }),
+      ...(item.evidence === undefined ? {} : { evidence: item.evidence }),
+    })),
     artifacts: sortArtifacts(sources.artifacts ?? []),
     feed: takeNewestMessages(sources.feed ?? [], sources.feedLimit ?? DEFAULT_FEED_LIMIT),
     alerts: deriveAlerts(state),

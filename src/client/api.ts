@@ -41,6 +41,7 @@ import type {
   AlertSeverity,
   ArtifactRecord,
   DodState,
+  DodStatus,
   FactoryMessage,
   FactoryPhase,
   FactorySnapshot,
@@ -110,6 +111,7 @@ const MEMBER_STATUSES: readonly MemberStatus[] = [
 const STAGE_STATUSES: readonly StageStatus[] = ['pending', 'active', 'gate', 'passed', 'rejected']
 
 const GATE_TYPES: readonly GateType[] = ['checklist', 'keyword', 'script', 'composite', 'dod']
+const DOD_STATUSES: readonly DodStatus[] = ['passed', 'skipped', 'failed', 'pending']
 
 const MESSAGE_KINDS: readonly MessageKind[] = [
   'dispatch',
@@ -282,10 +284,12 @@ function normalizeDod(raw: unknown): DodState | undefined {
   const id = asNumber(raw.id)
   if (id === undefined) return undefined
   const evidence = asString(raw.evidence)
+  const status = DOD_STATUSES.find((candidate) => candidate === raw.status)
   const item: DodState = {
     id,
     label: asString(raw.label) ?? String(id),
     ok: raw.ok === true,
+    ...(status === undefined ? {} : { status }),
   }
   return evidence === undefined ? item : { ...item, evidence }
 }

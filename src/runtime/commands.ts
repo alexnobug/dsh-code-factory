@@ -62,6 +62,25 @@
  * is retried through it once. Both cases set `shellFallback: true` on the outcome
  * and say so in the evidence line — the same command, disclosed.
  *
+ * ## Windows `bash` is the WSL launcher
+ *
+ * `bash` on PATH resolves to `C:\WINDOWS\system32\bash.exe`, which is the **WSL
+ * launcher**: with no distro it dies on `execvpe(/bin/bash) failed` and the gate
+ * reads a non-zero exit code for a command that never ran. Git Bash (`D:\Git\...`)
+ * is a real bash but is not on PATH. `bash start.sh --check` reaches this module
+ * through **three** different execution paths, so the preference is applied by one
+ * shared resolver ({@link resolveShellArgv} / {@link resolveShellCommandLine},
+ * both over {@link preferredShell}) instead of at each call site:
+ *
+ * | path | what would resolve `bash` | resolver |
+ * | --- | --- | --- |
+ * | `ctx.subprocess` direct start | the provider's own PATH lookup | {@link resolveShellArgv} |
+ * | `%ComSpec% /d /s /c <line>` rung | cmd.exe's PATH lookup | {@link resolveShellCommandLine} |
+ * | node fallback (`exec`) | cmd.exe's PATH lookup | {@link resolveShellCommandLine} |
+ *
+ * All three are required; applying the preference to only the first is the defect
+ * this design exists to prevent.
+ *
  * ## The node fallback
  *
  * `createNodeCommandRunner()` exists for tests and for a composition without the
@@ -77,6 +96,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { exec } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 /* ------------------------------------------------------------ live shapes */
 
@@ -137,6 +157,26 @@ export function isSubprocessRuntime(value: unknown): value is SubprocessRuntimeL
   return typeof candidate.spawn === 'function' && typeof candidate.resolveExecutable === 'function'
 }
 
+/** Why a composition does or does not expose a usable `ctx.subprocess`. */
+export type SubprocessProbeStatus = 'available' | 'absent' | 'unusable' | 'threw'
+
+/**
+ * Outcome of probing `ctx.subprocess`.
+ *
+ * `threw` is deliberately its own status: folding a failed lookup into `absent`
+ * would make the runtime claim "this composition has no subprocess service"
+ * when the truth is "asking for it blew up" — a refusal message that asserts
+ * something it cannot know. The reason travels with the status so callers can
+ * report it verbatim.
+ */
+export interface SubprocessProbe {
+  readonly status: SubprocessProbeStatus
+  /** Present only when `status === 'available'`. */
+  readonly runtime?: SubprocessRuntimeLike
+  /** Present for `unusable` and `threw`. */
+  readonly reason?: string
+}
+
 /**
  * Resolves `ctx.subprocess` through the access expression the live service
  * contract documents for an optional consumer (`ctx.get("subprocess")`,
@@ -145,16 +185,30 @@ export function isSubprocessRuntime(value: unknown): value is SubprocessRuntimeL
  * beside it.
  *
  * @param ctx - the plugin context.
- * @returns the service, or `undefined` when this composition has none.
+ * @returns the probe, naming exactly why the service is unavailable when it is.
  */
-export function subprocessRuntimeOf(ctx: Context): SubprocessRuntimeLike | undefined {
+export function probeSubprocessRuntime(ctx: Context): SubprocessProbe {
   let candidate: unknown
   try {
     candidate = (ctx as unknown as { get(name: string): unknown }).get('subprocess')
-  } catch {
-    return undefined
+  } catch (error) {
+    return { status: 'threw', reason: describeError(error) }
   }
-  return isSubprocessRuntime(candidate) ? candidate : undefined
+  if (candidate === undefined || candidate === null) return { status: 'absent' }
+  if (!isSubprocessRuntime(candidate)) {
+    return { status: 'unusable', reason: 'ctx.subprocess 缺少 spawn / resolveExecutable，不符合服务契约' }
+  }
+  return { status: 'available', runtime: candidate }
+}
+
+/**
+ * @param ctx - the plugin context.
+ * @returns the service, or `undefined` when this composition cannot run commands
+ *   through it (see {@link probeSubprocessRuntime} for the reason).
+ */
+export function subprocessRuntimeOf(ctx: Context): SubprocessRuntimeLike | undefined {
+  const probe = probeSubprocessRuntime(ctx)
+  return probe.status === 'available' ? probe.runtime : undefined
 }
 
 /* ------------------------------------------------------------------ types */
@@ -232,6 +286,16 @@ const WINDOWS_BASH_CANDIDATES: readonly string[] = [
 ]
 
 /**
+ * Bare shell names that must never be resolved through PATH on Windows.
+ *
+ * PATH's `bash` is `C:\WINDOWS\system32\bash.exe` — the **WSL launcher**, not GNU
+ * bash: without a distro it exits non-zero after `execvpe(/bin/bash) failed`. A
+ * bare `sh` does not resolve at all. Both are kept here (rather than being
+ * assumed by a caller) so every execution path asks the same question.
+ */
+const WINDOWS_SHELL_NAMES: readonly string[] = ['bash', 'sh']
+
+/**
  * The bash this host should start when a template command asks for `bash`.
  *
  * On Windows the bare name resolves to the WSL launcher, which fails unless the
@@ -242,6 +306,46 @@ const WINDOWS_BASH_CANDIDATES: readonly string[] = [
 function preferredBash(): string | undefined {
   if (process.platform !== 'win32') return undefined
   return WINDOWS_BASH_CANDIDATES.find((candidate) => existsSync(candidate))
+}
+
+/**
+ * The bare lowercase program name of an argv head, or `undefined` when the head
+ * already names a path.
+ *
+ * `bash`, `BASH`, `bash.exe` → `'bash'`; `/usr/bin/bash` and `D:\Git\bin\bash.exe`
+ * → `undefined`, because an explicit path is a deliberate choice this module must
+ * not second-guess.
+ */
+function bareProgramName(program: string): string | undefined {
+  if (program.includes('/') || program.includes('\\')) return undefined
+  return program.toLowerCase().replace(/\.exe$/, '')
+}
+
+/**
+ * The absolute executable to start in place of one bare `bash` / `sh`, or
+ * `undefined` to leave the command exactly as the template wrote it.
+ *
+ * `sh` prefers Git's own `sh.exe` beside the bash that was found (it keeps
+ * POSIX-mode semantics) and otherwise falls back to that bash, which runs POSIX
+ * scripts and is still strictly better than a bare name that does not resolve on
+ * Windows at all. Never throws and never invents a path: no Git Bash on disk means
+ * "keep the bare name", so this can only turn a guaranteed failure into a working
+ * command — it never starts failing where the bare name would at least have tried.
+ *
+ * The one preference, three consumers: the direct `ctx.subprocess` start, the
+ * `%ComSpec%` interpreter rung and the node `exec` fallback all reach it through
+ * the two resolvers below, so it cannot be "simplified" out of one of them.
+ */
+function preferredShell(program: string): string | undefined {
+  const name = bareProgramName(program)
+  if (name === undefined || !WINDOWS_SHELL_NAMES.includes(name)) return undefined
+  const bash = preferredBash()
+  if (bash === undefined) return undefined
+  if (name === 'sh') {
+    const sibling = join(dirname(bash), 'sh.exe')
+    if (existsSync(sibling)) return sibling
+  }
+  return bash
 }
 
 /* ------------------------------------------------------------ argv split */
@@ -293,6 +397,147 @@ export function splitCommandLine(command: string): readonly string[] {
   }
   if (started || current.length > 0) argv.push(current)
   return argv
+}
+
+/* --------------------------------------------------------- shell resolver */
+
+/**
+ * Start/end offsets of the leading program token of a command line, skipping
+ * leading whitespace and honouring a quoted head (`"bash" x`).
+ *
+ * @param command - the raw template command line.
+ * @returns the half-open span of the token that names the program.
+ */
+function leadingProgramSpan(command: string): { readonly start: number; readonly end: number } {
+  let index = 0
+  while (index < command.length && /\s/.test(command[index] ?? '')) index += 1
+  const start = index
+  let quote: '"' | "'" | undefined
+  while (index < command.length) {
+    const char = command[index] ?? ''
+    if (quote !== undefined) {
+      if (char === quote) quote = undefined
+      index += 1
+      continue
+    }
+    if (char === '"' || char === "'") {
+      quote = char
+      index += 1
+      continue
+    }
+    if (/\s/.test(char)) break
+    index += 1
+  }
+  return { start, end: index }
+}
+
+/**
+ * Applies the Windows shell preference to one already-split argv.
+ *
+ * This is the resolver for argv-based paths — today the direct `ctx.subprocess`
+ * start — because a provider that receives the bare name `bash` resolves it
+ * through PATH itself and hands the WSL launcher back.
+ *
+ * @param argv - argv from {@link splitCommandLine}.
+ * @returns a **new** argv with `argv[0]` replaced by the preferred absolute
+ *   executable, or the **same array instance** when nothing was rewritten. That
+ *   identity is the documented "no rewrite happened" signal; callers may use it to
+ *   report whether a preference applied.
+ */
+export function resolveShellArgv(argv: readonly string[]): readonly string[] {
+  const head = argv[0]
+  if (head === undefined) return argv
+  const preferred = preferredShell(head)
+  if (preferred === undefined) return argv
+  return [preferred, ...argv.slice(1)]
+}
+
+/**
+ * Applies the Windows shell preference to a raw command line, for the paths that
+ * can only hand a **string** to a command interpreter (`%ComSpec% /d /s /c …` and
+ * `node:child_process.exec`). Those re-resolve `bash` through PATH inside the
+ * interpreter, which is precisely the WSL-launcher trap the argv resolver avoids.
+ *
+ * Only the head token is replaced; everything after it is passed through verbatim,
+ * so the interpreter still sees exactly the command the template declared. The
+ * replacement is quoted only when it contains whitespace (the
+ * `C:/Program Files/Git/...` candidate), because cmd.exe splits on unquoted spaces.
+ *
+ * @param command - the raw template command line.
+ * @returns the line an interpreter must execute, or `command` unchanged.
+ */
+export function resolveShellCommandLine(command: string): string {
+  const head = splitCommandLine(command)[0]
+  if (head === undefined) return command
+  const preferred = preferredShell(head)
+  if (preferred === undefined) return command
+  const span = leadingProgramSpan(command)
+  const quoted = /\s/.test(preferred) ? `"${preferred}"` : preferred
+  return `${command.slice(0, span.start)}${quoted}${command.slice(span.end)}`
+}
+
+/** Result of auditing the Windows shell preference (`ok: false` must fail the check). */
+export interface ShellResolutionAudit {
+  readonly ok: boolean
+  /** One line per violated invariant; empty when {@link ShellResolutionAudit.ok}. */
+  readonly errors: readonly string[]
+}
+
+/**
+ * Pure self-audit of the shared shell resolution — the regression guard for
+ * *"the preference applied to one execution path only"*.
+ *
+ * It restates the invariants in one place so they are a machine check rather than
+ * a claim in a report: every path resolves through {@link preferredShell}, nothing
+ * that is not a bare `bash`/`sh` is ever touched, and a missing Git Bash leaves the
+ * template command exactly as written (never a new failure mode).
+ *
+ * Platform-honest: off Windows, or on a Windows host without Git Bash, every
+ * invariant it can state is "the command comes through unchanged".
+ *
+ * @returns the audit; `errors` is empty exactly when the invariants hold.
+ */
+export function auditShellResolution(): ShellResolutionAudit {
+  const errors: string[] = []
+  const bashLine = 'bash start.sh --check'
+  const bashArgv: readonly string[] = splitCommandLine(bashLine)
+  const pythonArgv: readonly string[] = ['python', '-m', 'pytest', '-q']
+  const pinnedArgv: readonly string[] = ['D:/Git/bin/bash.exe', 'start.sh', '--check']
+  const emptyArgv: readonly string[] = []
+  const preferred = preferredShell('bash')
+
+  // A command that is not a bare shell name must survive untouched, everywhere.
+  if (resolveShellArgv(pythonArgv) !== pythonArgv) errors.push('非 shell argv 被改写: python -m pytest -q')
+  if (resolveShellArgv(emptyArgv) !== emptyArgv) errors.push('空 argv 被改写')
+  if (resolveShellArgv(pinnedArgv) !== pinnedArgv) errors.push('已写绝对路径的 argv 被改写')
+  if (resolveShellCommandLine('python -m pytest -q') !== 'python -m pytest -q') errors.push('非 shell 命令行被改写: python')
+  if (resolveShellCommandLine('git log --oneline') !== 'git log --oneline') errors.push('非 shell 命令行被改写: git')
+  if (resolveShellCommandLine('') !== '') errors.push('空命令行被改写')
+  const indented = resolveShellCommandLine(`  ${bashLine}`)
+  if (indented !== `  ${resolveShellCommandLine(bashLine)}`) errors.push(`前导空白未原样保留: ${indented}`)
+
+  const rewrittenArgv = resolveShellArgv(bashArgv)
+  const rewrittenLine = resolveShellCommandLine(bashLine)
+  if (preferred === undefined) {
+    // No Git Bash on this host: the bare name must be left to try, unchanged.
+    if (rewrittenArgv !== bashArgv) errors.push('无 Git Bash 时 argv 被改写')
+    if (rewrittenLine !== bashLine) errors.push(`无 Git Bash 时命令行被改写: ${rewrittenLine}`)
+    return { ok: errors.length === 0, errors }
+  }
+
+  const quoted = /\s/.test(preferred) ? `"${preferred}"` : preferred
+  if (!existsSync(preferred)) errors.push(`首选 bash 不存在: ${preferred}`)
+  if (rewrittenArgv[0] !== preferred) errors.push(`argv 头不是首选 bash: ${rewrittenArgv[0] ?? '（空）'}`)
+  if (rewrittenArgv.slice(1).join(' ') !== 'start.sh --check') errors.push(`argv 其余参数被改写: ${rewrittenArgv.join(' ')}`)
+  if (rewrittenLine !== `${quoted} start.sh --check`) errors.push(`解释器命令行不是首选 bash: ${rewrittenLine}`)
+  if (rewrittenLine.startsWith('bash ')) errors.push('解释器命令行仍以裸 bash 开头（会再次命中 WSL 启动器）')
+  const shArgv = resolveShellArgv(['sh', '-c', 'true'])
+  const shProgram = shArgv[0] ?? ''
+  if (shProgram === 'sh') errors.push('裸 sh 未被解析')
+  else if (!existsSync(shProgram)) errors.push(`sh 未解析到真实文件: ${shProgram}`)
+  if (shArgv.slice(1).join(' ') !== '-c true') errors.push(`sh 其余参数被改写: ${shArgv.join(' ')}`)
+
+  return { ok: errors.length === 0, errors }
 }
 
 /* --------------------------------------------------------------- helpers */
@@ -435,9 +680,13 @@ export function createSubprocessCommandRunner(ctx: Context): CommandRunner | und
       const maxBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES
       const argv = splitCommandLine(command)
       if (argv.length === 0) return unstarted(command, argv, 'subprocess', '空命令', startedAt)
-      const requested = argv[0] ?? ''
-      const preferred = requested === 'bash' ? preferredBash() : undefined
-      const executable = preferred ?? requested
+      // Windows: swap a bare `bash`/`sh` for Git Bash *before* the provider's own
+      // PATH lookup, which would canonicalise it to the WSL launcher. `preferred`
+      // stays undefined when nothing was rewritten (identity is the contract of
+      // `resolveShellArgv`), so the resolution below keeps its old behaviour.
+      const shellArgv = resolveShellArgv(argv)
+      const preferred = shellArgv === argv ? undefined : shellArgv[0]
+      const executable = preferred ?? argv[0] ?? ''
 
       let resolvedExecutable: string | undefined
       let resolveNote = ''
@@ -448,9 +697,13 @@ export function createSubprocessCommandRunner(ctx: Context): CommandRunner | und
         resolveNote = `解析可执行文件 "${executable}" 失败（${describeError(error)}）；改用 PATH 裸名执行。`
       }
 
+      // The interpreter rungs below hand a *string* to %ComSpec%, which resolves
+      // `bash` through PATH again — so they get the same preference (see the
+      // module header: three paths, one resolver pair).
+      const shellCommand = resolveShellCommandLine(command)
       const directArgv: readonly string[] = preferred === undefined
         ? (resolvedExecutable === undefined ? argv : [resolvedExecutable, ...argv.slice(1)])
-        : [preferred, ...argv.slice(1)]
+        : shellArgv
       const stdio = { stdin: 'ignore', stdout: { maxBytes }, stderr: { maxBytes } } as const
       const attempt = (attemptArgv: readonly string[]): SubprocessHandleLike =>
         runtime.spawn({
@@ -467,12 +720,12 @@ export function createSubprocessCommandRunner(ctx: Context): CommandRunner | und
         process.platform === 'win32'
           ? isWindowsShim(directArgv[0] ?? '')
             ? [
-                { argv: interpreterArgv(command), shellFallback: true },
+                { argv: interpreterArgv(shellCommand), shellFallback: true },
                 { argv: directArgv, shellFallback: false },
               ]
             : [
                 { argv: directArgv, shellFallback: false },
-                { argv: interpreterArgv(command), shellFallback: true },
+                { argv: interpreterArgv(shellCommand), shellFallback: true },
               ]
           : [{ argv: directArgv, shellFallback: false }]
 
@@ -594,7 +847,13 @@ export function createNodeCommandRunner(_options: { readonly shell?: string } = 
       const startedAt = Date.now()
       const timeoutMs = options.timeoutMs ?? DEFAULT_GATE_TIMEOUT_MS
       const maxBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES
-      const argv = splitCommandLine(command)
+      // `exec` takes a *string* and always goes through the platform command
+      // interpreter, so a bare `bash` would be resolved by cmd.exe's PATH lookup
+      // (→ the WSL launcher). This runner gets the same central preference as the
+      // subprocess runner; `command` (the template text) is still what the outcome
+      // reports, while `argv` now records what actually started.
+      const executedCommand = resolveShellCommandLine(command)
+      const argv = splitCommandLine(executedCommand)
       return new Promise<CommandOutcome>((resolve) => {
         let settled = false
         const finish = (outcome: CommandOutcome): void => {
@@ -604,7 +863,7 @@ export function createNodeCommandRunner(_options: { readonly shell?: string } = 
         }
         try {
           const child = exec(
-            command,
+            executedCommand,
             {
               cwd: options.cwd,
               timeout: timeoutMs > 0 ? timeoutMs : 0,
@@ -663,6 +922,57 @@ export interface ResolveCommandRunnerOptions {
   readonly allowNodeFallback?: boolean
 }
 
+/** Where the executor came from, or the reason there is none. */
+export type CommandRunnerResolution =
+  | { readonly runner: CommandRunner; readonly source: 'injected' | 'node-forced' | 'subprocess' | 'node-fallback' }
+  | { readonly runner: undefined; readonly reason: string }
+
+/**
+ * Truthful reason no executor is available, quoted from the probe rather than
+ * assumed. {@link resolveCommandRunner} drops this; a caller that must *explain*
+ * a refusal (the gate runner) keeps it.
+ */
+function noRunnerReason(probe: SubprocessProbe, allowNodeFallback: boolean): string {
+  if (probe.status === 'threw') {
+    return `探测 ctx.subprocess 失败：${probe.reason ?? '未知原因'}`
+  }
+  if (probe.status === 'unusable') {
+    return `ctx.subprocess 存在但不可用：${probe.reason ?? '不符合服务契约'}`
+  }
+  if (probe.status === 'available') {
+    return 'ctx.subprocess 可用但未能构造执行器'
+  }
+  return allowNodeFallback
+    ? 'ctx.subprocess 不可用，且 node 回退执行器无法构造'
+    : 'ctx.subprocess 不可用且未启用 node 回退'
+}
+
+/**
+ * Picks the executor for this composition, keeping the reason when there is none.
+ *
+ * Order: injected runner → (forced) node runner → `ctx.subprocess` → opt-in node
+ * fallback → none, with {@link noRunnerReason} naming why.
+ *
+ * @param ctx - the plugin context.
+ * @param options - injection / fallback policy.
+ * @returns the runner and its provenance, or the reason there is none.
+ */
+export function resolveCommandRunnerDetailed(
+  ctx: Context,
+  options: ResolveCommandRunnerOptions = {},
+): CommandRunnerResolution {
+  if (options.runner !== undefined) return { runner: options.runner, source: 'injected' }
+  if (options.preferNode === true) return { runner: createNodeCommandRunner(), source: 'node-forced' }
+  const probe = probeSubprocessRuntime(ctx)
+  if (probe.status === 'available') {
+    const subprocess = createSubprocessCommandRunner(ctx)
+    if (subprocess !== undefined) return { runner: subprocess, source: 'subprocess' }
+  }
+  if (options.allowNodeFallback === true) return { runner: createNodeCommandRunner(), source: 'node-fallback' }
+  // Past the fallback branch, `allowNodeFallback` is known not to be true.
+  return { runner: undefined, reason: noRunnerReason(probe, false) }
+}
+
 /**
  * Picks the executor for this composition.
  *
@@ -677,12 +987,7 @@ export function resolveCommandRunner(
   ctx: Context,
   options: ResolveCommandRunnerOptions = {},
 ): CommandRunner | undefined {
-  if (options.runner !== undefined) return options.runner
-  if (options.preferNode === true) return createNodeCommandRunner()
-  const subprocess = createSubprocessCommandRunner(ctx)
-  if (subprocess !== undefined) return subprocess
-  if (options.allowNodeFallback === true) return createNodeCommandRunner()
-  return undefined
+  return resolveCommandRunnerDetailed(ctx, options).runner
 }
 
 /** Compact one-line description of a thrown value (kept local: no import cycle). */

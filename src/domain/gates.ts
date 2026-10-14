@@ -24,7 +24,7 @@
  * @module dsh-code-factory/domain/gates
  */
 
-import type { DodState, GateDef, GateResult, GateType } from '../shared/types.js'
+import type { DodState, DodStatus, GateDef, GateResult, GateType } from '../shared/types.js'
 
 /* --------------------------------------------------------------- consts */
 
@@ -94,7 +94,7 @@ export interface GateEvalInput {
   readonly readArtifact?: ArtifactReader
   /** Pre-computed script verdicts keyed by {@link gateCommandSignature}. */
   readonly executed?: Readonly<Record<string, GateResult>>
-  /** DoD verdicts for `dod` gates, as produced by `domain/dod.ts`. */
+  /** DoD verdicts for `dod` gates, as produced by `domain/dod.ts` (three-state `DodState.status`). */
   readonly dod?: readonly DodState[]
   /** Timestamp stamped on the verdicts; the runtime passes its own clock. */
   readonly at?: number
@@ -295,6 +295,63 @@ export function scanConclusion(content: string, passWord: string, failWord: stri
   return { verdict: 'fail', line: failLine, lineNo: failIdx + 1 }
 }
 
+/* --------------------------------------------------- DoD verdict (3 states) */
+
+/**
+ * The fields {@link dodStatusOf} needs: `domain/dod.ts` hands it its fully
+ * resolved flags, a persisted row only carries `ok` (plus `status` from the
+ * moment this version wrote it).
+ */
+export interface DodStatusSource {
+  readonly ok: boolean
+  /** Present on every row written since `DodStatus` existed. */
+  readonly status?: DodStatus
+  /** True while the item still owes a file read or a command. */
+  readonly needsExecution?: boolean
+  /** True for a `securityOnly` item skipped on a non-security factory. */
+  readonly skipped?: boolean
+}
+
+/**
+ * The three-state verdict of one DoD item or row, derived in one place so no
+ * reader re-invents it and no reader falls back to the bare boolean:
+ * `passed` (machine-verified) / `skipped` (never applicable to this factory) /
+ * `failed`, plus `pending` while the item still owes a file read or a command.
+ *
+ * The three verdicts are deliberately not collapsible into `ok`: a skipped
+ * security audit is *satisfied* (it must not block delivery) yet it was never
+ * *checked*, and reporting that as a pass is exactly the defect review finding
+ * H5 described. `skipped` is therefore read before `ok`.
+ *
+ * Rows written before `DodStatus` existed carry no `status`, so they fall back
+ * to the legacy `ok` boolean — which by construction could not tell a verified
+ * item from a `securityOnly` skip (review finding H5). The runtime always
+ * writes `status` now, so the fallback only ever applies to old records.
+ *
+ * @param item - a DoD row, as produced by `domain/dod.ts` or read from state.
+ * @returns the row's verdict.
+ */
+export function dodStatusOf(item: DodStatusSource): DodStatus {
+  if (item.status !== undefined) return item.status
+  if (item.needsExecution === true) return 'pending'
+  if (item.skipped === true) return 'skipped'
+  return item.ok ? 'passed' : 'failed'
+}
+
+/**
+ * True only for a verdict that may clear a delivery gate: `passed` was
+ * machine-verified and `skipped` never applied to this factory. `failed` and
+ * `pending` may not — collapsing `skipped` into "satisfied" is the defect
+ * review finding H5 reported.
+ *
+ * @param item - a DoD row, as produced by `domain/dod.ts` or read from state.
+ * @returns whether this row is decided and non-blocking.
+ */
+export function dodAllowsDelivery(item: DodState): boolean {
+  const status = dodStatusOf(item)
+  return status === 'passed' || status === 'skipped'
+}
+
 /* ------------------------------------------------------------ evaluation */
 
 /** Creates a verdict object with the shared fields filled in. */
@@ -453,16 +510,22 @@ export function evaluateGate(def: GateDef, input: GateEvalInput = {}): GateEvalu
       if (dod.length === 0) {
         return verdict(def, false, '待执行: DoD 总验收（7 条机器校验）', at, { needsExecution: true })
       }
-      const failedItems = dod.filter((item) => !item.ok)
-      if (failedItems.length > 0) {
+      // `passed` and `skipped` clear the gate; `failed` and `pending` do not.
+      // The count reports verified items only, so a skipped item is never
+      // presented as a satisfied one (review finding H5).
+      const blockingItems = dod.filter((item) => !dodAllowsDelivery(item))
+      const passed = dod.filter((item) => dodStatusOf(item) === 'passed').length
+      const skipped = dod.filter((item) => dodStatusOf(item) === 'skipped').length
+      const skipNote = skipped > 0 ? `（跳过 ${skipped} 条未触发）` : ''
+      if (blockingItems.length > 0) {
         return verdict(
           def,
           false,
-          `DoD ${dod.length - failedItems.length}/${dod.length} 通过，未达标: ${failedItems.map((item) => `#${item.id} ${item.label}`).join('；')}`,
+          `DoD ${passed}/${dod.length} 通过${skipNote}，未达标: ${blockingItems.map((item) => `#${item.id} ${item.label}`).join('；')}`,
           at,
         )
       }
-      return verdict(def, true, `DoD ${dod.length}/${dod.length} 条通过`, at)
+      return verdict(def, true, `DoD ${passed}/${dod.length} 条通过${skipNote}`, at)
     }
   }
 

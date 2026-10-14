@@ -800,6 +800,112 @@ check('C7 gate evaluation is process-independent (two fresh processes, frozen in
   assert.equal(a, b, 'gate verdicts differ between two fresh processes — the evaluator reads mutable module state')
 })
 
+/*
+ * The gate executor resolves a bare `bash` (and `sh`) to a real POSIX shell
+ * before starting anything. On Windows the bare name is the WSL launcher at
+ * `C:\WINDOWS\system32\bash.exe`, so the delivery check `bash start.sh --check`
+ * used to fail with `execvpe(/bin/bash) failed` even though Git Bash was
+ * installed and on the expected path.
+ *
+ * There are four rungs that can start the command (argv direct, argv
+ * interpreter-first, argv interpreter-retry, and the opt-in node `exec`
+ * fallback), and only the argv rung consulted the resolver. The audit below is
+ * shipped by the module itself so the rule is checked in-process rather than
+ * re-implemented here, and it covers every rung at once.
+ */
+check('C8 the command executor resolves a bare shell on every execution rung', () => {
+  const audit = R.auditShellResolution()
+  assert.deepEqual(audit.errors, [], `auditShellResolution reported errors: ${audit.errors.join('; ')}`)
+  assert.equal(audit.ok, true, 'auditShellResolution did not report ok')
+
+  // Non-vacuity: the audit must actually be exercising the resolver, and the
+  // resolver must be a no-op for commands that carry no bare shell name.
+  assert.equal(typeof R.resolveShellArgv, 'function', 'resolveShellArgv is not exported')
+  assert.equal(typeof R.resolveShellCommandLine, 'function', 'resolveShellCommandLine is not exported')
+  assert.deepEqual(
+    R.resolveShellArgv(['python', '-m', 'pytest', '-q']),
+    ['python', '-m', 'pytest', '-q'],
+    'a command without a bare shell name must come back untouched',
+  )
+
+  if (process.platform === 'win32' && existsSync('D:/Git/bin/bash.exe')) {
+    const [head] = R.resolveShellArgv(['bash', 'start.sh', '--check'])
+    assert.notEqual(head, 'bash', 'a bare `bash` still reached the executor on Windows')
+    assert.ok(existsSync(head), `the resolved shell does not exist: ${head}`)
+    assert.match(
+      R.resolveShellCommandLine('bash start.sh --check'),
+      /^(?:"[^"]+"|\S+)\s+start\.sh --check$/,
+      'the interpreter rung did not rewrite the leading program name',
+    )
+  }
+})
+
+/*
+ * The captain tool set used to be declared twice — once as the filter source in
+ * `src/runtime/tool-surface.ts` and once as the registration order in
+ * `src/tools/captain.ts` — and the two had already drifted in order (the surface
+ * listed `status, dispatch, gate`; the registrations ran `dispatch, gate,
+ * status`).
+ *
+ * Drift is silent in both directions, which is why it needs a structural check
+ * rather than a comment: a name that is listed but never registered is dropped
+ * from the member deny filter *quietly* (it lands in `droppedUnknown`, the spawn
+ * still succeeds, and the captain tool stays visible to every member), and a
+ * tool that is registered but missing from the list is never denied to anyone at
+ * all — a member could call `factory_gate`.
+ *
+ * The lists are one array now, so what is left to guard is the copy that cannot
+ * be de-duplicated: the literal `name:` in each `defineTool` call. Asserting on
+ * the exported `CAPTAIN_TOOL_ORDER` would assert nothing — it is an alias.
+ */
+check('C9 registered tool names match the declared surface, in order', () => {
+  const expectedCaptain = [
+    'factory_plan',
+    'factory_edit_plan',
+    'factory_approve',
+    'factory_dispatch',
+    'factory_gate',
+    'factory_status',
+    'factory_message',
+    'factory_dod_check',
+    'factory_halt',
+    'factory_resume',
+    'factory_deliver',
+    'factory_delete',
+  ]
+  const expectedMember = ['factory_report', 'factory_inbox', 'factory_block']
+
+  assert.deepEqual([...R.CAPTAIN_TOOL_NAMES], expectedCaptain, 'the declared captain surface changed')
+  assert.deepEqual([...R.MEMBER_BASE_TOOL_NAMES], expectedMember, 'the declared member surface changed')
+
+  const registrationsIn = (relPath) => {
+    const found = []
+    for (const line of readFileSync(join(repoRoot, relPath), 'utf8').split('\n')) {
+      const match = /^\s*name: '(factory_[a-z_]+)',\s*$/.exec(line)
+      if (match !== null) found.push(match[1])
+    }
+    return found
+  }
+
+  const captainRegistered = registrationsIn('src/tools/captain.ts')
+  const memberRegistered = registrationsIn('src/tools/member.ts')
+  assert.equal(captainRegistered.length, expectedCaptain.length, 'the captain source scan found the wrong number of registrations')
+  assert.equal(memberRegistered.length, expectedMember.length, 'the member source scan found the wrong number of registrations')
+  assert.deepEqual(captainRegistered, expectedCaptain, 'captain registrations drifted from the declared surface')
+  assert.deepEqual(memberRegistered, expectedMember, 'member registrations drifted from the declared surface')
+
+  // The deny filter is built from both lists; anything in neither is a tool no
+  // member is ever stopped from calling.
+  for (const name of expectedCaptain) {
+    assert.equal(R.MEMBER_BASE_TOOL_SET.has(name), false, `${name} leaked into the member tool set`)
+  }
+  assert.equal(
+    R.FACTORY_TOOL_NAMES.length,
+    expectedCaptain.length + expectedMember.length,
+    'FACTORY_TOOL_NAMES is not the union of the two surfaces',
+  )
+})
+
 /* ------------------------------------------------------ D. Definition of Done */
 
 section('D Definition of Done')
@@ -861,8 +967,11 @@ check('D4 the security-only item is skipped (not failed) without the security pa
   const audit = D.evaluateDod(evidence)
   assert.equal(audit.summary.ok, true, audit.summary.missing.join('; '))
   assert.equal(audit.summary.skipped, 1)
+  assert.equal(audit.summary.passed, 6, 'a skipped audit must not be counted as passed')
+  assert.equal(audit.summary.passed + audit.summary.skipped + audit.summary.failed + audit.summary.pending, 7)
   const securityItem = audit.results.find((item) => item.id === 4)
   assert.equal(securityItem.skipped, true)
+  assert.equal(securityItem.status, 'skipped', 'the verdict must be readable, not only the boolean')
   assert.equal(securityItem.ok, true)
   // ...and a failing security audit on the security path is fatal
   const broken = fullDodEvidence()
@@ -890,6 +999,25 @@ check('D4 the security-only item is skipped (not failed) without the security pa
   const crossref = D.evaluateDod(uncovered)
   assert.equal(crossref.results.find((item) => item.id === 1).ok, false, 'AC-2 went unchecked')
   assert.deepEqual(D.extractAcceptanceIds('AC-1 AC-2 AC-2 AC-10'), ['AC-1', 'AC-2', 'AC-10'])
+})
+
+check('D5 a skipped audit is a verdict of its own, never a pass', () => {
+  // The one derivation point: `status` wins, then the pre-`status` fallbacks.
+  assert.equal(D.dodStatusOf({ ok: true, status: 'skipped' }), 'skipped')
+  assert.equal(D.dodStatusOf({ ok: true, skipped: true }), 'skipped', 'legacy row: a skip must not read as passed')
+  assert.equal(D.dodStatusOf({ ok: false, needsExecution: true }), 'pending')
+  assert.equal(D.dodStatusOf({ ok: true }), 'passed')
+  assert.equal(D.dodStatusOf({ ok: false }), 'failed')
+  // ...and only a decided, non-blocking verdict may clear delivery.
+  assert.equal(D.dodAllowsDelivery({ ok: true, status: 'passed' }), true)
+  assert.equal(D.dodAllowsDelivery({ ok: true, status: 'skipped' }), true)
+  assert.equal(D.dodAllowsDelivery({ ok: true, status: 'pending' }), false)
+  assert.equal(D.dodAllowsDelivery({ ok: false, status: 'failed' }), false)
+  // A skip is satisfied without being checked: the live audit must say so.
+  const audit = D.evaluateDod({ ...fullDodEvidence(), securityTriggered: false })
+  assert.equal(audit.results.every((item) => item.status === D.dodStatusOf(item)), true, 'audit rows and the shared derivation disagree')
+  assert.equal(audit.results.filter((item) => item.status === 'skipped').length, 1)
+  assert.equal(audit.results.filter((item) => item.status === 'passed').length, 6)
 })
 
 /* ----------------------------------------------------------- E. store round-trip */
@@ -1295,6 +1423,75 @@ try {
  */
 check('E14 the temp workspace is cleaned up (no leftovers)', () => {
   assert.equal(existsSync(tmpRoot), false, `temp workspace still on disk: ${tmpRoot}`)
+})
+
+/*
+ * H7 guard: the state machine must be the ONLY thing that writes `status` /
+ * `phase` on a factory record.
+ *
+ * The transition tables in `lib/store/state.js` were fully written and
+ * completely uncalled, so every real transition was a bare assignment sitting
+ * somewhere in the engine — invisible to the tables, and invisible to any test
+ * that only reads the JSON that came out. This scan is the one check that can
+ * fail when somebody reintroduces `rec.status = 'passed'` and the value happens
+ * to be a legal one anyway, which is exactly how the original defect stayed
+ * quiet.
+ *
+ * It needs no workspace, so it is registered after the cleanup check rather
+ * than inside the try above.
+ */
+check('E15 no factory status/phase is written outside the state machine', () => {
+  // The two files allowed to assign: the state machine itself, and the fake
+  // host, whose `Agent.status` is a different object that merely shares a name.
+  const OWNERS = ['src/store/state.ts', 'src/runtime/testing.ts']
+  const bare = /\.(status|phase)\s*=(?!=)/
+
+  const scannable = walkFiles(join(repoRoot, 'src'))
+    .filter((file) => file.endsWith('.ts') || file.endsWith('.tsx'))
+    .filter((file) => {
+      const name = rel(file)
+      if (OWNERS.includes(name)) return false
+      // The panel renders state; it never persists it.
+      return !name.startsWith('src/client/')
+    })
+
+  // Non-vacuity: the scan must reach the layers that actually persist state,
+  // otherwise a rename would silently turn this check into a no-op.
+  assert.ok(scannable.length >= 30, `only ${scannable.length} source files were scanned`)
+  const scanned = new Set(scannable.map((file) => rel(file)))
+  for (const layer of ['src/tools/engine.ts', 'src/runtime/scheduler.ts', 'src/runtime/members.ts']) {
+    assert.ok(
+      scanned.has(layer),
+      `${layer} was not scanned (scanned ${scanned.size}: ${[...scanned].filter((n) => n.includes('tools')).join(', ') || 'no tools/*'})`,
+    )
+  }
+
+  const stripComments = (text) =>
+    text
+      // Keep the newline count so reported line numbers stay true.
+      .replace(/\/\*[\s\S]*?\*\//g, (block) => block.replace(/[^\n]/g, ''))
+      .replace(/(^|[^:])\/\/[^\n]*/g, '$1')
+
+  const offenders = []
+  for (const file of scannable) {
+    stripComments(readFileSync(file, 'utf8'))
+      .split('\n')
+      .forEach((line, index) => {
+        if (bare.test(line)) offenders.push(`${rel(file)}:${index + 1} ${line.trim()}`)
+      })
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    `assign through transitionMember / transitionStage / transitionPhase:\n  ${offenders.join('\n  ')}`,
+  )
+
+  // And the compiled tree must agree with the sources — a guard that only
+  // exists in `src/` is not the guard the runtime uses.
+  for (const file of ['lib/tools/engine.js', 'lib/runtime/scheduler.js', 'lib/runtime/members.js']) {
+    const text = readFileSync(join(repoRoot, file), 'utf8')
+    assert.match(text, /transition(?:Member|Stage|Phase)\(/, `${file} does not call a state-machine guard`)
+  }
 })
 
 /* --------------------------------- F. lock detach & serialisation ---------- */
@@ -1874,6 +2071,89 @@ await store.withLock(${JSON.stringify(created.id)}, async () => {
   assert.equal(thrown.holder?.pid, child.pid, `the error did not name the holder: ${JSON.stringify(thrown.holder)}`)
   assert.ok(waits.length >= 1, 'onWait never fired, so a stall would be silent')
   assert.equal(waits[0].file, S.factoryLockFile(store.root, created.id))
+})
+
+/*
+ * The in-process queue had an opt-in timeout that, when it expired, only
+ * abandoned the *wait*: the task stayed chained to the queue tail and ran
+ * anyway, so the caller saw a failure while the write still landed. There was
+ * also no default, so a single never-settling task parked every later mutation
+ * of that factory forever with no error anywhere.
+ *
+ * F13 and F14 pin both halves: the default exists and is finite, and an
+ * abandoned task never runs.
+ */
+await checkAsync('F13 the acquisition watchdog is on by default and can be opted out of', async () => {
+  assert.equal(typeof L.DEFAULT_FACTORY_LOCK_TIMEOUT_MS, 'number', 'no default watchdog is exported')
+  assert.ok(
+    L.DEFAULT_FACTORY_LOCK_TIMEOUT_MS > 0 && L.DEFAULT_FACTORY_LOCK_TIMEOUT_MS <= 5 * 60_000,
+    `default watchdog is not a sane duration: ${L.DEFAULT_FACTORY_LOCK_TIMEOUT_MS}`,
+  )
+
+  // A holder that never settles: with the default in force the second caller
+  // must be released by the watchdog, not left hanging.
+  const key = `${F_LOCK_PREFIX}watchdog`
+  assert.equal(
+    typeof L.FactoryLockTimeoutError,
+    'function',
+    'FactoryLockTimeoutError went missing from the lock module',
+  )
+
+  let released = false
+  const held = L.withFactoryLock(key, async () => {
+    await LOCK_SLEEP(250)
+    released = true
+  }, { timeoutMs: 0 })
+
+  let thrown
+  try {
+    await L.withFactoryLock(key, async () => 'should never run', { timeoutMs: 25 })
+  } catch (error) {
+    thrown = error
+  }
+  await held
+  assert.ok(released, 'the holder never finished, so the queue is broken')
+  assert.ok(
+    thrown instanceof L.FactoryLockTimeoutError,
+    `expected a FactoryLockTimeoutError from the second caller, got ${String(thrown)}`,
+  )
+  assert.equal(thrown.key, key)
+  assert.equal(thrown.timeoutMs, 25)
+  assert.ok(typeof thrown.queueDepth === 'number' && thrown.queueDepth >= 1, 'the error did not report the queue depth')
+})
+
+await checkAsync('F14 an abandoned task is dropped, not merely un-awaited', async () => {
+  const key = `${F_LOCK_PREFIX}abandon`
+  let ran = 0
+
+  const held = L.withFactoryLock(key, async () => {
+    await LOCK_SLEEP(250)
+  }, { timeoutMs: 0 })
+
+  let thrown
+  try {
+    await L.withFactoryLock(
+      key,
+      () => {
+        ran += 1
+        return 'landed'
+      },
+      { timeoutMs: 25 },
+    )
+  } catch (error) {
+    thrown = error
+  }
+
+  // Give the queue time to reach the abandoned task's turn and settle it.
+  await held
+  await LOCK_SLEEP(50)
+
+  assert.ok(thrown instanceof L.FactoryLockTimeoutError, `expected a timeout, got ${String(thrown)}`)
+  assert.equal(ran, 0, 'a timed-out caller still performed its write')
+  assert.ok(
+    !L.factoryLockQueueKeys().includes(key),
+    `an abandoned queue entry leaked: ${JSON.stringify(L.factoryLockQueueStats())}`,
+  )
 })
 
 /* ------------------------------------------------- G. harness self-check ---- */

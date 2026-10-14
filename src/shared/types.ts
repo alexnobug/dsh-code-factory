@@ -63,6 +63,16 @@ export interface TeamDecision {
   readonly matchedKeywords: readonly string[]
   /** True when a human approval gate must confirm the roster before work starts. */
   readonly securityTriggered: boolean
+  /** Optional roles the cap dropped, in drop order. Absent when nothing was cut. */
+  readonly trimmed?: readonly string[]
+  /**
+   * Template-required roles the cap force-dropped. Their stages fall back to
+   * `ROLE_FALLBACKS` at dispatch time, so a caller must surface this (raise
+   * `maxMembers` to the task type's roster length to clear it).
+   */
+  readonly trimmedRequired?: readonly string[]
+  /** True when the cap could not even hold the mandatory floor (triad + security). */
+  readonly overCap?: boolean
 }
 
 /* ----------------------------------------------------------------- gates */
@@ -147,11 +157,34 @@ export interface DodItemDef {
   readonly securityOnly?: boolean
 }
 
+/**
+ * Machine-readable verdict of one DoD item — **three states, never a boolean**
+ * (review finding H5: `ok: true` used to mean both "checked and fine" and
+ * "never checked", so a skipped security audit read as a satisfied one).
+ *
+ * - `passed`  machine-verified and met its expectation
+ * - `skipped` did not apply to this factory (only `securityOnly` items on a
+ *             factory that never took the security path): never blocks
+ *             delivery, but also never counts as a pass
+ * - `failed`  verified and did not meet its expectation
+ * - `pending` no verdict yet — the item still owes a file read or a command,
+ *             so it must never pass a delivery gate
+ *
+ * Like {@link StageStatus}, this union mixes a transient state with outcomes.
+ * Keep it as the one field every reader switches on, and derive
+ * {@link DodState.ok} from it — `ok === (status === 'passed' || status === 'skipped')`
+ * — instead of collapsing the three states back into a boolean.
+ */
+export type DodStatus = 'passed' | 'skipped' | 'failed' | 'pending'
+
 /** Evaluated DoD item. */
 export interface DodState {
   readonly id: number
   readonly label: string
+  /** Legacy roll-up boolean: true unless the verdict is `failed` / `pending`. Prefer `status`. */
   readonly ok: boolean
+  /** Three-state verdict; absent only on records persisted before it existed. */
+  readonly status?: DodStatus
   readonly evidence?: string
 }
 

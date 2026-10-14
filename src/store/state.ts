@@ -244,15 +244,23 @@ export const STAGE_STATUS_TRANSITIONS: Readonly<Record<StageStatus, readonly Sta
   rejected: ['active', 'pending'],
 }
 
-/** Legal member transitions. `removed` is terminal; `done` can be re-opened by a later gate. */
+/**
+ * Legal member transitions. `removed` is terminal; `done` can be re-opened by a later gate.
+ *
+ * The edges out of `staged`, `done` and `error` are wider than the happy path on purpose:
+ * a member's *own* report (`factory_report` / `factory_block`) is an independent input, so it
+ * can arrive before the scheduler has observed the member start (source `staged`), after an
+ * earlier stage already closed it (source `done`), or after a spawn failure was recorded
+ * (source `error`). Narrowing these would turn an ordinary timing difference into a crash.
+ */
 export const MEMBER_STATUS_TRANSITIONS: Readonly<Record<MemberStatus, readonly MemberStatus[]>> = {
-  staged: ['idle', 'working', 'error', 'removed'],
+  staged: ['idle', 'working', 'blocked', 'done', 'error', 'removed'],
   idle: ['working', 'rework', 'blocked', 'done', 'error', 'removed'],
   working: ['idle', 'rework', 'blocked', 'done', 'error', 'removed'],
   rework: ['working', 'idle', 'blocked', 'done', 'error', 'removed'],
   blocked: ['idle', 'working', 'rework', 'done', 'error', 'removed'],
-  done: ['working', 'rework', 'idle', 'removed'],
-  error: ['idle', 'working', 'staged', 'removed'],
+  done: ['working', 'rework', 'idle', 'blocked', 'error', 'removed'],
+  error: ['idle', 'working', 'staged', 'blocked', 'done', 'removed'],
   removed: [],
 }
 
@@ -343,6 +351,13 @@ function allowedFor(kind: string, from: string): readonly string[] | undefined {
  * @throws FactoryTransitionError when the change is not in {@link STAGE_STATUS_TRANSITIONS}.
  */
 export function transitionStage(rec: StageStateRec, to: StageStatus, at: number = Date.now()): StageStateRec {
+  // Landing on the state you are already in is a NO-OP, not an illegal move.
+  // This matters because the callers are retry paths: `rollbackFor` rewinds a
+  // whole range of stages and may meet one that a previous round already
+  // rewound, and a re-dispatch may re-assert `active` on an active stage.
+  // Without this short-circuit the guards would turn today's harmless re-write
+  // into a thrown error - the transition *table* is about real changes.
+  if (rec.status === to) return rec
   assertTransition('stage', rec.status, to)
   rec.status = to
   switch (to) {
@@ -373,6 +388,11 @@ export function transitionStage(rec: StageStateRec, to: StageStatus, at: number 
  * @throws FactoryTransitionError when the change is not in {@link MEMBER_STATUS_TRANSITIONS}.
  */
 export function transitionMember(member: MemberState, to: MemberStatus, at: number = Date.now()): MemberState {
+  // See {@link transitionStage}: re-asserting the current status is a no-op.
+  // `MEMBER_STATUS_TRANSITIONS` has no self-edge (`working -> working` is not
+  // listed), yet the scheduler legitimately re-wakes an already-working member
+  // and the engine re-derives `idle` for a member that is already idle.
+  if (member.status === to) return member
   assertTransition('member', member.status, to)
   member.status = to
   switch (to) {
@@ -398,6 +418,26 @@ export function transitionMember(member: MemberState, to: MemberStatus, at: numb
 export function countStageAttempt(rec: StageStateRec): StageStateRec {
   rec.attempts += 1
   return rec
+}
+
+/**
+ * Apply a legal phase change in place and touch the factory's `updatedAt`.
+ *
+ * The phase is the one field whose transitions the cockpit colours and the
+ * resume path both read, and `delivered` / `discarded` are terminal — so a
+ * typo'd phase is not a cosmetic bug, it is an unrecoverable factory. Routing
+ * every write through here is what makes {@link FACTORY_PHASE_TRANSITIONS}
+ * load-bearing instead of decorative.
+ *
+ * @throws FactoryTransitionError when the change is not in {@link FACTORY_PHASE_TRANSITIONS}.
+ */
+export function transitionPhase(state: FactoryState, to: FactoryPhase, at: number = Date.now()): FactoryState {
+  // See {@link transitionStage}: re-asserting the current phase is a no-op.
+  if (state.phase === to) return state
+  assertTransition('phase', state.phase, to)
+  state.phase = to
+  state.updatedAt = at
+  return state
 }
 
 /* ---------------------------------------------------------------- queries */

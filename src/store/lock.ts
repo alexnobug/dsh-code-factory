@@ -3,15 +3,17 @@
  *
  * `withFactoryLock(key, fn)` chains `fn` onto the tail of a promise queue keyed
  * by `key`, so two concurrent read-modify-write sequences on the same factory
- * can never interleave. The queue is process-local on purpose: the store is the
- * durable truth for *one* host process, and the DSH plugin owns exactly one
- * store instance per workspace. Cross-process writers are not a supported
- * scenario (the host is single-writer by design).
+ * can never interleave. The queue is process-local by design: it is the cheap
+ * inner layer. **Cross-process exclusion is a separate layer** — see
+ * {@link ./file-lock.js}, which every `FactoryStore` mutation takes through
+ * `store.withLock(...)`; callers that need both should use that method rather
+ * than this function directly.
  *
  * ## Contract for callers
  *
  * - Everything that reads state, changes it and writes it back MUST run inside
- *   `withFactoryLock(store.lockKey(factoryId), …)`.
+ *   `withFactoryLock(store.lockKey(factoryId), …)` (or, preferably,
+ *   `store.withLock(factoryId, …)`, which adds the file lock).
  * - Do NOT nest `withFactoryLock` on the same key: it cannot be satisfied and
  *   would deadlock. The lock detects this via `AsyncLocalStorage` and rejects
  *   with {@link FactoryLockReentryError} instead of hanging.
@@ -20,6 +22,11 @@
  *   be wrapped in `runDetachedFromFactoryLocks(…)`. That work's async lineage
  *   otherwise inherits this task's held set, and the woken session's first
  *   attempt to mutate the same factory is rejected as a false re-entry.
+ * - Acquisition is guarded by a watchdog by default
+ *   ({@link DEFAULT_FACTORY_LOCK_TIMEOUT_MS}). When it expires the caller gets a
+ *   {@link FactoryLockTimeoutError} **and its task is dropped without running** —
+ *   a timed-out caller must never be able to perform the write it was told had
+ *   failed. Pass `{ timeoutMs: 0 }` to wait indefinitely on purpose.
  * - `factoryLockQueueKeys()` / `factoryLockQueueStats()` exist for diagnostics
  *   and leak hunting (an entry that never disappears means a task never settled).
  *
@@ -53,20 +60,41 @@ export class FactoryLockReentryError extends FactoryError {
   }
 }
 
-/** Raised when an opt-in acquisition timeout expires before the queue hands over. */
+/** Raised when the acquisition watchdog expires before the queue hands over. */
 export class FactoryLockTimeoutError extends FactoryError {
   /** The key whose queue never drained in time. */
   readonly key: string
   /** The timeout that expired, in milliseconds. */
   readonly timeoutMs: number
+  /** How many tasks were queued or running under `key` when we gave up. */
+  readonly queueDepth: number
 
-  constructor(key: string, timeoutMs: number) {
-    super('lock_timeout', `withFactoryLock("${key}") did not acquire the lock within ${timeoutMs}ms`)
+  constructor(key: string, timeoutMs: number, queueDepth: number) {
+    super(
+      'lock_timeout',
+      `withFactoryLock("${key}") did not acquire the lock within ${timeoutMs}ms ` +
+        `(${queueDepth} task(s) were queued or running under it); the caller's task was dropped without running`,
+    )
     this.name = 'FactoryLockTimeoutError'
     this.key = key
     this.timeoutMs = timeoutMs
+    this.queueDepth = queueDepth
   }
 }
+
+/**
+ * Acquisition watchdog applied when the caller passes no `timeoutMs`.
+ *
+ * There is a default on purpose. Without one, a single task that never settles
+ * parks every later mutation of that factory forever, and the symptom is a
+ * factory that quietly stops reacting rather than an error anyone can read.
+ * 60 s is far longer than any real mutation (the slow ones are member I/O, which
+ * runs outside the window) and far shorter than a human's patience.
+ */
+export const DEFAULT_FACTORY_LOCK_TIMEOUT_MS = 60_000
+
+/** Returned by an abandoned queued task, so its settlement stays off the caller's path. */
+const ABANDONED = Symbol('factory-lock-abandoned')
 
 /* ------------------------------------------------------------------- state */
 
@@ -88,9 +116,13 @@ const held = new AsyncLocalStorage<ReadonlySet<string>>()
 /** Options for {@link withFactoryLock}. */
 export interface FactoryLockOptions {
   /**
-   * Opt-in acquisition timeout. When it expires the caller gets a
-   * {@link FactoryLockTimeoutError} but the queued task keeps running — a timeout
-   * is a diagnostic escape hatch, NOT a way to cancel work.
+   * Acquisition watchdog, in milliseconds. Defaults to
+   * {@link DEFAULT_FACTORY_LOCK_TIMEOUT_MS}; pass `0` to wait indefinitely.
+   *
+   * When it expires the caller gets a {@link FactoryLockTimeoutError} and its
+   * queued task is **dropped without running**, so a timed-out caller can never
+   * perform the write it was told had failed. A watchdog that fires after the
+   * lock was acquired is ignored: it guards acquisition, not execution.
    */
   readonly timeoutMs?: number
 }
@@ -155,6 +187,9 @@ export function runDetachedFromFactoryLocks<T>(fn: () => T | Promise<T>): T | Pr
  * Resolution order is FIFO. A rejecting task never poisons the queue: later
  * tasks still run, and the rejection is delivered only to the caller that owned
  * the failing task.
+ *
+ * Acquisition is watched by a default timeout. A caller that gives up has its
+ * task **dropped rather than merely un-awaited** — see {@link FactoryLockOptions}.
  */
 export function withFactoryLock<T>(
   key: string,
@@ -174,9 +209,19 @@ export function withFactoryLock<T>(
   }
   entry.pending += 1
   const current = entry
+  const depthOnArrival = current.pending
+
+  // Set when the watchdog fires before the queue reaches us. The task stays in
+  // the queue (removing it would reorder everyone behind us) but `fn` is never
+  // invoked: a caller that was told "timed out" must not have its write land
+  // anyway, which is precisely what the previous implementation did.
+  let abandoned = false
+  let ownsLock = false
 
   const turn = current.tail
   const run: Promise<T> = turn.then(() => {
+    if (abandoned) return ABANDONED as unknown as T
+    ownsLock = true
     const context = new Set<string>(held.getStore() ?? [])
     context.add(normalized)
     return held.run(context, async () => await fn())
@@ -192,13 +237,19 @@ export function withFactoryLock<T>(
     if (current.pending <= 0 && queues.get(normalized) === current) queues.delete(normalized)
   })
 
-  const timeoutMs = options.timeoutMs
-  if (timeoutMs === undefined || !(timeoutMs > 0)) return run
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FACTORY_LOCK_TIMEOUT_MS
+  // `0` (or a negative) is the explicit "wait indefinitely" opt-out.
+  if (!(timeoutMs > 0)) return run
 
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
-      reject(new FactoryLockTimeoutError(normalized, timeoutMs))
+      // Already holding the lock: this watchdog covers acquisition, so a slow
+      // `fn` is not a timeout — rejecting here would report a failure for work
+      // that is still going to complete.
+      if (ownsLock) return
+      abandoned = true
+      reject(new FactoryLockTimeoutError(normalized, timeoutMs, depthOnArrival))
     }, timeoutMs)
     // Never keep the host process alive just for a lock watchdog.
     ;(timer as unknown as { unref?: () => void }).unref?.()

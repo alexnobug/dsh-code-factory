@@ -20,13 +20,24 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ParameterPropertySpec, ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
 
+import { MEMBER_BASE_TOOL_NAMES } from '../runtime/tool-surface.js'
 import { blockFromMember, readMemberInbox, reportFromMember } from './engine.js'
 import { renderToolResult, resolveToolCall, type FactoryToolConfig } from './context.js'
 
 /* ---------------------------------------------------------------- fragments */
 
-/** The three member tools, in registration order. */
-export const MEMBER_TOOL_NAMES: readonly string[] = ['factory_report', 'factory_inbox', 'factory_block']
+/**
+ * The three member tools, in registration order — an alias of
+ * {@link MEMBER_BASE_TOOL_NAMES} in `runtime/tool-surface.ts`, which is the
+ * **single source of truth** for the member tool set (review finding M14).
+ *
+ * The same array is what the member `toolFilter` keeps and what the spawn
+ * preflight validates against the live registry, so this name must stay an alias
+ * and never be re-forked into a literal: a name listed here but not registered
+ * makes every member spawn fail its preflight, and a name registered but missing
+ * from the list stays reachable for members.
+ */
+export const MEMBER_TOOL_NAMES: readonly string[] = MEMBER_BASE_TOOL_NAMES
 
 /** Shared parameter: an explicit factory id (the member may belong to exactly one). */
 const FACTORY_ID = {

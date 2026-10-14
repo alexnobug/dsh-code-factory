@@ -49,6 +49,7 @@ import { canonicalRoleId, getRole } from '../domain/roles.js'
 import { renderMemberBrief, renderStageDispatch } from '../prompt/member-brief.js'
 import type { MemberDispatchFocus } from '../prompt/member-brief.js'
 import { runDetachedFromFactoryLocks } from '../store/lock.js'
+import { transitionMember } from '../store/state.js'
 import {
   asSessionId,
   deliverToMember,
@@ -254,7 +255,7 @@ function failure(
 function recordSpawnError(member: MemberState | undefined, reason: string): void {
   if (member === undefined) return
   member.spawnError = reason
-  member.status = 'error'
+  transitionMember(member, 'error')
 }
 
 /* ------------------------------------------------------------ spawnMember */
@@ -356,7 +357,7 @@ export async function spawnMember(
     ))
     const childId = String(started.value.childId)
     member.sessionId = childId
-    member.status = 'idle'
+    transitionMember(member, 'idle', (options.now ?? Date.now)())
     member.startedAt = (options.now ?? Date.now)()
     delete member.spawnError
     return {
@@ -494,7 +495,7 @@ export async function dispatchToMember(
   const mode = options.mode ?? (options.rework === true ? 'steer' : 'queue')
   const result = await sendToMember(ctx, caller, member, text, signal, { ...options, mode })
   if (result.ok) {
-    member.status = options.rework === true ? 'rework' : 'working'
+    transitionMember(member, options.rework === true ? 'rework' : 'working', (options.now ?? Date.now)())
     member.currentStage = options.focus.stageId
     member.startedAt = member.startedAt ?? (options.now ?? Date.now)()
   }
@@ -556,8 +557,7 @@ export async function drainMember(
   if (result.ok && state !== undefined) {
     const member = state.members.find((candidate) => candidate.sessionId === sessionId)
     if (member !== undefined) {
-      member.status = 'removed'
-      member.endedAt = Date.now()
+      transitionMember(member, 'removed')
     }
   }
   return result
@@ -582,8 +582,7 @@ export async function drainMembers(
   if (result.ok && state !== undefined) {
     for (const member of state.members) {
       if (member.sessionId !== undefined && sessionIds.includes(member.sessionId)) {
-        member.status = 'removed'
-        member.endedAt = Date.now()
+        transitionMember(member, 'removed')
       }
     }
   }

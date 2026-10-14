@@ -10,13 +10,22 @@
  *    (plus a small synonym set) forces `security_eng` into the roster, and the
  *    security role is **pinned**: the roster cap may never trim it.
  *
- * Roster cap: `maxMembers` (default {@link DEFAULT_MAX_MEMBERS} = 8). Over-cap
- * rosters are trimmed along {@link TRIM_ORDER} — `perf` > `po` > `tech_writer`
- * first, then the specialists whose duty the retained roles can absorb (see
- * `ROLE_FALLBACKS` in `roles.ts`). The mandatory corners are never trimmed, and
- * the last `*_dev` is never trimmed, so a cap below the floor (3, or 4 when the
- * security path is live) is reported as `overCap` instead of silently breaking
- * the triangle.
+ * Roster cap: `maxMembers` (default {@link DEFAULT_MAX_MEMBERS}, derived from the
+ * longest template roster — see {@link MAX_TEMPLATE_ROSTER}, so a default run
+ * never has to trim). The cap is a **hard limit**: `team.length` never exceeds
+ * it, and the mandatory floor (3, or 4 when the security path is live) is the
+ * only thing allowed to survive it (`overCap: true` then reports the overrun).
+ *
+ * Over-cap rosters are trimmed along {@link TRIM_ORDER} — `perf` > `po` >
+ * `tech_writer` first, then the optional specialists whose duty a retained role
+ * can absorb (see `ROLE_FALLBACKS` in `roles.ts`). The mandatory corners and the
+ * last `*_dev` are never trimmed.
+ *
+ * Trimming is **not silent**: a role the routed family's own template lists but
+ * the cap forces out lands in {@link TrimResult.trimmedRequired}, and
+ * {@link assembleTeam} mirrors it into `reasoning` together with
+ * {@link capFor} — so a shortfall is said out loud and never quietly absorbed by
+ * `ROLE_FALLBACKS` at dispatch time.
  *
  * PURITY CONTRACT (hard): no external imports, no Node API, no side effects,
  * deterministic for identical inputs.
@@ -25,7 +34,7 @@
  */
 
 import type { PipelineId, TaskTypeDef, TeamDecision } from '../shared/types.js'
-import { TASK_TYPES, defaultTaskType, getTaskType } from './task-types.js'
+import { TASK_TYPES, defaultTaskType, getTaskType, widestTeamSize } from './task-types.js'
 import {
   ROUTER_ROLE_ID,
   SECURITY_ROLE_ID,
@@ -37,11 +46,27 @@ import {
 
 /* --------------------------------------------------------------- consts */
 
-/** Default roster cap (matches `Config.maxMembers` in the plugin manifest). */
-export const DEFAULT_MAX_MEMBERS = 8
-
 /** Hard floor: the iron triangle can never be cut below three members. */
 export const MIN_TEAM_SIZE = 3
+
+/**
+ * The longest template roster. Each family contributes its declared roster plus
+ * the corners the router guarantees; the security specialist is not counted here
+ * because only a security brief injects it — that extra corner is what
+ * {@link capFor} accounts for when reporting a shortfall.
+ */
+export const MAX_TEMPLATE_ROSTER: number = Math.max(MIN_TEAM_SIZE, widestTeamSize())
+
+/**
+ * Default roster cap. **Derived from the templates on purpose**: a cap below
+ * {@link MAX_TEMPLATE_ROSTER} would silently trim the very specialists the
+ * selected template requires (H3 — `web_fullstack` needs 11 roles, the old
+ * hard-coded 8 dropped `ui_designer`/`sys_arch`/`db_arch`, and `ROLE_FALLBACKS`
+ * quietly handed the design stage to its own implementers). Deriving it means a
+ * template that grows can never silently outgrow the default again — the
+ * relationship is a computation, not a comment.
+ */
+export const DEFAULT_MAX_MEMBERS: number = MAX_TEMPLATE_ROSTER
 
 /**
  * Roster floor for a given routing decision: three mandatory corners, plus the
@@ -49,6 +74,41 @@ export const MIN_TEAM_SIZE = 3
  */
 export function teamFloor(securityTriggered: boolean): number {
   return MIN_TEAM_SIZE + (securityTriggered ? 1 : 0)
+}
+
+/**
+ * Roles the router must never trim for one family: the family's own roster plus
+ * the mandatory corners, plus `security_eng` when the security path is live.
+ * Order follows `type.team`; unknown spellings are dropped, `router` never
+ * appears. The security role is counted whether or not the template lists it —
+ * a security brief injects it, so it is required by construction.
+ */
+export function requiredRolesFor(taskTypeId: string, securityTriggered = false): readonly string[] {
+  const def = getTaskType(taskTypeId)
+  const required: string[] = []
+  const add = (role: string): void => {
+    const canonical = canonicalRoleId(role)
+    if (canonical === ROUTER_ROLE_ID) return
+    if (!isRoleId(canonical)) return
+    if (!required.includes(canonical)) required.push(canonical)
+  }
+  for (const role of def?.team ?? TRIAD_BASE_ROLES) add(role)
+  for (const role of TRIAD_BASE_ROLES) add(role)
+  if (securityTriggered) add(SECURITY_ROLE_ID)
+  return required
+}
+
+/**
+ * The cap a family actually needs: its own roster plus the mandatory corners,
+ * plus `security_eng` when the security path is live.
+ *
+ * This is a **read-only query for reporting** — the number a caller must pass as
+ * `maxMembers` to staff the family without trimming. It deliberately does *not*
+ * raise a caller's cap: the cap stays a hard limit, and a cap below this value
+ * is reported through {@link TrimResult.trimmedRequired} instead.
+ */
+export function capFor(taskTypeId: string, securityTriggered = false): number {
+  return requiredRolesFor(taskTypeId, securityTriggered).length
 }
 
 /** Dev job used when a task type somehow ships without one. */
@@ -192,12 +252,26 @@ export function triadViolations(team: readonly string[]): readonly string[] {
   return missing
 }
 
-/** Result of applying the roster cap. */
+/**
+ * Result of applying the roster cap.
+ *
+ * The cap is a **hard limit**: `team.length > cap` is never returned, not even
+ * when the mandatory floor does not fit into it. A roster that genuinely cannot
+ * fit is reported instead — `overCap` plus the names of what was dropped — so a
+ * caller can surface the shortfall rather than let it surface later as a silent
+ * `ROLE_FALLBACKS` substitution at dispatch time. `trimmedRequired` mirrors the
+ * way `pipeline.resolveStageRoles` reports its `missing` list.
+ */
 export interface TrimResult {
   readonly team: readonly string[]
-  /** Roles actually dropped, in drop order. */
+  /** Roles actually dropped, in drop order (optional roles first). */
   readonly trimmed: readonly string[]
-  /** True when the cap is below the mandatory floor and could not be honoured. */
+  /**
+   * Subset of `trimmed` whose roles the *current task type's template* actually
+   * lists — the honest signal that the cap cut into the template's roster.
+   */
+  readonly trimmedRequired: readonly string[]
+  /** True when the cap could not even hold the mandatory floor. */
   readonly overCap: boolean
 }
 
@@ -223,33 +297,70 @@ export function sanitizeCap(maxMembers: number): number {
  * Applies the roster cap. `pinned` roles are never dropped, and the last
  * `*_dev` is never dropped either — so a cap below the floor yields
  * `overCap: true` with the floor roster intact rather than a broken triangle.
+ *
+ * `required` names the roles the current routing decision needs (a template's
+ * declared roster). The cap still wins — `team.length` never exceeds it — but
+ * every required role the cap forces out is reported in `trimmedRequired`
+ * instead of disappearing silently.
  */
 export function trimToCap(
   team: readonly string[],
   maxMembers: number = DEFAULT_MAX_MEMBERS,
   pinned: readonly string[] = TRIAD_BASE_ROLES,
+  required: readonly string[] = [],
 ): TrimResult {
   const cap = sanitizeCap(maxMembers)
   const roster = normaliseRoster(team)
-  if (roster.length <= cap) return { team: roster, trimmed: [], overCap: false }
+  const pinnedSet = new Set<string>(pinned.map(canonicalRoleId))
+  const requiredSet = new Set<string>(required.map(canonicalRoleId))
+  if (roster.length <= cap) {
+    return { team: roster, trimmed: [], trimmedRequired: [], overCap: false }
+  }
 
-  const pinnedSet = new Set(pinned.map(canonicalRoleId))
   const keep = new Set(roster)
   const trimmed: string[] = []
+  const trimmedRequired: string[] = []
   const devCount = (): number => [...keep].filter((role) => isDevRoleId(role)).length
+  const drop = (role: string): void => {
+    keep.delete(role)
+    trimmed.push(role)
+    if (requiredSet.has(role)) trimmedRequired.push(role)
+  }
+
+  // The floor is structural, not a function of what the caller passed as
+  // `pinned`: the triad corners plus one `*_dev` plus every pinned role. It is
+  // the only thing allowed to survive a cap that cannot hold it (`overCap`).
+  const floor = new Set<string>(TRIAD_BASE_ROLES)
+  for (const role of pinnedSet) floor.add(role)
+  if (![...floor].some((role) => isDevRoleId(role))) {
+    const firstDev = roster.find((role) => isDevRoleId(role))
+    if (firstDev !== undefined) floor.add(firstDev)
+  }
 
   for (const candidate of TRIM_ORDER) {
     if (keep.size <= cap) break
     const role = canonicalRoleId(candidate)
     if (!keep.has(role)) continue
-    if (pinnedSet.has(role)) continue
+    if (floor.has(role)) continue
     if (isDevRoleId(role) && devCount() <= 1) continue
-    keep.delete(role)
-    trimmed.push(role)
+    drop(role)
+  }
+
+  // TRIM_ORDER is not guaranteed to be exhaustive: anything else that still does
+  // not fit is cut in roster order so the cap always holds. The floor is the
+  // only thing allowed to survive it.
+  if (keep.size > cap && keep.size > floor.size) {
+    for (const role of roster) {
+      if (keep.size <= cap) break
+      if (!keep.has(role)) continue
+      if (floor.has(role)) continue
+      if (isDevRoleId(role) && devCount() <= 1) continue
+      drop(role)
+    }
   }
 
   const trimmedRoster = roster.filter((role) => keep.has(role))
-  return { team: trimmedRoster, trimmed, overCap: trimmedRoster.length > cap }
+  return { team: trimmedRoster, trimmed, trimmedRequired, overCap: trimmedRoster.length > cap }
 }
 
 /* --------------------------------------------------------- team assembly */
@@ -285,13 +396,29 @@ export function assembleTeam(brief: string, maxMembers: number = DEFAULT_MAX_MEM
     add(SECURITY_ROLE_ID)
   }
 
+  // `required` is what the routing decision itself asks for: the selected
+  // family's declared roster (its design/architect specialists included) plus
+  // the iron triangle's corners. It is *reported* against, not pinned — the cap
+  // stays a hard limit — so the caller learns which template roles were cut
+  // instead of meeting them later as a silent ROLE_FALLBACKS substitution. The
+  // dedupe matters: `web_fullstack` already declares `security_eng`, so the
+  // injected specialist must not be counted twice.
+  const required = [...new Set([...type.team, ...TRIAD_BASE_ROLES])]
   const pinned = [...TRIAD_BASE_ROLES]
-  if (signal.triggered) pinned.push(SECURITY_ROLE_ID)
-  const { team, trimmed, overCap } = trimToCap(roster, maxMembers, pinned)
-  if (trimmed.length > 0) notes.push(`裁剪 ${trimmed.join('、')}`)
+  if (signal.triggered && !pinned.includes(SECURITY_ROLE_ID)) pinned.push(SECURITY_ROLE_ID)
+  const { team, trimmed, trimmedRequired, overCap } = trimToCap(roster, maxMembers, pinned, required)
+  const cap = sanitizeCap(maxMembers)
+  const needed = capFor(type.id, signal.triggered)
   const floor = teamFloor(signal.triggered)
+  if (trimmed.length > 0) notes.push(`裁剪 ${trimmed.join('、')}`)
+  if (trimmedRequired.length > 0) {
+    notes.push(
+      `需要 ${needed} 人，当前上限 ${cap}，已裁掉 ${trimmedRequired.join('、')}，` +
+        '这些岗位的阶段将退回 ROLE_FALLBACKS，请提高 maxMembers',
+    )
+  }
   if (overCap) {
-    notes.push(`编制上限 ${sanitizeCap(maxMembers)} 低于铁三角地板 ${floor}，已保留强制岗位`)
+    notes.push(`编制上限 ${cap} 低于铁三角地板 ${floor}，已保留强制岗位，超出上限 ${team.length - cap} 人`)
   }
 
   const typeHits = matchedKeywordsFor(brief, type)
@@ -312,5 +439,8 @@ export function assembleTeam(brief: string, maxMembers: number = DEFAULT_MAX_MEM
     reasoning,
     matchedKeywords: [...typeHits, ...securityHits],
     securityTriggered: signal.triggered,
+    ...(trimmed.length === 0 ? {} : { trimmed }),
+    ...(trimmedRequired.length === 0 ? {} : { trimmedRequired }),
+    ...(overCap ? { overCap } : {}),
   }
 }
