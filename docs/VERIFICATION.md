@@ -1,5 +1,13 @@
 # docs/VERIFICATION.md — t7 静态组装验收报告
 
+> ⏳ **这是 t7 时点的历史快照，不是当前状态。**
+> 本文出现的所有数字（`33/33`、`8/8`、`17/17`、字节数、行号、mtime）都是**当时实测的原值**，
+> **故意保持不动** —— 把它们改成今天的值，等于篡改证据记录。
+> **当前**数字以 `node scripts/check-docs.mjs` 强制对齐的那几份文档为准
+> （[README.md](../README.md) / [README_ZH.md](../README_ZH.md) / [architecture.md](architecture.md) /
+> [roles-and-pipelines.md](roles-and-pipelines.md) / [E2E-ACCEPTANCE.md](E2E-ACCEPTANCE.md)）；
+> 跑一次 `node scripts/check-docs.mjs` 就能看到它们此刻的真实取值。
+
 > 执行者：qa-dev（t7 / attempt 1）
 > 仓库：`D:\DSH-Desktop\code-factory\dsh-code-factory`
 > 证据快照：源码最新写入 **14:43:44**（`src/tools/engine.ts`），构建产物 **14:45:00–14:45:02**，复核复跑 **14:49:56**（三项均复现同一结论）

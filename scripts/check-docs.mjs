@@ -90,10 +90,20 @@ import { join, relative } from 'node:path'
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 const rel = (p) => relative(repoRoot, p).split('\\').join('/')
 const QUIET = process.argv.includes('--quiet')
-/** `--strict` ignores the §6.3 churn window (use after everyone stops writing). */
-const STRICT = process.argv.includes('--strict')
+/**
+ * §6.3's churn window is **opt-in** since B7/M18 were fixed. It used to be on by
+ * default, which silently downgraded real drift to a warning for ten minutes
+ * after any `src/` write — i.e. exactly the "edit code → run check → commit"
+ * loop it was supposed to police, and the loop everyone actually runs.
+ * `--concurrent` restores it for a genuine multi-writer session; `--strict` is
+ * still accepted (as a no-op alias) so existing callers keep working.
+ */
+const CONCURRENT = process.argv.includes('--concurrent')
+const STRICT = !CONCURRENT
 /** A module directory written to this recently is treated as "in flight". */
 const CHURN_WINDOW_MS = 10 * 60 * 1000
+/** Rules the churn window let through. Counted apart from `checks.ran`. */
+const suppressed = []
 
 /* --------------------------------------------------------------- plumbing */
 
@@ -380,6 +390,19 @@ const CLAIMS = [
     re: /`node scripts\/verify\.mjs` (\d+)\/(\d+)/g,
     expect: () => [V.verifyChecks, V.verifyTotal],
   },
+  {
+    /*
+     * The status paragraph at the bottom of both READMEs. This is the exact site
+     * that carried `43/43` for several refreshes while the tables said `64/64`:
+     * every other ratio rule keys off a table row, and this sentence has a
+     * different shape, so nothing watched it. `verify checks (README dev block)`
+     * could not catch it either -- it looks for the script's own wording.
+     */
+    id: 'verify ratio (README status paragraph)',
+    files: [DOCS.readme, DOCS.readmeZh],
+    re: /`node scripts\/verify\.mjs` (\d+)\/(\d+)[,、]/g,
+    expect: () => [V.verifyChecks, V.verifyTotal, V.verifyChecks, V.verifyTotal],
+  },
 
   // ---- verify: script lines ----------------------------------------------
   {
@@ -584,10 +607,10 @@ for (const rule of CLAIMS) {
         const want = String(expected[i] ?? expected[0])
         if (value !== want) {
           if (group && withinChurnWindow(group)) {
-            checks.ran += 1
+            suppressed.push(`${rule.id} @ ${doc.path}:${doc.lineOf(match.index)}`)
             warnings.push(
               `  ⚠ ${rule.id} — ${doc.path}:${doc.lineOf(match.index)} 写着 ${value}，当前测量 ${want}；` +
-                `${SRC_GROUPS[group][0]} 在观测窗口内有写入，按并发编辑瞬态放过（或加 --strict 立即判定）`,
+                `${SRC_GROUPS[group][0]} 在观测窗口内有写入，按并发编辑瞬态放过（--concurrent 已显式开启）`,
             )
           } else {
             fail(rule.id, doc, match.index, `写着 ${value}，实际是 ${want}`)
@@ -870,10 +893,10 @@ const ticked = (s) => [...s.matchAll(/`([^`]+)`/g)].map((m) => m[1])
       }
     }
     if (churned) {
-      checks.ran += 1
+      suppressed.push(`module inventory ${group}`)
       warnings.push(
         `  ⚠ module inventory ${group} — 该目录在观测窗口内有写入（${SRC_GROUPS[group][0] ?? 'src/index.ts+command.ts'}）：` +
-          `文档与当前测量不一致，按并发编辑瞬态放过；等写入停止后重跑，若仍不一致就是真漂移（或加 --strict 立即判定）`,
+          `文档与当前测量不一致，按并发编辑瞬态放过；等写入停止后重跑，若仍不一致就是真漂移`,
       )
       continue
     }
@@ -908,9 +931,27 @@ const STALE = [
   { id: 'verify.mjs lines 881', tokens: ['881 行'], now: `${V.verifyLines}` },
   // The split('\n')-based numbers that shipped in t24: banned so the second
   // convention cannot creep back into the docs (see LINE-COUNT CONVENTION above).
-  { id: 'verify.mjs lines 1382 (split 口径)', tokens: ['scripts/verify.mjs`（1382 行'], now: `${V.verifyLines}` },
-  { id: 'doctor.mjs lines 328 (split 口径)', tokens: ['scripts/doctor.mjs`（328 行'], now: `${V.doctorLines}` },
-  { id: 'compatibility.json lines 141 (split 口径)', tokens: ['compatibility.json`（141 行'], now: `${V.compatibilityLines}` },
+  // These ban the value that is *one line ahead* of the current one, so each one
+  // graduates into an unsatisfiable deadlock the moment the file grows (B7).
+  // `unless` states that condition explicitly instead of waiting for it.
+  {
+    id: 'verify.mjs lines 1382 (split 口径)',
+    tokens: ['scripts/verify.mjs`（1382 行'],
+    now: `${V.verifyLines}`,
+    unless: () => V.verifyLines === 1382,
+  },
+  {
+    id: 'doctor.mjs lines 328 (split 口径)',
+    tokens: ['scripts/doctor.mjs`（328 行'],
+    now: `${V.doctorLines}`,
+    unless: () => V.doctorLines === 328,
+  },
+  {
+    id: 'compatibility.json lines 141 (split 口径)',
+    tokens: ['compatibility.json`（141 行'],
+    now: `${V.compatibilityLines}`,
+    unless: () => V.compatibilityLines === 141,
+  },
   { id: 'doctor failing 7/8', tokens: ['7/8', '7-8'], now: `${V.doctorPass}/${V.doctorChecks}` },
   { id: 'compatibility.json lines 137', tokens: ['compatibility.json`（137 行）'], now: `${V.compatibilityLines}` },
   { id: 'runtime lines 3537', tokens: ['8 模块 3537 行'], now: `${MODULES.runtime.lines}` },
@@ -919,7 +960,53 @@ const STALE = [
   { id: 'domain lines 2664', tokens: ['7 模块 2664 行'], now: `${MODULES.domain.lines}` },
   { id: 'verify sections A–E only', tokens: ['A 路由 / B 流水线 / C 门禁 / D DoD / E store）'], now: `A–${V.verifySectionList.at(-1)}` },
 ]
+
+/**
+ * A `STALE` ban and a `CLAIMS` rule that mandates the same number cannot both
+ * hold: the moment the banned literal *becomes* the current derived value,
+ * `pnpm check:docs` can never exit 0 again, and there is no legal way to write
+ * the document. That is B7's deadlock. Two guards keep it from coming back:
+ *
+ *   1. `unless()` — an entry may declare the condition under which its ban is
+ *      void (used by the split-convention entries, whose banned literal is
+ *      always exactly one line ahead of the current value).
+ *   2. a derived safety net — if a banned token literally contains the entry's
+ *      own `now` value, the ban is by construction unenforceable, so it
+ *      graduates automatically instead of deadlocking. Reported, never silent.
+ */
+{
+  const structural = STALE.filter((entry) => entry.id.includes('split 口径'))
+  const unguarded = structural.filter((entry) => typeof entry.unless !== 'function')
+  if (structural.length < 3) {
+    fail('stale table shape', null, 0, `三分之一个「split 口径」禁令条目不见了（只剩 ${structural.length} 条）→ 有人删了墓碑`)
+  } else if (unguarded.length > 0) {
+    fail(
+      'stale table shape',
+      null,
+      0,
+      `${unguarded.map((e) => e.id).join('、')} 禁的是「当前值 +1」，却没有声明 unless() → ` +
+        '文件再长一行就永久无法 exit 0（B7）',
+    )
+  } else {
+    pass(`stale table shape — ${STALE.length} 条墓碑，${structural.length} 条「当前值 +1」禁令均已声明毕业条件`)
+  }
+}
+
 for (const entry of STALE) {
+  const nowText = String(entry.now)
+  const graduated =
+    typeof entry.unless === 'function' && entry.unless() === true
+      ? 'unless()'
+      : /\d/.test(nowText) && entry.tokens.some((token) => token.includes(nowText))
+        ? 'token 内含当前值'
+        : null
+  if (graduated !== null) {
+    warnings.push(
+      `  ⚠ stale ${entry.id} — 禁令已毕业（${graduated}）：被禁字面量与当前派生值同为 ${nowText}，` +
+        '此后只由 CLAIMS 约束；请删除该条目或在墓碑文档里记一笔',
+    )
+    continue
+  }
   let hits = 0
   for (const file of SCANNED) {
     const doc = loaded.get(file)
@@ -996,7 +1083,7 @@ function matchesAClaim(text, index) {
 
 if (!QUIET && notes.length > 0) console.log(notes.join('\n'))
 if (warnings.length > 0) {
-  console.log('\nWARNINGS (并发编辑窗口内，不判失败):')
+  console.log('\nWARNINGS (不判失败，但必须有人看一眼):')
   console.log(warnings.join('\n'))
 }
 if (failures.length > 0) {
@@ -1007,6 +1094,16 @@ if (failures.length > 0) {
       '修法二选一：更新文档里的数字，或者（若数字本该不同）修代码后重跑本脚本。',
   )
   process.exit(1)
+}
+if (suppressed.length > 0) {
+  // M18: "some rules were skipped" must not look like "all rules passed".
+  console.log(
+    `\ncheck-docs: ${suppressed.length} 条规则因 --concurrent 的观测窗口被放过，` +
+      '本次结果**不等于**全绿：\n' +
+      suppressed.map((item) => `  - ${item}`).join('\n') +
+      '\n去掉 --concurrent（默认即严格）重跑，或等写入停止后再跑。',
+  )
+  process.exit(3)
 }
 console.log(
   `\nSUCCESS: ${checks.ran} rules green — 文档数字与实际一致\n` +

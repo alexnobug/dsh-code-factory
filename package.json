@@ -59,9 +59,11 @@
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.client.json && tsdown -c tsdown.config.ts && node scripts/check-bundle.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit",
     "check:bundle": "node scripts/check-bundle.mjs",
+    "test:self": "node scripts/check-docs-selftest.mjs",
     "verify": "node scripts/verify.mjs",
     "check:docs": "node scripts/check-docs.mjs",
     "check:docs:strict": "node scripts/check-docs.mjs --strict",
+    "check:docs:concurrent": "node scripts/check-docs.mjs --concurrent",
     "doctor:install": "node scripts/doctor.mjs"
   },
   "peerDependencies": {

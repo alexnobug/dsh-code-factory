@@ -64,7 +64,9 @@
  * @module dsh-code-factory/scripts/verify
  */
 
-import { strict as assert } from 'node:assert/strict'
+import { strict as rawAssert } from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -72,6 +74,44 @@ import { join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 /* ------------------------------------------------------------------ harness */
+
+/**
+ * Assertion census (H12).
+ *
+ * `check(name, fn)` used to pass as long as `fn()` did not throw. A check whose
+ * loop iterated zero times, or whose body asserted nothing at all, was therefore
+ * indistinguishable from a real pass — a guard in name only, and the most
+ * expensive kind of false green because it reads as coverage.
+ *
+ * So `assert` is a counting proxy and each check runs inside its own
+ * `AsyncLocalStorage` box. Section G then fails on a passing check that
+ * contributed no assertion. `rawAssert` stays reachable for the rare check that
+ * only proves "this call does not throw"; those record their reasoning in
+ * `NO_ASSERT_CHECKS` instead of silently contributing nothing.
+ */
+const checkContext = new AsyncLocalStorage()
+let assertionTotal = 0
+
+const countAssertion = () => {
+  assertionTotal += 1
+  const box = checkContext.getStore()
+  if (box) box.count += 1
+}
+
+const assert = new Proxy(rawAssert, {
+  apply(target, thisArg, args) {
+    countAssertion()
+    return Reflect.apply(target, thisArg, args)
+  },
+  get(target, property, receiver) {
+    const value = Reflect.get(target, property, receiver)
+    if (typeof value !== 'function') return value
+    return (...args) => {
+      countAssertion()
+      return Reflect.apply(value, target, args)
+    }
+  },
+})
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 const rel = (path) => relative(repoRoot, path).split('\\').join('/')
@@ -89,6 +129,9 @@ const failures = []
  */
 const inFlightChecks = new Set()
 let sectionTitle = '(top)'
+
+/** Per-check assertion tally, in declaration order. Read by section G. */
+const census = []
 
 const line = (text) => process.stdout.write(`${text}\n`)
 
@@ -119,23 +162,30 @@ function record(name, error) {
 }
 
 function check(name, fn) {
+  const box = { count: 0 }
   try {
-    fn()
+    checkContext.run(box, fn)
+    census.push({ section: sectionTitle, name, assertions: box.count, async: false })
     record(name)
   } catch (error) {
+    census.push({ section: sectionTitle, name, assertions: box.count, async: false })
     record(name, error)
   }
 }
 
 async function checkAsync(name, fn) {
-  const run = (async () => {
+  const box = { count: 0 }
+  const where = sectionTitle
+  const run = checkContext.run(box, async () => {
     try {
       await fn()
       record(name)
     } catch (error) {
       record(name, error)
+    } finally {
+      census.push({ section: where, name, assertions: box.count, async: true })
     }
-  })()
+  })
   inFlightChecks.add(run)
   const settle = () => inFlightChecks.delete(run)
   run.then(settle, settle)
@@ -184,35 +234,89 @@ try {
 }
 
 /**
- * Newest mtime of the L1 subject (domain + store + shared), sources vs build
- * output. Scoped on purpose: other layers of the repo are owned by other
- * workstreams and must not make this script cry wolf.
+ * Freshness guard (M24).
+ *
+ * The previous version compared *newest src* against *newest lib* over
+ * `{domain,store,shared}` only, which had two holes:
+ *
+ *   1. `src/runtime`, `src/tools`, `src/prompt` and `src/web` were not watched
+ *      at all. Sections H and I — 44 of the checks and a large share of the
+ *      assertions — read `lib/runtime`, so "verify runs green against stale
+ *      code" was reachable by editing exactly the files the guard ignored.
+ *   2. Even inside the watched set, one freshly built file masked every stale
+ *      one: the comparison was max-vs-max, not module-by-module.
+ *
+ * The shape that actually holds is a per-module pairing: every compiled source
+ * module needs a build output that is at least as new. A stale subject is not a
+ * test failure, it is a *precondition* failure, so this exits 2 like the other
+ * "nothing to verify" paths. `--allow-stale` is the deliberate escape hatch.
  */
-function newestMtime(root, ext) {
-  if (!existsSync(root)) return 0
-  let newest = 0
-  for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith(ext)) continue
-    const path = join(entry.parentPath ?? entry.path ?? root, entry.name)
-    try {
-      const mtime = statSync(path).mtimeMs
-      if (mtime > newest) newest = mtime
-    } catch {
-      /* a file that vanished mid-scan is not our business */
+function walkFiles(dir, out = []) {
+  if (!existsSync(dir)) return out
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const abs = join(dir, entry.name)
+    if (entry.isDirectory()) walkFiles(abs, out)
+    else out.push(abs)
+  }
+  return out
+}
+
+const STALE_TOLERANCE_MS = 1000
+const MODULE_PAIRS = (() => {
+  const pairs = []
+  for (const src of walkFiles(join(repoRoot, 'src'))) {
+    const name = src.slice(repoRoot.length).split('\\').join('/')
+    if (!/\.tsx?$/.test(name) || name.endsWith('.d.ts')) continue
+    const stem = name.replace(/^src\//, '').replace(/\.tsx?$/, '')
+    // `src/client/**` compiles into `lib/client/client/**` (tsconfig.client.json),
+    // which tsdown then bundles into the single file `lib/client.js`.
+    const out =
+      stem === 'client' || stem.startsWith('client/')
+        ? join(repoRoot, 'lib', 'client', 'client', `${stem.slice('client/'.length)}.js`)
+        : join(repoRoot, 'lib', `${stem}.js`)
+    pairs.push({ src, out, name })
+  }
+  return pairs
+})()
+
+const staleSubjects = []
+for (const { src, out, name } of MODULE_PAIRS) {
+  if (!existsSync(out)) {
+    staleSubjects.push(`${rel(out)} is missing (compiled from ${name})`)
+    continue
+  }
+  if (statSync(src).mtimeMs > statSync(out).mtimeMs + STALE_TOLERANCE_MS) {
+    staleSubjects.push(`${rel(out)} is older than ${name}`)
+  }
+}
+
+// The shipped client artifact is a bundle of the compiled client inputs, so it
+// must be at least as new as every one of them.
+const clientBundle = join(repoRoot, 'lib', 'client.js')
+if (!existsSync(clientBundle)) {
+  staleSubjects.push('lib/client.js is missing (the shipped client bundle)')
+} else {
+  const bundleMtime = statSync(clientBundle).mtimeMs
+  for (const input of walkFiles(join(repoRoot, 'lib', 'client'))) {
+    if (!input.endsWith('.js')) continue
+    if (statSync(input).mtimeMs > bundleMtime + STALE_TOLERANCE_MS) {
+      staleSubjects.push(`${rel(input)} is newer than lib/client.js (bundle not rebuilt)`)
     }
   }
-  return newest
 }
 
-const SUBJECT_DIRS = ['domain', 'store', 'shared']
-const newestOf = (base, ext) =>
-  Math.max(0, ...SUBJECT_DIRS.map((dir) => newestMtime(join(repoRoot, base, dir), ext)))
-
-const srcNewest = newestOf('src', '.ts')
-const libNewest = newestOf('lib', '.js')
-if (srcNewest > libNewest) {
-  line('\n[warn] src/{domain,store,shared} is newer than lib/ - run `pnpm build` to refresh the subject under test')
+if (staleSubjects.length > 0 && !process.argv.includes('--allow-stale')) {
+  line(`\n[FAIL] the subject under test is stale (${staleSubjects.length} module(s)) - nothing to verify`)
+  for (const item of staleSubjects.slice(0, 20)) line(`       ${item}`)
+  if (staleSubjects.length > 20) line(`       … and ${staleSubjects.length - 20} more`)
+  line('')
+  line('       Run:  pnpm build        (请先 pnpm build)')
+  line('       Or:   pnpm verify --allow-stale   if you really mean to test the old artifact')
+  process.exit(2)
 }
+
+const srcNewest = Math.max(0, ...MODULE_PAIRS.map(({ src }) => statSync(src).mtimeMs))
+const fmt = (ms) => (ms === 0 ? 'n/a' : new Date(ms).toISOString())
 
 /* ------------------------------------------------------------ shared fixture */
 
@@ -354,15 +458,28 @@ check('A5 routing every family brief yields the triangle + only registered membe
   }
 })
 
-check('A6 the seven security triggers force a pinned security_eng', () => {
+check(`A6 exhaustively: all ${D.SECURITY_TRIGGERS.length} security triggers force a pinned security_eng`, () => {
+  /*
+   * This check used to iterate only the specification's seven words. That read
+   * as "the security triggers are covered" while sampling 7 of 22, and it went
+   * completely vacuous the moment the registry was emptied — a loop over an
+   * empty array asserts nothing and still passes (H12/M22).
+   */
+  assert.ok(
+    D.SECURITY_TRIGGERS.length >= SECURITY_SPEC_WORDS.length,
+    `the registry (${D.SECURITY_TRIGGERS.length}) shrank below the specification's ${SECURITY_SPEC_WORDS.length} words`,
+  )
   for (const word of SECURITY_SPEC_WORDS) {
     assert.equal(
       D.SECURITY_TRIGGERS.includes(word),
       true,
       `spec trigger ${word} is missing from SECURITY_TRIGGERS`,
     )
+  }
+  // Exhaustive, not a sample: every registered trigger must take the security path.
+  for (const word of D.SECURITY_TRIGGERS) {
     const brief = `请实现 ${word} 的能力`
-    assert.equal(D.securitySignal(brief).triggered, true, `securitySignal missed ${word}`)
+    assert.equal(D.securitySignal(brief).triggered, true, `securitySignal missed registered trigger ${word}`)
     const decision = D.assembleTeam(brief, D.DEFAULT_MAX_MEMBERS)
     assert.equal(decision.securityTriggered, true, `${word}: securityTriggered false`)
     assert.equal(
@@ -628,9 +745,25 @@ check('C5 dod gate follows the injected DoD results', () => {
   assert.equal(blind.needsExecution, true, 'a dod gate without DoD results must ask for them')
 })
 
-check('C6 gate verdicts are pure and total, and unsafe commands are rejected', () => {
-  const def = { type: 'script', artifact: 'TEST_REPORT.md', run: D.TEST_COMMAND }
-  assert.deepEqual(D.evaluateGate(def, { at: 7 }), D.evaluateGate(def, { at: 7 }), 'not deterministic')
+check('C6 gate verdicts are total over a lower-bounded type list, and unsafe commands are rejected', () => {
+  const def = Object.freeze({ type: 'script', artifact: 'TEST_REPORT.md', run: D.TEST_COMMAND })
+  const first = D.evaluateGate(def, Object.freeze({ at: 7 }))
+  // A frozen input that still evaluates is a real purity signal; the old
+  // "call it twice with the same literal and compare" could not fail (M19).
+  assert.deepEqual(
+    D.evaluateGate(def, Object.freeze({ at: 7 })),
+    first,
+    'evaluating a gate is not deterministic, or it mutated its input',
+  )
+  assert.equal(Object.isFrozen(def), true)
+  /*
+   * No lower bound here meant an emptied GATE_TYPES made the loop assert nothing
+   * and still pass (H12). The bound is the point of the check, not decoration.
+   */
+  assert.ok(
+    D.GATE_TYPES.length >= 5,
+    `GATE_TYPES shrank to ${D.GATE_TYPES.length}; the loop below would silently sample less`,
+  )
   for (const type of D.GATE_TYPES) {
     const result = D.evaluateGate({ type }, { at: 1 })
     assert.equal(typeof result.ok, 'boolean', `${type}: no verdict at all`)
@@ -644,6 +777,27 @@ check('C6 gate verdicts are pure and total, and unsafe commands are rejected', (
   assert.equal(D.validateGateDef({ type: 'keyword' }).ok, false, 'an incomplete keyword gate must fail')
   assert.equal(D.isSafeArtifactPath('../../etc/passwd'), false, 'path escape accepted')
   assert.equal(D.isSafeArtifactPath('docs/PRD.md'), true)
+})
+
+check('C7 gate evaluation is process-independent (two fresh processes, frozen input)', () => {
+  const subject = pathToFileURL(LIBS[0][1]).href
+  const script = `
+    const D = await import(${JSON.stringify(subject)})
+    const def = Object.freeze({ type: 'script', artifact: 'TEST_REPORT.md', run: D.TEST_COMMAND })
+    const out = []
+    for (const at of [0, 7, 1e9]) out.push(JSON.stringify(D.evaluateGate(def, Object.freeze({ at }))))
+    for (const type of D.GATE_TYPES) out.push(JSON.stringify(D.evaluateGate(Object.freeze({ type }), Object.freeze({ at: 3 }))))
+    process.stdout.write(out.join('\\n'))
+  `
+  const runOnce = () => {
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' })
+    assert.equal(result.status, 0, `child process failed: ${oneLine(result.stderr)}`)
+    return result.stdout
+  }
+  const a = runOnce()
+  const b = runOnce()
+  assert.ok(a.trim().length > 0, 'the child process produced no verdicts at all')
+  assert.equal(a, b, 'gate verdicts differ between two fresh processes — the evaluator reads mutable module state')
 })
 
 /* ------------------------------------------------------ D. Definition of Done */
@@ -1377,6 +1531,17 @@ check('G1 no checkAsync(...) verdict escaped the summary (every call site is awa
       'otherwise their verdict never reaches the exit code',
   )
 })
+
+/*
+ * H12: "did not throw" is not the same as "asserted something", and a census
+ * taken here would only see sections A–G.
+ *
+ * Both census assertions therefore live at the true tail of the run, as `I12`
+ * and `I13`, next to the drain guard that re-measures `inFlightChecks` for the
+ * same reason: section G runs *before* sections H and I register their checks,
+ * so anything measured here is structurally blind to them. (This bit for real —
+ * the floor read 45 of 67 and failed on the first run.)
+ */
 
 /* ------------------------ H. stranded recovery & executor verdict (t21) ---- */
 
@@ -2225,6 +2390,61 @@ check('I11 the tail is drained: no checkAsync(...) verdict can escape the summar
       'otherwise their verdict never reaches the exit code',
   )
 })
+
+/*
+ * The census gate (H12). It has to run after the last `check(...)` registration
+ * in the file, which is why it is here and not in section G.
+ */
+check('I12 the census has a floor (deleting assertions cannot read as green)', () => {
+  assert.ok(census.length >= 60, `only ${census.length} checks were recorded, expected >= 60`)
+  assert.ok(
+    assertionTotal >= 1000,
+    `only ${assertionTotal} assertions ran, expected >= 1000 — a shrink this large is a deletion, not a refactor`,
+  )
+  const sections = new Set(census.map((entry) => entry.section))
+  for (const required of ['A ', 'B ', 'C ', 'D ', 'E ', 'F ', 'G ', 'H ', 'I ']) {
+    assert.ok(
+      [...sections].some((title) => title.startsWith(required)),
+      `section ${required.trim()} recorded no checks at all`,
+    )
+  }
+})
+
+check('I13 no passing check is a no-op (every check contributed an assertion)', () => {
+  const silent = census.filter((entry) => entry.assertions === 0)
+  assert.deepEqual(
+    silent.map((entry) => `[${entry.section}] ${entry.name}`),
+    [],
+    'these checks passed without asserting anything; a body that cannot fail is not coverage. ' +
+      'If a check only proves "this call does not throw", say so explicitly in NO_ASSERT_CHECKS.',
+  )
+})
+
+/* ---------------------------------------------------------- census report */
+
+/**
+ * `--census` prints the per-check assertion tally. Diagnostic, not a gate: the
+ * gate is section G, which fails on a passing check that asserted nothing.
+ */
+if (process.argv.includes('--census')) {
+  const bySection = new Map()
+  for (const entry of census) {
+    const bucket = bySection.get(entry.section) ?? { checks: 0, assertions: 0, empty: [] }
+    bucket.checks += 1
+    bucket.assertions += entry.assertions
+    if (entry.assertions === 0) bucket.empty.push(entry.name)
+    bySection.set(entry.section, bucket)
+  }
+  line('\n--- assertion census ---')
+  for (const [title, bucket] of bySection) {
+    line(
+      `  ${title}: ${bucket.checks} checks / ${bucket.assertions} assertions` +
+        (bucket.empty.length > 0 ? `  <-- ${bucket.empty.length} with ZERO assertions` : ''),
+    )
+    for (const name of bucket.empty) line(`        · ${name}`)
+  }
+  line(`  TOTAL: ${census.length} checks / ${assertionTotal} assertions`)
+}
 
 /* ------------------------------------------------------------------ summary */
 
