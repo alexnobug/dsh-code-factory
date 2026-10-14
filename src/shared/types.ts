@@ -423,6 +423,99 @@ type _AlertKindsAreExhaustive = AssertNever<Exclude<AlertKind, (typeof ALERT_KIN
 type _AlertSeveritiesAreExhaustive = AssertNever<Exclude<AlertSeverity, (typeof ALERT_SEVERITIES)[number]>>
 
 /**
+ * Runtime whitelists for the five state unions, for the same reason as
+ * {@link ALERT_KINDS} — and until review finding H8 was closed the browser half
+ * DID hand-copy all five.
+ *
+ * They live here rather than in `src/store/state.ts` (where three of them used
+ * to sit) because `shared` is the only layer both halves may depend on: the
+ * layering rule in `docs/architecture.md` puts `store` and `domain` ABOVE
+ * `shared`, so a client importing the store would invert it.
+ *
+ * `src/store/state.ts` and `src/domain/gates.ts` re-export these rather than
+ * re-declaring them, so every existing import path keeps working and there is
+ * exactly one list per union.
+ */
+export const MEMBER_STATUSES = [
+  'staged',
+  'idle',
+  'working',
+  'rework',
+  'blocked',
+  'done',
+  'error',
+  'removed',
+] as const satisfies readonly MemberStatus[]
+
+/** Every stage status, in lifecycle order. See {@link MEMBER_STATUSES}. */
+export const STAGE_STATUSES = [
+  'pending',
+  'active',
+  'gate',
+  'passed',
+  'rejected',
+] as const satisfies readonly StageStatus[]
+
+/** Every factory phase. See {@link MEMBER_STATUSES}. */
+export const FACTORY_PHASES = [
+  'staged',
+  'running',
+  'halted',
+  'delivered',
+  'discarded',
+] as const satisfies readonly FactoryPhase[]
+
+/** Every gate type. See {@link MEMBER_STATUSES}. */
+export const GATE_TYPES = [
+  'checklist',
+  'keyword',
+  'script',
+  'composite',
+  'dod',
+] as const satisfies readonly GateType[]
+
+/** Every DoD item verdict. See {@link MEMBER_STATUSES}. */
+export const DOD_STATUSES = [
+  'passed',
+  'skipped',
+  'failed',
+  'pending',
+] as const satisfies readonly DodStatus[]
+
+/**
+ * Every mailbox message kind. See {@link MEMBER_STATUSES}.
+ *
+ * Not named by review finding H8, which counted five unions — this is the sixth:
+ * the same list was hand-copied into `src/tools/engine.ts` (the caption's
+ * validator) and `src/client/api.ts` (the panel's parser), so a new kind added
+ * to one would have been rejected by the other with no build error.
+ */
+export const MESSAGE_KINDS = [
+  'dispatch',
+  'reject',
+  'handoff',
+  'report',
+  'blocked',
+  'approval',
+  'system',
+] as const satisfies readonly MessageKind[]
+
+/**
+ * Compile-time proof that the five whitelists are **exhaustive**, not merely
+ * well-typed — the same device as {@link _AlertKindsAreExhaustive}.
+ *
+ * This is what makes the H8 failure mode impossible rather than unlikely: add a
+ * member status to the union and forget the list, and the build fails here
+ * instead of the panel silently rendering the fallback forever.
+ */
+type _MemberStatusesAreExhaustive = AssertNever<Exclude<MemberStatus, (typeof MEMBER_STATUSES)[number]>>
+type _StageStatusesAreExhaustive = AssertNever<Exclude<StageStatus, (typeof STAGE_STATUSES)[number]>>
+type _FactoryPhasesAreExhaustive = AssertNever<Exclude<FactoryPhase, (typeof FACTORY_PHASES)[number]>>
+type _GateTypesAreExhaustive = AssertNever<Exclude<GateType, (typeof GATE_TYPES)[number]>>
+type _DodStatusesAreExhaustive = AssertNever<Exclude<DodStatus, (typeof DOD_STATUSES)[number]>>
+type _MessageKindsAreExhaustive = AssertNever<Exclude<MessageKind, (typeof MESSAGE_KINDS)[number]>>
+
+/**
  * One reason this factory is not green, with the single step that clears it.
  *
  * The panel renders these verbatim; the captain reads the same list from the

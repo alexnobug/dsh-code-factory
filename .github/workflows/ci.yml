@@ -64,9 +64,10 @@ jobs:
     name: gates (node ${{ matrix.node }}, windows-latest)
     runs-on: windows-latest
     # Generous but bounded: a cold pnpm store plus tsc x2, tsdown, the verify
-    # suite (real cross-process spawns) and a real `npm pack` takes minutes, not
-    # hours. A run that hits this ceiling is hung, not slow.
-    timeout-minutes: 30
+    # suite (real cross-process spawns), two handler/runner drills (each with its
+    # own real workspaces and child processes) and a real `npm pack` takes
+    # minutes, not hours. A run that hits this ceiling is hung, not slow.
+    timeout-minutes: 40
 
     strategy:
       # One Node version failing must not hide the other's result.
@@ -107,6 +108,18 @@ jobs:
 
       - name: Verify (offline gate suite)
         run: pnpm verify
+
+      # The two drills drive the *tool handlers* and the *gate runner* end to
+      # end; verify.mjs exercises the layers beneath them. They stay separate
+      # processes with their own exit codes on purpose — a drill that only ever
+      # ran inside the suite would have to be trusted to report its own failure.
+      # Both refuse to run against a `lib/` older than `src/`, so `Build` above
+      # is their input as well.
+      - name: Engine drill (every advertised tool handler, real temp workspaces)
+        run: pnpm run drill:engine
+
+      - name: Gate-runner drill (real child processes, real temporary git repo)
+        run: pnpm run drill:gates
 
       - name: Check docs (strict)
         run: pnpm check:docs:strict

@@ -16,6 +16,9 @@
 
 import { createHash } from 'node:crypto'
 
+// `MEMBER_STATUSES` is re-exported below for every existing importer, but the
+// local binding is what `summarizeMembers` counts against, so it is imported too.
+import { MEMBER_STATUSES } from '../shared/types.js'
 import type {
   FactoryPhase,
   FactoryState,
@@ -273,23 +276,15 @@ export const FACTORY_PHASE_TRANSITIONS: Readonly<Record<FactoryPhase, readonly F
   discarded: [],
 }
 
-/** Every member status, in lifecycle order. */
-export const MEMBER_STATUSES: readonly MemberStatus[] = [
-  'staged',
-  'idle',
-  'working',
-  'rework',
-  'blocked',
-  'done',
-  'error',
-  'removed',
-]
-
-/** Every stage status, in lifecycle order. */
-export const STAGE_STATUSES: readonly StageStatus[] = ['pending', 'active', 'gate', 'passed', 'rejected']
-
-/** Every factory phase. */
-export const FACTORY_PHASES: readonly FactoryPhase[] = ['staged', 'running', 'halted', 'delivered', 'discarded']
+/**
+ * Every member status, in lifecycle order.
+ *
+ * Re-exported from `src/shared/types.ts` (review finding H8): the browser half
+ * parses the wire payload against the same list, and `shared` is the only layer
+ * both halves may import. Declaring it here again would let the two drift, and a
+ * drift is silent — the parser substitutes its fallback instead of reporting.
+ */
+export { FACTORY_PHASES, MEMBER_STATUSES, STAGE_STATUSES } from '../shared/types.js'
 
 /** True when the task status is terminal for the current attempt. */
 export function isTerminalTaskStatus(status: FactoryTaskStatus): boolean {

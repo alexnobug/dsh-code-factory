@@ -65,6 +65,7 @@ import type {
   StageDef,
   StageStateRec,
 } from '../shared/types.js'
+import { MESSAGE_KINDS } from '../shared/types.js'
 import { getDodItem } from '../domain/dod.js'
 import { dodStatusOf } from '../domain/gates.js'
 import { getPipeline, getStage, isFinalStage, resolveStageRoles, stageIds, stageIndex } from '../domain/pipeline.js'
@@ -130,19 +131,15 @@ const UPSTREAM_ARTIFACT_LIMIT = 12
 /** Per-factory attempt-ledger bound (the ledger is a process-local accelerator). */
 const LEDGER_LIMIT = 400
 
-/** The message kinds a mailbox line may carry (the closed `MessageKind` union). */
-const MESSAGE_KINDS = [
-  'dispatch',
-  'reject',
-  'handoff',
-  'report',
-  'blocked',
-  'approval',
-  'system',
-] as const satisfies readonly MessageKind[]
-
-/** Narrows a model-supplied string to the closed `MessageKind` union. */
-function isMessageKind(value: string): value is (typeof MESSAGE_KINDS)[number] {
+/**
+ * Narrows a model-supplied string to the closed `MessageKind` union.
+ *
+ * The list itself lives in `src/shared/types.ts` beside the union (review finding
+ * H8 follow-up): the browser half validates the same field while parsing the
+ * snapshot, and two hand-kept copies would let one side accept a kind the other
+ * rejects, with no build error either way.
+ */
+function isMessageKind(value: string): value is MessageKind {
   return MESSAGE_KINDS.some((kind) => kind === value)
 }
 
@@ -1628,10 +1625,14 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
       ...(def.gate.artifact === undefined ? {} : { artifact: def.gate.artifact }),
     }
     if (runnerOutput?.dod !== undefined) {
+      // `status` rides along with `ok`: the two answer different questions, and
+      // a row persisted without it would read back as "passed or failed" with a
+      // skipped audit looking like a pass. See `H5` / `dodStatusOf`.
       current.dod = runnerOutput.dod.audit.results.map((item) => ({
         id: item.id,
         label: item.label,
         ok: item.ok,
+        status: item.status,
         evidence: item.evidence,
       }))
     }
@@ -1662,7 +1663,13 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
     const currentIndex = stageIndex(current.pipeline, def.id)
     transitionStage(stageRec, 'rejected', now)
     const rollback = rollbackFor(current, def, currentIndex >= 0 ? currentIndex : 0)
-    for (const role of def.roles) settleAttempts(state, role, def.id, call.store.now())
+    // `current`, not the outer `state`: this runs INSIDE the mutateFactory
+    // callback, where the outer destructuring target is still in its temporal
+    // dead zone. Reading it threw `ReferenceError: Cannot access 'state' before
+    // initialization`, so a missing-evidence gate crashed instead of rejecting —
+    // and because the throw happened before the save, the record was left
+    // byte-identical, which made the whole rework loop unreachable.
+    for (const role of def.roles) settleAttempts(current, role, def.id, call.store.now())
 
     if (exhausted) {
       return { action: 'escalate', round: stageRec.round, rollback, woken: [], dodSummary, dodItems: dodItemRows }

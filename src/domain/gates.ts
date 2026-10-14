@@ -24,12 +24,18 @@
  * @module dsh-code-factory/domain/gates
  */
 
+import { GATE_TYPES } from '../shared/types.js'
 import type { DodState, DodStatus, GateDef, GateResult, GateType } from '../shared/types.js'
 
 /* --------------------------------------------------------------- consts */
 
-/** All five gate kinds, in the order the cockpit legend lists them. */
-export const GATE_TYPES: readonly GateType[] = ['checklist', 'keyword', 'script', 'composite', 'dod']
+/**
+ * All five gate kinds, in the order the cockpit legend lists them.
+ *
+ * Re-exported from `src/shared/types.ts` (review finding H8) so the browser
+ * half's payload parser and this validator cannot disagree about the set.
+ */
+export { GATE_TYPES } from '../shared/types.js'
 
 /** Human labels (zh-CN) used by the feed, the cockpit legend and tool output. */
 export const GATE_TYPE_LABELS: Readonly<Record<GateType, string>> = {

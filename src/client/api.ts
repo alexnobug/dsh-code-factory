@@ -35,6 +35,12 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import {
   ALERT_KINDS,
   ALERT_SEVERITIES,
+  DOD_STATUSES,
+  FACTORY_PHASES,
+  GATE_TYPES,
+  MEMBER_STATUSES,
+  MESSAGE_KINDS,
+  STAGE_STATUSES,
 } from '../shared/types.js'
 import type {
   AlertKind,
@@ -95,33 +101,15 @@ export function factoryStateUrl(
 
 /* -------------------------------------------------------------- vocabulary */
 
-const PHASES: readonly FactoryPhase[] = ['staged', 'running', 'halted', 'delivered', 'discarded']
-
-const MEMBER_STATUSES: readonly MemberStatus[] = [
-  'staged',
-  'idle',
-  'working',
-  'rework',
-  'blocked',
-  'done',
-  'error',
-  'removed',
-]
-
-const STAGE_STATUSES: readonly StageStatus[] = ['pending', 'active', 'gate', 'passed', 'rejected']
-
-const GATE_TYPES: readonly GateType[] = ['checklist', 'keyword', 'script', 'composite', 'dod']
-const DOD_STATUSES: readonly DodStatus[] = ['passed', 'skipped', 'failed', 'pending']
-
-const MESSAGE_KINDS: readonly MessageKind[] = [
-  'dispatch',
-  'reject',
-  'handoff',
-  'report',
-  'blocked',
-  'approval',
-  'system',
-]
+/**
+ * The six closed vocabularies this parser validates against come from
+ * `src/shared/types.ts` — the same constants the host half writes with.
+ *
+ * They used to be hand-copied here (review finding H8). A drift was invisible by
+ * construction: every lookup below falls back to a default rather than throwing,
+ * so a client that had fallen behind would have rendered a plausible panel built
+ * from stale vocabulary and never reported anything wrong.
+ */
 
 /* ------------------------------------------------------------ link status */
 
@@ -391,7 +379,7 @@ export function normalizeSnapshot(value: unknown): FactorySnapshot | undefined {
   if (!isRecord(value)) return undefined
   const id = asString(value.id)
   if (!id) return undefined
-  const phase = oneOf(PHASES, value.phase, 'staged')
+  const phase = oneOf(FACTORY_PHASES, value.phase, 'staged')
   const createdAt = asNumber(value.createdAt) ?? 0
   const snapshot: FactorySnapshot = {
     id,

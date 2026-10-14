@@ -68,7 +68,7 @@ import { strict as rawAssert } from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -1494,6 +1494,301 @@ check('E15 no factory status/phase is written outside the state machine', () => 
   }
 })
 
+/*
+ * E16 — every closed vocabulary has exactly one definition.
+ *
+ * Why this exists (review finding H8)
+ *
+ * Five state unions and the mailbox-kind union each had a runtime whitelist
+ * written twice: once on the host side, once by hand in `src/client/api.ts`.
+ * Nothing detected a drift, because every consumer of those lists *falls back to
+ * a default* instead of throwing — a client that had fallen behind would render a
+ * plausible panel built from stale vocabulary and never report anything wrong.
+ *
+ * The repair was to put each list in `src/shared/types.ts`, the one layer both
+ * halves may import, and to re-export rather than re-declare at the old sites.
+ * This check is what keeps the repair from being undone: a second declaration of
+ * any of these names anywhere under `src/` is a failure, and the browser half
+ * must be importing the shared ones.
+ *
+ * The exhaustiveness device is asserted too. `as const satisfies readonly X[]`
+ * alone only rejects values outside the union; it happily accepts a list that is
+ * *missing* a member, which is the exact shape of the original defect.
+ * `AssertNever<Exclude<X, (typeof LIST)[number]>>` is what turns that into a
+ * build error, and it is a one-line deletion nobody would notice.
+ */
+check('E16 every closed vocabulary has exactly one definition, in shared', async () => {
+  /** name → the exact contents the compiled module must expose. */
+  const VOCABULARIES = {
+    MEMBER_STATUSES: ['staged', 'idle', 'working', 'rework', 'blocked', 'done', 'error', 'removed'],
+    STAGE_STATUSES: ['pending', 'active', 'gate', 'passed', 'rejected'],
+    FACTORY_PHASES: ['staged', 'running', 'halted', 'delivered', 'discarded'],
+    GATE_TYPES: ['checklist', 'keyword', 'script', 'composite', 'dod'],
+    DOD_STATUSES: ['passed', 'skipped', 'failed', 'pending'],
+    MESSAGE_KINDS: ['dispatch', 'reject', 'handoff', 'report', 'blocked', 'approval', 'system'],
+    ALERT_KINDS: [
+      'awaiting-plan-review',
+      'awaiting-approval',
+      'rounds-exhausted',
+      'stage-rejected',
+      'member-blocked',
+      'member-error',
+      'halted',
+    ],
+    ALERT_SEVERITIES: ['action', 'attention'],
+  }
+  const names = Object.keys(VOCABULARIES)
+  const SHARED = 'src/shared/types.ts'
+
+  // 1. shared is the definition site.
+  const sharedText = readFileSync(join(repoRoot, SHARED), 'utf8')
+  for (const name of names) {
+    assert.match(
+      sharedText,
+      new RegExp(`^export const ${name} = \\[`, 'm'),
+      `${SHARED} does not export \`${name}\``,
+    )
+  }
+
+  // 2. Nobody else declares one. Comment-stripped so prose about a list does not
+  //    count, with the newline count preserved so a hit reports a true line.
+  const stripComments = (text) =>
+    text
+      .replace(/\/\*[\s\S]*?\*\//g, (block) => block.replace(/[^\n]/g, ''))
+      .replace(/(^|[^:])\/\/[^\n]*/g, '$1')
+
+  const sources = walkFiles(join(repoRoot, 'src'))
+    .filter((file) => file.endsWith('.ts') || file.endsWith('.tsx'))
+    .filter((file) => rel(file) !== SHARED)
+
+  // Non-vacuity: the scan must actually reach the files the defect lived in.
+  assert.ok(sources.length >= 30, `only ${sources.length} source files were scanned`)
+  const scanned = new Set(sources.map((file) => rel(file)))
+  for (const layer of ['src/client/api.ts', 'src/store/state.ts', 'src/domain/gates.ts', 'src/tools/engine.ts']) {
+    assert.ok(scanned.has(layer), `${layer} was not scanned`)
+  }
+
+  const redeclared = []
+  for (const file of sources) {
+    const lines = stripComments(readFileSync(file, 'utf8')).split('\n')
+    lines.forEach((line, index) => {
+      for (const name of names) {
+        if (new RegExp(`^\\s*(?:export\\s+)?(?:const|let|var)\\s+${name}\\b\\s*[:=]`).test(line)) {
+          redeclared.push(`${rel(file)}:${index + 1} re-declares ${name}`)
+        }
+      }
+    })
+  }
+  assert.deepEqual(
+    redeclared,
+    [],
+    `import these from ${SHARED} instead of copying them:\n  ${redeclared.join('\n  ')}`,
+  )
+
+  // 3. The browser half must be a consumer, not a spectator. A re-export would
+  //    satisfy step 2 while leaving the panel on its own copy, so the import is
+  //    asserted by name.
+  const clientText = readFileSync(join(repoRoot, 'src/client/api.ts'), 'utf8')
+  const clientImport = clientText.match(/import \{([\s\S]*?)\} from '\.\.\/shared\/types\.js'/g) ?? []
+  const imported = new Set(
+    clientImport.flatMap((block) => block.replace(/import \{|\} from.*$/g, '').split(',')).map((s) => s.trim()),
+  )
+  for (const name of ['MEMBER_STATUSES', 'STAGE_STATUSES', 'FACTORY_PHASES', 'GATE_TYPES', 'DOD_STATUSES', 'MESSAGE_KINDS']) {
+    assert.ok(imported.has(name), `src/client/api.ts does not import \`${name}\` from ${SHARED}`)
+  }
+
+  // 4. The compiled module must carry the exact contents, so a silent removal or
+  //    reorder fails here rather than in a panel nobody is looking at.
+  const shared = await import(pathToFileURL(join(repoRoot, 'lib', 'shared', 'types.js')).href)
+  for (const [name, expected] of Object.entries(VOCABULARIES)) {
+    assert.deepEqual([...shared[name]], expected, `lib/shared/types.js exports an unexpected \`${name}\``)
+  }
+
+  // 5. And the exhaustiveness device is still in place.
+  for (const [name, union] of [
+    ['MEMBER_STATUSES', 'MemberStatus'],
+    ['STAGE_STATUSES', 'StageStatus'],
+    ['FACTORY_PHASES', 'FactoryPhase'],
+    ['GATE_TYPES', 'GateType'],
+    ['DOD_STATUSES', 'DodStatus'],
+    ['MESSAGE_KINDS', 'MessageKind'],
+    ['ALERT_KINDS', 'AlertKind'],
+    ['ALERT_SEVERITIES', 'AlertSeverity'],
+  ]) {
+    assert.match(
+      sharedText,
+      new RegExp(`AssertNever<Exclude<${union}, \\(typeof ${name}\\)\\[number\\]>>`),
+      `${SHARED} no longer proves \`${name}\` exhaustive over \`${union}\``,
+    )
+  }
+})
+
+/*
+ * E17 — no binding is read inside the callback that initialises it.
+ *
+ * Why this exists
+ *
+ * The engine drill found two crashes of one shape in `src/tools/engine.ts`:
+ *
+ *     const { value, state } = await mutateFactory(call, id, async (current) => {
+ *       …
+ *       settleAttempts(state, role, def.id, now)   // ReferenceError, every call
+ *     })
+ *
+ * The outer destructuring target is in its temporal dead zone for the entire
+ * duration of the callback, so the read throws — and because `mutateFactory`
+ * throws *before* it saves, the record is left byte-identical. That is how the
+ * first one survived a commit and a green suite: `factory_dispatch` crashed on
+ * every call while the factory on disk looked untouched, so no behavioural check
+ * could tell it apart from "nothing happened yet".
+ *
+ * A type checker cannot report this. `state` is declared, it is in scope, and the
+ * reference is legal TypeScript that throws at runtime — which is why verify has
+ * to look for it structurally.
+ *
+ * The rule is deliberately conservative: if the name is also declared as a
+ * parameter of a function nested anywhere inside the call, the whole name is
+ * skipped. That keeps `approveFactory`'s `async (state) => {…}` (a real shadow,
+ * genuinely fine) from being reported, at the price of missing a name that is
+ * shadowed in one nested function and misused in the outer callback. Precision
+ * over recall, because a structural check that cries wolf gets deleted.
+ */
+check('E17 no binding is read inside the callback that initialises it', () => {
+  /** Blanks comments and string bodies, keeping every newline so lines stay true. */
+  const maskNonCode = (text) => {
+    let out = ''
+    let state = 'code'
+    for (let i = 0; i < text.length; i += 1) {
+      const c = text[i]
+      const c2 = text[i + 1]
+      if (state === 'code') {
+        if (c === '/' && c2 === '/') { state = 'line'; out += '  '; i += 1; continue }
+        if (c === '/' && c2 === '*') { state = 'block'; out += '  '; i += 1; continue }
+        if (c === "'" || c === '"' || c === '`') { state = c; out += ' '; continue }
+        out += c
+        continue
+      }
+      if (state === 'line') {
+        if (c === '\n') { state = 'code'; out += '\n'; continue }
+        out += ' '
+        continue
+      }
+      if (state === 'block') {
+        if (c === '*' && c2 === '/') { state = 'code'; out += '  '; i += 1; continue }
+        out += c === '\n' ? '\n' : ' '
+        continue
+      }
+      if (c === '\\') { out += '  '; i += 1; continue }
+      if (c === state) { state = 'code'; out += ' '; continue }
+      out += c === '\n' ? '\n' : ' '
+    }
+    return out
+  }
+
+  /** Reports `{ reads, scanned }` for one masked source text. */
+  const tdzReads = (masked) => {
+    const reads = []
+    let scanned = 0
+    const open = /const \{([^{}]*)\}\s*=\s*await\s+([A-Za-z_$][\w$]*)\s*\(/g
+    let match
+    while ((match = open.exec(masked)) !== null) {
+      const bound = match[1]
+        .split(',')
+        .map((part) => part.trim().split(':')[0].trim())
+        .filter((name) => /^[A-Za-z_$][\w$]*$/.test(name))
+      if (bound.length === 0) continue
+      scanned += 1
+
+      // The extent of the call, so a read *after* it is not an offender.
+      const paren = match.index + match[0].length - 1
+      let depth = 0
+      let end = masked.length - 1
+      for (let i = paren; i < masked.length; i += 1) {
+        if (masked[i] === '(') depth += 1
+        else if (masked[i] === ')') {
+          depth -= 1
+          if (depth === 0) { end = i; break }
+        }
+      }
+      const span = masked.slice(paren, end + 1)
+
+      for (const name of bound) {
+        // A shadow means the name is a *parameter of a function declared inside
+        // the call*. Matching the bare shapes `(name)` / `, name,` here is not
+        // enough — `settleAttempts(state, role, …)` looks exactly like a
+        // parameter list, and treating a call as a declaration is what made the
+        // first version of this check blind to its own positive control.
+        if (new RegExp(`(?<![\\w.$'])${name}\\s*=>`).test(span)) continue
+        const arrow = /\(([^()]*)\)\s*(?::[^=]*?)?=>/g
+        let declares = false
+        let declared
+        while ((declared = arrow.exec(span)) !== null) {
+          const params = declared[1].split(',').map((part) => part.trim().split(':')[0].trim())
+          if (params.includes(name)) { declares = true; break }
+        }
+        if (declares) continue
+        const read = new RegExp(`(?<![\\w.$'])${name}\\b(?!\\s*:)`).exec(span)
+        if (read !== null) {
+          reads.push({ line: masked.slice(0, paren + read.index).split('\n').length, name })
+        }
+      }
+    }
+    return { reads, scanned }
+  }
+
+  // Positive control: the detector must report exactly the shape it exists for.
+  const PLANTED = [
+    'const { value, state } = await mutateFactory(call, id, async (current) => {',
+    '  await settle(current)',
+    '  settleAttempts(state, role, def.id, now)',
+    '})',
+  ].join('\n')
+  assert.deepEqual(
+    tdzReads(maskNonCode(PLANTED)).reads.map((hit) => hit.name),
+    ['state'],
+    'the detector no longer sees a temporal-dead-zone read — this check is now vacuous',
+  )
+
+  // Negative control: a real shadow is legitimate and must not be reported.
+  const SHADOWED = [
+    'const { value, state } = await mutateFactory(call, id, async (state) => {',
+    "  state.phase = 'running'",
+    '})',
+  ].join('\n')
+  assert.deepEqual(
+    tdzReads(maskNonCode(SHADOWED)).reads,
+    [],
+    'the detector reports a legitimately shadowed parameter',
+  )
+
+  const sources = walkFiles(join(repoRoot, 'src')).filter((file) => file.endsWith('.ts') || file.endsWith('.tsx'))
+  assert.ok(sources.length >= 30, `only ${sources.length} source files were scanned`)
+
+  const offenders = []
+  let scanned = 0
+  const filesWithCalls = new Set()
+  for (const file of sources) {
+    const result = tdzReads(maskNonCode(readFileSync(file, 'utf8')))
+    scanned += result.scanned
+    if (result.scanned > 0) filesWithCalls.add(rel(file))
+    for (const hit of result.reads) offenders.push(`${rel(file)}:${hit.line} reads \`${hit.name}\` inside its own initialiser`)
+  }
+
+  // Non-vacuity: `await`-destructuring a value out of a call that also takes a
+  // callback is what this check is about, and engine.ts is where it lives.
+  assert.ok(scanned >= 4, `only ${scanned} callback-taking destructures were found`)
+  assert.ok(
+    filesWithCalls.has('src/tools/engine.ts'),
+    `src/tools/engine.ts was not scanned as a callback-taking destructure (saw: ${[...filesWithCalls].join(', ') || 'none'})`,
+  )
+
+  assert.deepEqual(
+    offenders,
+    [],
+    `bind the callback's own parameter instead:\n  ${offenders.join('\n  ')}`,
+  )
+})
+
 /* --------------------------------- F. lock detach & serialisation ---------- */
 
 /*
@@ -1659,10 +1954,36 @@ await checkAsync('F6 no leaked queue entry and no held context after every scena
 await checkAsync('F7 control: neutralising detach in a throwaway copy fails exactly the detach-dependent checks', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'code-factory-detach-'))
   try {
-    for (const file of ['lock.js', 'state.js']) {
-      await copyFile(join(repoRoot, 'lib', 'store', file), join(dir, file))
+    /*
+   * The copied modules keep their relative layout under a throwaway `lib/` root,
+   * and their own relative imports are followed transitively. Copying the two
+   * files flat used to be enough, but `state.js` now imports `../shared/types.js`
+   * (the six closed vocabularies live there — see E16), and a flat copy made this
+   * control fail with
+   *   Cannot find module '…\Temp\shared\types.js' imported from …\Temp\…\state.js
+   * i.e. for a packaging reason, not a detach one. Following the closure keeps the
+   * control measuring what it is named after.
+   */
+    const copied = new Set()
+    const copyClosure = async (relPath) => {
+      if (copied.has(relPath)) return
+      copied.add(relPath)
+      const source = join(repoRoot, 'lib', relPath)
+      if (!existsSync(source)) return
+      const target = join(dir, relPath)
+      await mkdir(join(dir, ...relPath.split('/').slice(0, -1)), { recursive: true })
+      const text = await readFile(source, 'utf8')
+      await writeFile(target, text, 'utf8')
+      for (const match of text.matchAll(/(?:from|import\()\s*'(\.[^']*)'/g)) {
+        const resolved = fileURLToPath(new URL(match[1], pathToFileURL(source)))
+        const dep = relative(join(repoRoot, 'lib'), resolved).split('\\').join('/')
+        if (!dep.startsWith('..')) await copyClosure(dep)
+      }
     }
-    const lockPath = join(dir, 'lock.js')
+    await copyClosure('store/lock.js')
+    await copyClosure('store/state.js')
+
+    const lockPath = join(dir, 'store', 'lock.js')
     const original = await readFile(lockPath, 'utf8')
     const anchor = 'return held.run(DETACHED_LOCK_CONTEXT, fn);'
     assert.equal(
