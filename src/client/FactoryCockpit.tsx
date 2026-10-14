@@ -35,8 +35,9 @@ import type {
   SnapshotMember,
   SnapshotStage,
 } from '../shared/types.js'
+import { UNKNOWN_GATE_TYPE } from '../shared/types.js'
 import type { FactoryStateFeed, PollTarget } from './api.js'
-import { currentSessionId, useFactoryState, useNow } from './api.js'
+import { UNKNOWN_ENDPOINT, currentSessionId, useFactoryState, useNow } from './api.js'
 import type { CodeFactoryTranslate } from './locales.js'
 import {
   ALERT_SEVERITY_COLOR,
@@ -304,6 +305,8 @@ interface RoleView {
   readonly title: string
   readonly codename: string
   readonly swatch: string
+  /** Why this view is degraded, for a `title` tooltip. Absent when resolved. */
+  readonly hint?: string
 }
 
 /** Resolve any role id (member, captain, or unknown sender) into chip-ready parts. */
@@ -311,6 +314,17 @@ function roleView(snapshot: FactorySnapshot, roleId: string, t: CodeFactoryTrans
   const member = snapshot.members.find(item => item.role === roleId)
   if (member) {
     return { id: roleId, title: member.title, codename: member.codename, swatch: roleSwatch(member.role, member.color) }
+  }
+  // An endpoint the parser could not read is not a party: it gets a neutral
+  // swatch and its own label instead of a role swatch and a name it never had.
+  if (roleId === UNKNOWN_ENDPOINT) {
+    return {
+      id: roleId,
+      title: t('feed.endpoint.unparsed'),
+      codename: '???',
+      swatch: TOKEN.labelSecondary,
+      hint: t('feed.endpoint.unparsedHint'),
+    }
   }
   const title = roleId === 'captain' ? t('role.captain') : roleId === 'system' ? t('feed.kind.system') : roleId
   return { id: roleId, title, codename: roleId.slice(0, 3).toUpperCase(), swatch: roleSwatch(roleId) }
@@ -374,9 +388,9 @@ function MessageRow({ snapshot, t, message, caret }: MessageRowProps): ReactNode
     <div className="cf-msg" style={meta}>
       <div className="cf-msg-meta cf-mono">
         <span>{formatClock(message.ts)}</span>
-        <span style={{ color: roleInk(from.swatch) }}>{from.title}</span>
+        <span style={{ color: roleInk(from.swatch) }} title={from.hint}>{from.title}</span>
         <span aria-hidden="true">→</span>
-        <span style={{ color: roleInk(to.swatch) }}>{to.title}</span>
+        <span style={{ color: roleInk(to.swatch) }} title={to.hint}>{to.title}</span>
         <span className="cf-chip" style={{ color: FEED_KIND_COLOR[kind], borderColor: wash(FEED_KIND_COLOR[kind], 40) }}>
           {t(`feed.kind.${kind}`)}
         </span>
@@ -410,6 +424,13 @@ function StageChip({ stage, t }: { readonly stage: SnapshotStage; readonly t: Co
       {stage.parallel ? <IconBranch /> : null}
       {stage.humanApproval ? <IconShield /> : null}
       {stage.round > 0 ? <span style={{ opacity: 0.85 }}>{t('work.round', { round: stage.round })}</span> : null}
+      {/* No resolvable gate type: say so in a neutral chip rather than let a
+          guessed type pass for the rule this stage runs. */}
+      {stage.gateType === UNKNOWN_GATE_TYPE ? (
+        <span className="cf-chip" style={{ color: TOKEN.labelSecondary }} title={t('pipeline.gate.unknownHint')}>
+          {t('pipeline.gate.unknown')}
+        </span>
+      ) : null}
     </div>
   )
 }

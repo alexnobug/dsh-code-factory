@@ -47,7 +47,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 
-import type { FactoryState, MemberState } from '../shared/types.js'
+import type { FactoryState } from '../shared/types.js'
 import { FactoryStore, isSafeFactoryId } from '../store/store.js'
 
 /* --------------------------------------------------------------- constants */
@@ -245,35 +245,6 @@ export async function mutateFactory<T>(
     await call.store.save(state, { touch: false })
     return { value, state }
   })
-}
-
-/* ------------------------------------------------------- session ownership */
-
-/** The factory this captain session owns, newest first (archived factories excluded). */
-export async function findCaptainFactory(
-  store: FactoryStore,
-  sessionId: string,
-): Promise<FactoryState | undefined> {
-  for (const summary of await store.list()) {
-    if (summary.captainSessionId !== sessionId) continue
-    const state = await store.load(summary.id)
-    if (state !== undefined) return state
-  }
-  return undefined
-}
-
-/** The factory a member session belongs to, plus its own roster row. */
-export async function findMemberFactory(
-  store: FactoryStore,
-  sessionId: string,
-): Promise<{ readonly state: FactoryState; readonly member: MemberState } | undefined> {
-  for (const summary of await store.list()) {
-    const state = await store.load(summary.id)
-    if (state === undefined) continue
-    const member = state.members.find((candidate) => candidate.sessionId === sessionId)
-    if (member !== undefined) return { state, member }
-  }
-  return undefined
 }
 
 /* ------------------------------------------------------------ diagnostics */

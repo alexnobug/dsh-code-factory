@@ -33,7 +33,7 @@
  * @module dsh-code-factory/domain/router
  */
 
-import type { PipelineId, TaskTypeDef, TeamDecision } from '../shared/types.js'
+import type { SecuritySignalSource, TaskTypeDef, TeamDecision } from '../shared/types.js'
 import { TASK_TYPES, defaultTaskType, getTaskType, widestTeamSize } from './task-types.js'
 import {
   ROUTER_ROLE_ID,
@@ -115,10 +115,28 @@ export function capFor(taskTypeId: string, securityTriggered = false): number {
 export const DEFAULT_DEV_ROLE = 'be_dev'
 
 /**
- * Security trigger words. The first seven are the specification's list, in
- * order; the rest are close synonyms that mean the same thing to a reviewer.
+ * Security trigger words, in four groups.
+ *
+ * H4: this list used to be 22 words — the specification's seven plus synonyms for
+ * the same *mechanisms*. A brief that names a **business** instead of a mechanism
+ * («做一个跑腿的微信小程序») hit nothing, so `securityTriggered` stayed false and
+ * DoD item 4 (`securityOnly`) auto-passed as 「本次工厂未触发安全路径」 for an app
+ * that has WeChat login, rider and customer phone numbers, home addresses and
+ * payment. The verdict was wrong, and it was wrong in the direction that skips an
+ * audit.
+ *
+ * The asymmetry that sets the policy: a **miss** silently marks a security path
+ * inapplicable, while a **hit** costs one `security_eng` slot — a role every
+ * template already lists and the router pins but never invents work for — plus a
+ * `threat` stage that every fullstack pipeline already contains. So the
+ * vocabulary errs toward firing. Words that only name a domain with no identity,
+ * money or personal data in it stay out on purpose.
+ *
+ * Group order is stable and asserted (`scripts/verify.mjs` A6 iterates every
+ * entry), so append to a group rather than reordering one.
  */
 export const SECURITY_TRIGGERS: readonly string[] = [
+  // 1. mechanism — the specification's seven, in order, then the synonyms.
   '登录',
   '鉴权',
   '用户数据',
@@ -141,6 +159,65 @@ export const SECURITY_TRIGGERS: readonly string[] = [
   'signup',
   'password',
   'credit card',
+  // 2. identity — a named account, a verifiable person, or a contact channel.
+  '注册',
+  '账号',
+  '账户',
+  '会员',
+  '实名',
+  '身份证',
+  '手机号',
+  '手机',
+  '短信',
+  '验证码',
+  '收货地址',
+  '地址',
+  'openid',
+  '微信',
+  '小程序',
+  '公众号',
+  '支付宝',
+  '人脸',
+  '指纹',
+  '第三方登录',
+  '单点登录',
+  'sso',
+  // 3. money — anything that moves value.
+  '订单',
+  '退款',
+  '结算',
+  '提现',
+  '钱包',
+  '余额',
+  '优惠券',
+  '发票',
+  '计费',
+  '收费',
+  '押金',
+  '打赏',
+  '佣金',
+  '订阅',
+  // 4. sensitive domain — personal data that is regulated or worth stealing.
+  '医疗',
+  '病历',
+  '健康',
+  '药品',
+  '银行',
+  '金融',
+  '信贷',
+  '保险',
+  '征信',
+  '学生',
+  '学籍',
+  '未成年人',
+  '位置',
+  '定位',
+  '轨迹',
+  '摄像头',
+  '监控',
+  '录音',
+  '跑腿',
+  '骑手',
 ]
 
 /**
@@ -167,10 +244,20 @@ export const TRIM_ORDER: readonly string[] = [
 
 /* -------------------------------------------------------------- signals */
 
-/** Whether the brief takes the security path, and which words caused it. */
+/** Where a live security verdict came from. Recorded so the plan can say so. */
+export type { SecuritySignalSource }
+
+/** Whether the brief takes the security path, which words caused it, and where. */
 export interface SecuritySignal {
   readonly triggered: boolean
   readonly hits: readonly string[]
+  /**
+   * `brief` when the plan-time brief already triggered, `document` when only a
+   * later document did, `none` when nothing did. H4's whole point is that these
+   * are different claims: the first is a guess from one sentence, the second is
+   * read off the requirements document.
+   */
+  readonly source: SecuritySignalSource
 }
 
 function escapeRegExp(text: string): string {
@@ -194,7 +281,39 @@ export function securitySignal(brief: string): SecuritySignal {
   for (const trigger of SECURITY_TRIGGERS) {
     if (matchesTrigger(lower, trigger) && !hits.includes(trigger)) hits.push(trigger)
   }
-  return { triggered: hits.length > 0, hits }
+  return { triggered: hits.length > 0, hits, source: hits.length > 0 ? 'brief' : 'none' }
+}
+
+/**
+ * The security verdict over the brief **and** every document that arrived after
+ * it.
+ *
+ * H4's second half: a brief names a business, the PRD names the mechanisms, so
+ * the plan-time verdict can only be a first guess and the requirements stage has
+ * to be able to revise it. This is the pure half of that revision — the caller
+ * supplies the document bodies it already has (the requirements artifact, the
+ * design docs), so this stays free of the filesystem like the rest of `domain/`.
+ *
+ * **Upward only, deliberately.** Once the path is live a factory has staffed
+ * `security_eng`, pinned it against trimming, run the `threat` stage and stopped
+ * skipping the `securityOnly` DoD item. A later document that no longer mentions
+ * a trigger cannot un-run any of that, and demoting it would silently re-skip an
+ * audit whose result is already on the record — so the union only ever grows.
+ */
+export function securitySignalForDocuments(
+  brief: string,
+  documents: readonly (string | undefined)[] = [],
+): SecuritySignal {
+  const fromBrief = securitySignal(brief)
+  const hits = [...fromBrief.hits]
+  let source: SecuritySignalSource = fromBrief.triggered ? 'brief' : 'none'
+  for (const document of documents) {
+    if (document === undefined) continue
+    const fromDocument = securitySignal(document)
+    for (const hit of fromDocument.hits) if (!hits.includes(hit)) hits.push(hit)
+    if (fromDocument.triggered && source === 'none') source = 'document'
+  }
+  return { triggered: hits.length > 0, hits, source }
 }
 
 /* ---------------------------------------------------------- task routing */
@@ -223,11 +342,6 @@ export function matchTaskType(brief: string): TaskTypeDef {
     }
   }
   return best
-}
-
-/** Template a task family runs on. */
-export function pipelineFor(taskTypeId: string): PipelineId | undefined {
-  return getTaskType(taskTypeId)?.pipeline
 }
 
 /* ------------------------------------------------------------ team rules */
@@ -439,6 +553,8 @@ export function assembleTeam(brief: string, maxMembers: number = DEFAULT_MAX_MEM
     reasoning,
     matchedKeywords: [...typeHits, ...securityHits],
     securityTriggered: signal.triggered,
+    securityHits: [...signal.hits],
+    securitySource: signal.source,
     ...(trimmed.length === 0 ? {} : { trimmed }),
     ...(trimmedRequired.length === 0 ? {} : { trimmedRequired }),
     ...(overCap ? { overCap } : {}),

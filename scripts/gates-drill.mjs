@@ -45,7 +45,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(HERE, '..')
-const LIB_DIR = join(REPO_ROOT, 'lib')
+/**
+ * Where the compiled subject lives. `GATES_DRILL_LIB` overrides it so the drill
+ * can be verified against a *candidate* build (e.g. a `tsc --outDir` emission
+ * under `os.tmpdir()`) while the real `lib/` is owned by another writer. It never
+ * defaults to anywhere but the repo's own `lib/`.
+ */
+const LIB_DIR = process.env.GATES_DRILL_LIB ?? join(REPO_ROOT, 'lib')
 
 /** Every compiled module this drill loads; all must exist before it starts. */
 const MODULES = {
@@ -54,6 +60,10 @@ const MODULES = {
   gates: join(LIB_DIR, 'domain', 'gates.js'),
   dod: join(LIB_DIR, 'domain', 'dod.js'),
   pipeline: join(LIB_DIR, 'domain', 'pipeline.js'),
+  // The shipped offline harness surface: `createFakeSubprocess` (stage I) replaces
+  // the double this drill used to hand-roll, so the double under test is the one
+  // the package actually ships.
+  testing: join(LIB_DIR, 'runtime', 'testing.js'),
 }
 
 const QUIET = process.argv.includes('--quiet')
@@ -269,6 +279,7 @@ const commandsModule = await load(MODULES.commands)
 const gatesModule = await load(MODULES.gates)
 const dodModule = await load(MODULES.dod)
 const pipelineModule = await load(MODULES.pipeline)
+const testingModule = await load(MODULES.testing)
 
 /**
  * The command text, taken from the compiled DoD template rather than retyped —
@@ -295,45 +306,26 @@ const onMainCommand = makeCounter(true)
 const onOtherCommand = makeCounter(false)
 
 /**
- * The `ctx.subprocess` service contract, copied from the module header of
+ * Stage I drives the **shipped** `ctx.subprocess` double from
+ * `runtime/testing.js` (`createFakeSubprocess` / `createFakeMemberHost`) instead
+ * of a copy hand-rolled here, so this drill is also the place where the
+ * package's own double is driven through the real gate runner.
+ *
+ * The service contract it implements is the one copied from the module header of
  * `src/runtime/commands.ts` (which quotes the live host service):
  *   `resolveExecutable(command, env?, signal?): Promise<string>`
  *   `spawn(spec): SubprocessHandle` with `{ collected, done, terminate, waitForExit }`
  *
- * This double never starts a process; its outcomes are counted separately so
- * they can never inflate the real child-process tally.
+ * It never starts a process, and its outcomes stay counted separately so they
+ * can never inflate the real child-process tally.
+ *
+ * Stages A–H are deliberately left on the real-process path and are NOT rewired:
+ * their subject is "a real child process produced this exit code", which no fake
+ * host can supply, and stage C's bare probes (`{ get: () => undefined }`,
+ * `{ get: () => ({}) }`) are single-expression statements of *which* lookup
+ * failure is being asserted — routing them through a host factory would hide the
+ * thing under test behind a composed object.
  */
-function createSubprocessDouble(behaviour) {
-  const specs = []
-  const runtime = {
-    async resolveExecutable(command) {
-      return command
-    },
-    spawn(spec) {
-      specs.push(spec)
-      const result = behaviour()
-      return {
-        collected: {
-          stdout: { readFrom: () => ({ text: result.stdout, lossy: false }) },
-          stderr: { readFrom: () => ({ text: result.stderr, lossy: false }) },
-        },
-        done: Promise.resolve({ exitCode: result.exitCode, signal: null }),
-        terminate() {},
-        waitForExit: async () => true,
-      }
-    },
-  }
-  return { runtime, specs }
-}
-
-/** Wraps the double in the context access expression the service documents. */
-function ctxWithSubprocess(runtime) {
-  return {
-    get(name) {
-      return name === 'subprocess' ? runtime : undefined
-    },
-  }
-}
 
 /* --------------------------------------------------------------------- run */
 
@@ -355,8 +347,10 @@ try {
   workspaces.push(workspace)
 
   /**
-   * A runner over the main workspace. `ctx` is deliberately left without a
-   * subprocess service so the executor choice is explicit at every call site.
+   * A runner over the main workspace. Stages A–H pass `ctx: undefined` on
+   * purpose — with no `ctx.subprocess` service the executor choice is explicit at
+   * every call site. Stage I is the one stage that supplies a context, and it
+   * supplies a fake host, because its subject *is* the `ctx.subprocess` path.
    */
   const newRunner = (options) =>
     runnerModule.createGateRunner({ workspace, timeoutMs: 60_000, ...options })
@@ -600,9 +594,17 @@ try {
 
   /* -- I ---------------------------------------------------------------- */
   beginStage(STAGES[8])
-  const double = createSubprocessDouble(() => ({ exitCode: 0, stdout: 'SUB_STDOUT_OK', stderr: 'SUB_STDERR_OK' }))
+  /*
+   * The double and the context that exposes it both come from the shipped
+   * harness surface, so this stage drives the package's own fake host — the one
+   * a fifth harness would reach for — not a copy of it that can drift.
+   */
+  const host = testingModule.createFakeMemberHost({
+    subprocess: () => ({ exitCode: 0, stdout: 'SUB_STDOUT_OK', stderr: 'SUB_STDERR_OK' }),
+  })
+  const double = host.subprocess
   const runnerI = newRunner({
-    ctx: ctxWithSubprocess(double.runtime),
+    ctx: host.ctx,
     onCommand: () => {
       stats.doubled += 1
     },
@@ -633,9 +635,11 @@ try {
   expectEqual('the collected stderr was read back', outcomeI?.stderr, 'SUB_STDERR_OK')
   expectTrue('the domain verdict is a pass', detailI.evaluation.ok)
 
-  const failing = createSubprocessDouble(() => ({ exitCode: 3, stdout: '', stderr: 'SUB_FAIL' }))
+  const failing = testingModule.createFakeMemberHost({
+    subprocess: () => ({ exitCode: 3, stdout: '', stderr: 'SUB_FAIL' }),
+  })
   const runnerIFail = newRunner({
-    ctx: ctxWithSubprocess(failing.runtime),
+    ctx: failing.ctx,
     onCommand: () => {
       stats.doubled += 1
     },

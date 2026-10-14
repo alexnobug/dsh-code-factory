@@ -54,6 +54,19 @@ export interface TaskTypeDef {
   readonly pipeline: PipelineId
 }
 
+export type SecuritySignalSource = 'none' | 'brief' | 'document'
+
+/**
+ * Runtime whitelist for {@link SecuritySignalSource}. The store sanitises a
+ * persisted `securitySource` against it, and a hand-copied second list would
+ * drift exactly the way `src/client/api.ts` used to (review finding H8).
+ */
+export const SECURITY_SIGNAL_SOURCES = [
+  'none',
+  'brief',
+  'document',
+] as const satisfies readonly SecuritySignalSource[]
+
 /** Router output: which family matched, which roster, which pipeline. */
 export interface TeamDecision {
   readonly taskType: string
@@ -63,6 +76,10 @@ export interface TeamDecision {
   readonly matchedKeywords: readonly string[]
   /** True when a human approval gate must confirm the roster before work starts. */
   readonly securityTriggered: boolean
+  /** The words that caused the security path, in registry order. */
+  readonly securityHits?: readonly string[]
+  /** Which input those words came from. See {@link SecuritySignalSource}. */
+  readonly securitySource?: SecuritySignalSource
   /** Optional roles the cap dropped, in drop order. Absent when nothing was cut. */
   readonly trimmed?: readonly string[]
   /**
@@ -309,6 +326,22 @@ export interface ArtifactRecord {
 export interface FactoryState {
   /** Short stable id (8 hex chars). Also the on-disk directory name. */
   readonly id: string
+  /**
+   * On-disk shape version of this record (review finding M8). The store's read
+   * path refuses a record whose version it does not understand instead of
+   * interpreting it under the current schema.
+   *
+   * **Absent means schema 0** — "written before versioning existed" — which is a
+   * meaningful value, not missing data. It is optional so that every record
+   * written by an older plugin, and every test fixture that predates the field,
+   * still typechecks; the store walks those forward through its migration chain
+   * and stamps the current version on the next write.
+   *
+   * Deliberately *not* exported as a runtime constant from here: `shared` is the
+   * zero-import contract both halves compile, and the authoritative number lives
+   * next to the store that enforces it (`FACTORY_SCHEMA_VERSION`).
+   */
+  readonly schemaVersion?: number
   readonly name: string
   /** The user's original brief, plus any clarifications folded in. */
   readonly brief: string
@@ -319,8 +352,29 @@ export interface FactoryState {
   phase: FactoryPhase
   planReviewState?: PlanReviewState
   approvedAt?: number
-  /** Set when the router forced a security role that the roster cap must not trim. */
-  readonly securityTriggered: boolean
+  /**
+   * Set when the router forced a security role that the roster cap must not trim.
+   *
+   * **Not readonly on purpose** (review finding H4): the plan-time verdict reads
+   * one line of prose, so it can be wrong. It is re-derived from the artifacts
+   * after every gate and may only be flipped **from `false` to `true`** — never
+   * back. The `readonly` this field used to carry was the defect stated in the
+   * type system: nothing in the runtime was able to correct it.
+   */
+  securityTriggered: boolean
+  /**
+   * The words that put this factory on the security path, in registry order.
+   *
+   * Recorded so the verdict is auditable after the fact: the brief is one
+   * sentence and the PRD is a document, so the same boolean can mean "the brief
+   * said 支付" or "nothing in the brief matched, but the requirements stage read
+   * 手机号/收货地址 out of the PRD" (H4). Optional because a record written
+   * before this field existed still loads; absent means "unknown", not "none".
+   * The store drops evidence that contradicts a `false` verdict, with a warning.
+   */
+  securityHits?: readonly string[]
+  /** Which input those words came from. See {@link SecuritySignalSource}. */
+  securitySource?: SecuritySignalSource
   members: MemberState[]
   stages: StageStateRec[]
   dod: DodState[]
@@ -364,7 +418,11 @@ export interface SnapshotStage {
   readonly parallel: boolean
   readonly humanApproval: boolean
   readonly failGoto?: string
-  readonly gateType: GateType
+  /**
+   * The gate this stage is judged by, or {@link UNKNOWN_GATE_TYPE} when the
+   * template is gone *and* the stage never recorded a verdict.
+   */
+  readonly gateType: GateType | typeof UNKNOWN_GATE_TYPE
 }
 
 /* ---------------------------------------------------------------- alerts */
@@ -474,6 +532,22 @@ export const GATE_TYPES = [
   'dod',
 ] as const satisfies readonly GateType[]
 
+/**
+ * Reported in place of a gate type when **no source can be resolved**.
+ *
+ * A stage's gate type is projected from two places: the pipeline template's gate,
+ * or — when the template is gone — the type recorded on the stage's last verdict.
+ * With neither, the cockpit projection, the captain's status row and the panel's
+ * parser all used to assert `'checklist'`: a real gate type, and the most
+ * permissive-looking one, so every surface named a rule no record contained.
+ *
+ * This marker replaces that guess. It is deliberately **not** a member of
+ * {@link GateType}, so it can never be evaluated as a rule, and it lives here
+ * because this module — zero imports, imported by both halves — is the one place
+ * every projection can agree on.
+ */
+export const UNKNOWN_GATE_TYPE = 'unknown'
+
 /** Every DoD item verdict. See {@link MEMBER_STATUSES}. */
 export const DOD_STATUSES = [
   'passed',
@@ -514,6 +588,7 @@ type _FactoryPhasesAreExhaustive = AssertNever<Exclude<FactoryPhase, (typeof FAC
 type _GateTypesAreExhaustive = AssertNever<Exclude<GateType, (typeof GATE_TYPES)[number]>>
 type _DodStatusesAreExhaustive = AssertNever<Exclude<DodStatus, (typeof DOD_STATUSES)[number]>>
 type _MessageKindsAreExhaustive = AssertNever<Exclude<MessageKind, (typeof MESSAGE_KINDS)[number]>>
+type _SecuritySignalSourcesAreExhaustive = AssertNever<Exclude<SecuritySignalSource, (typeof SECURITY_SIGNAL_SOURCES)[number]>>
 
 /**
  * One reason this factory is not green, with the single step that clears it.

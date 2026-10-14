@@ -292,14 +292,6 @@ export function defaultSleep(ms: number): Promise<void> {
   })
 }
 
-/* ------------------------------------------------------------------ errors */
-
-/** True for the Windows/AV "someone holds a handle" family of rename failures. */
-export function isPermissionError(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null | undefined)?.code
-  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY' || code === 'ENOTEMPTY' || code === 'EEXIST'
-}
-
 /* ---------------------------------------------------------------- replace */
 
 /**

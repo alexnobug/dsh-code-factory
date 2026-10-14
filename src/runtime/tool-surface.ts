@@ -367,8 +367,15 @@ export function computeMemberToolFilter(
 }
 
 /**
- * Validates a hand-authored filter against the registry. Used when a caller
- * supplies its own filter and by the offline self-check.
+ * Validates a filter against the live registry: the names in it that
+ * `tools.restrict()` would refuse (a name the host does not know, or the
+ * reserved transport name).
+ *
+ * The offline engine drill asserts with it that the filters this plugin really
+ * builds — `computeMemberToolFilter`, possibly shrunk by
+ * `compat.startWithLenientFilter` — carry no such name, so a spawn cannot be
+ * aborted by a filter the plugin itself produced (`scripts/engine-drill.mjs`,
+ * stages `00-surface` and `04-approve`).
  *
  * @param probe - a probe from {@link probeToolSurface}.
  * @param filter - the candidate filter.

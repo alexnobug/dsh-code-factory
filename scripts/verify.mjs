@@ -161,16 +161,45 @@ function record(name, error) {
   line(`  [ ok ] ${name}`)
 }
 
+/** True for anything with a `.then` — i.e. something that can settle later. */
+function isThenable(value) {
+  return Boolean(value) && typeof value.then === 'function'
+}
+
 function check(name, fn) {
   const box = { count: 0 }
+  let outcome
   try {
-    checkContext.run(box, fn)
-    census.push({ section: sectionTitle, name, assertions: box.count, async: false })
-    record(name)
+    outcome = checkContext.run(box, fn)
   } catch (error) {
     census.push({ section: sectionTitle, name, assertions: box.count, async: false })
     record(name, error)
+    return
   }
+  /*
+   * A synchronous registrar cannot await. If the body returned a promise, the row
+   * above would be recorded green with zero assertions — the body keeps running
+   * after `record()` — and a real assertion failure inside it escapes as an
+   * unhandled rejection that kills the process before the summary prints. The
+   * green row is then the *only* thing a reader sees. (The adversarial audit found
+   * exactly this in E16: `verify` exited 1 while printing `[ ok ] E16`.)
+   *
+   * So the shape is refused, and the orphaned promise is silenced so it cannot
+   * escape past the verdict that now describes it.
+   */
+  if (isThenable(outcome)) {
+    outcome.then(undefined, () => {})
+    census.push({ section: sectionTitle, name, assertions: box.count, async: false })
+    record(
+      name,
+      new Error(
+        'check() received a promise-returning body — an un-awaited verdict cannot be reported; use `await checkAsync(...)`',
+      ),
+    )
+    return
+  }
+  census.push({ section: sectionTitle, name, assertions: box.count, async: false })
+  record(name)
 }
 
 async function checkAsync(name, fn) {
@@ -489,10 +518,89 @@ check(`A6 exhaustively: all ${D.SECURITY_TRIGGERS.length} security triggers forc
     )
     assert.equal(decision.team.includes('sec_eng'), false, 'the alias leaked into the roster')
   }
-  // negative controls: an ordinary brief must not take the security path
-  assert.equal(D.securitySignal('把首页配色改成蓝色').triggered, false)
+  /*
+   * Negative controls. The registry grew from 22 words to a vocabulary that has
+   * to recognise a *business* and not only a *mechanism* (H4), so the risk moved
+   * from "misses too much" to "fires on everything" — a trigger list that
+   * matches any app is the same defect pointing the other way, and it would cost
+   * every ordinary factory a security slot plus a threat stage.
+   *
+   * Each entry is one of `FAMILY_BRIEFS` (the router must not mis-route its own
+   * fixtures) or a plain-language brief that names no identity, money or
+   * personal data.
+   */
+  const ORDINARY_BRIEFS = [
+    ...Object.values(FAMILY_BRIEFS),
+    '把首页配色改成蓝色',
+    '做一个公司介绍的单页应用',
+    '写一个把 Markdown 转成 PDF 的命令行工具',
+    '给现有的日志加一个轮转策略',
+  ]
+  assert.ok(ORDINARY_BRIEFS.length >= 8, `only ${ORDINARY_BRIEFS.length} negative controls — too few to mean anything`)
+  for (const brief of ORDINARY_BRIEFS) {
+    const verdict = D.securitySignal(brief)
+    assert.equal(verdict.triggered, false, `ordinary brief took the security path: 「${brief}」via ${verdict.hits.join('、')}`)
+    assert.equal(verdict.source, 'none', `「${brief}」reported a source without a trigger`)
+  }
   assert.equal(D.securitySignal('tokenizer 分词器').triggered, false, 'token needs a word boundary')
   assert.equal(D.assembleTeam(FAMILY_BRIEFS.script_tool, 8).securityTriggered, false)
+})
+
+check('A6b the security verdict is a first guess, revised upward by the requirements document (H4)', () => {
+  /*
+   * H4: the verdict used to be read off the one-line brief and never revisited.
+   * The brief names a business, the PRD names the mechanisms, so a factory for
+   * 「做一个跑腿的微信小程序」 was recorded as `securityTriggered: false` and its
+   * securityOnly DoD item auto-passed as 「本次工厂未触发安全路径」 — for an app
+   * with WeChat login, rider and customer phone numbers, addresses and payment.
+   *
+   * The acceptance criterion is the review's, verbatim.
+   */
+  const acceptance = '做一个跑腿的微信小程序'
+  const signal = D.securitySignal(acceptance)
+  assert.equal(signal.triggered, true, `the plan-time verdict for 「${acceptance}」is still false`)
+  assert.ok(signal.hits.length > 0, 'triggered without a reason')
+  assert.equal(signal.source, 'brief', 'a plan-time verdict must report itself as coming from the brief')
+
+  // The roster follows the verdict, and the decision carries the evidence.
+  const decision = D.assembleTeam(acceptance, D.DEFAULT_MAX_MEMBERS)
+  assert.equal(decision.securityTriggered, true)
+  assert.equal(decision.team.includes(D.SECURITY_ROLE_ID), true)
+  assert.deepEqual([...(decision.securityHits ?? [])], [...signal.hits], 'the decision dropped the words that caused it')
+  assert.equal(decision.securitySource, 'brief')
+
+  // The document half, which is what the requirements stage will call.
+  assert.equal(typeof D.securitySignalForDocuments, 'function', 'securitySignalForDocuments is not exported')
+  const terse = '做一个给社区用的应用'
+  assert.equal(D.securitySignal(terse).triggered, false, 'the control brief must stay negative on its own')
+  const prd = '用户用手机号验证码注册，收货地址必填，下单后走微信支付，骑手端可查看定位。'
+  const revised = D.securitySignalForDocuments(terse, [prd])
+  assert.equal(revised.triggered, true, 'the requirements document did not revise the verdict')
+  assert.equal(revised.source, 'document', `the revised verdict claims the wrong source: ${String(revised.source)}`)
+  assert.ok(revised.hits.length > 0, 'revised without naming a word')
+
+  /*
+   * Upward only. Once the path is live the factory has staffed and pinned
+   * `security_eng`, run the threat stage and stopped skipping the securityOnly
+   * DoD item; a later document that no longer mentions a trigger cannot un-run
+   * any of that, and demoting it would silently re-skip an audit already on the
+   * record.
+   */
+  const noDemotion = D.securitySignalForDocuments(acceptance, ['本文档只讲配色与排版。'])
+  assert.equal(noDemotion.triggered, true, 'a later document demoted a live security path')
+  assert.equal(noDemotion.source, 'brief')
+  for (const hit of signal.hits) {
+    assert.ok(noDemotion.hits.includes(hit), `the union dropped 「${hit}」`)
+  }
+
+  // An artifact that does not exist yet is `undefined`, not a crash.
+  const partial = D.securitySignalForDocuments(terse, [undefined, prd, undefined])
+  assert.equal(partial.triggered, true)
+  assert.equal(partial.source, 'document')
+  assert.equal(D.securitySignalForDocuments(terse, []).source, 'none', 'no input means no verdict, not a document verdict')
+
+  // Non-vacuity: the two halves must not be the same function.
+  assert.notEqual(D.securitySignalForDocuments, D.securitySignal, 'the document form is an alias of the brief form')
 })
 
 check('A7 the roster cap holds and never cuts a triangle corner', () => {
@@ -1459,12 +1567,21 @@ check('E15 no factory status/phase is written outside the state machine', () => 
   // otherwise a rename would silently turn this check into a no-op.
   assert.ok(scannable.length >= 30, `only ${scannable.length} source files were scanned`)
   const scanned = new Set(scannable.map((file) => rel(file)))
-  for (const layer of ['src/tools/engine.ts', 'src/runtime/scheduler.ts', 'src/runtime/members.ts']) {
+  for (const layer of ['src/runtime/scheduler.ts', 'src/runtime/members.ts']) {
     assert.ok(
       scanned.has(layer),
       `${layer} was not scanned (scanned ${scanned.size}: ${[...scanned].filter((n) => n.includes('tools')).join(', ') || 'no tools/*'})`,
     )
   }
+  // The tool layer is deliberately more than one module now (review finding M5
+  // split the 3286-line `src/tools/engine.ts` by domain), so this requires the
+  // LAYER to be in the scan rather than one filename: a non-vacuity assertion
+  // pinned to a filename stops guarding the moment that file is split.
+  const toolModules = [...scanned].filter((name) => name.startsWith('src/tools/') && !name.endsWith('/index.ts'))
+  assert.ok(
+    toolModules.length >= 1,
+    `no src/tools module was scanned (scanned ${scanned.size}: ${[...scanned].filter((n) => n.includes('tools')).join(', ') || 'no tools/*'})`,
+  )
 
   const stripComments = (text) =>
     text
@@ -1487,10 +1604,18 @@ check('E15 no factory status/phase is written outside the state machine', () => 
   )
 
   // And the compiled tree must agree with the sources — a guard that only
-  // exists in `src/` is not the guard the runtime uses.
-  for (const file of ['lib/tools/engine.js', 'lib/runtime/scheduler.js', 'lib/runtime/members.js']) {
-    const text = readFileSync(join(repoRoot, file), 'utf8')
-    assert.match(text, /transition(?:Member|Stage|Phase)\(/, `${file} does not call a state-machine guard`)
+  // exists in `src/` is not the guard the runtime uses. Checked over EVERY
+  // emitted tool module, so splitting the source cannot leave the guard behind
+  // in a file this check no longer looks at.
+  const guardCall = /transition(?:Member|Stage|Phase)\(/
+  const compiledTools = walkFiles(join(repoRoot, 'lib', 'tools')).filter((file) => file.endsWith('.js'))
+  assert.ok(compiledTools.length >= 1, 'no compiled tool module was found under lib/tools/')
+  assert.ok(
+    compiledTools.some((file) => guardCall.test(readFileSync(file, 'utf8'))),
+    `no module under lib/tools/ calls a state-machine guard (checked ${compiledTools.length}: ${compiledTools.map((file) => rel(file)).join(', ')})`,
+  )
+  for (const file of ['lib/runtime/scheduler.js', 'lib/runtime/members.js']) {
+    assert.match(readFileSync(join(repoRoot, file), 'utf8'), guardCall, `${file} does not call a state-machine guard`)
   }
 })
 
@@ -1517,7 +1642,7 @@ check('E15 no factory status/phase is written outside the state machine', () => 
  * `AssertNever<Exclude<X, (typeof LIST)[number]>>` is what turns that into a
  * build error, and it is a one-line deletion nobody would notice.
  */
-check('E16 every closed vocabulary has exactly one definition, in shared', async () => {
+await checkAsync('E16 every closed vocabulary has exactly one definition, in shared', async () => {
   /** name → the exact contents the compiled module must expose. */
   const VOCABULARIES = {
     MEMBER_STATUSES: ['staged', 'idle', 'working', 'rework', 'blocked', 'done', 'error', 'removed'],
@@ -1775,11 +1900,14 @@ check('E17 no binding is read inside the callback that initialises it', () => {
   }
 
   // Non-vacuity: `await`-destructuring a value out of a call that also takes a
-  // callback is what this check is about, and engine.ts is where it lives.
+  // callback is what this check is about, and the tool layer is where it lives.
+  // Asserted per LAYER, not per filename: M5 split the old single engine module
+  // by domain, and a check pinned to `src/tools/engine.ts` would go vacuous the
+  // moment those destructures moved to a sibling module.
   assert.ok(scanned >= 4, `only ${scanned} callback-taking destructures were found`)
   assert.ok(
-    filesWithCalls.has('src/tools/engine.ts'),
-    `src/tools/engine.ts was not scanned as a callback-taking destructure (saw: ${[...filesWithCalls].join(', ') || 'none'})`,
+    [...filesWithCalls].some((file) => file.startsWith('src/tools/')),
+    `no src/tools module was scanned as a callback-taking destructure (saw: ${[...filesWithCalls].join(', ') || 'none'})`,
   )
 
   assert.deepEqual(
@@ -1787,6 +1915,264 @@ check('E17 no binding is read inside the callback that initialises it', () => {
     [],
     `bind the callback's own parameter instead:\n  ${offenders.join('\n  ')}`,
   )
+})
+
+/*
+ * E18 — `consumeMailbox` reads and marks inside ONE locked window.
+ *
+ * Why this exists (review finding M10)
+ *
+ * `factory_inbox` used to read the mailbox and then mark what it had read in two
+ * separate calls, with the lock only on the second one. That is a message-loss
+ * window rather than a theoretical one: once a mailbox rotates (E8 exercises the
+ * rotation itself) a message the rotation moves into the archive between the
+ * read and the mark is no longer in the live file, so the mark matches nothing
+ * and the archived copy stays unread forever — and archives are never read back.
+ *
+ * The repair was `FactoryStore.consumeMailbox`, which does both under one
+ * `withLock`. This check is what keeps the repair from being undone: the race
+ * below is precisely what the old two-call sequence gets wrong, and the source
+ * half fails if the production path ever goes back to reading and marking as
+ * two steps.
+ */
+await checkAsync('E18 consumeMailbox reads and marks inside one locked window', async () => {
+  const consumeRoot = await mkdtemp(join(tmpdir(), 'code-factory-verify-consume-'))
+  try {
+    const consumeStore = new S.FactoryStore({ workspace: consumeRoot, stateDir: '.code-factory' })
+    const decision = D.assembleTeam(FAMILY_BRIEFS.web_fullstack, D.DEFAULT_MAX_MEMBERS)
+    const consumeFactory = await consumeStore.create({
+      brief: FAMILY_BRIEFS.web_fullstack,
+      taskType: decision.taskType,
+      pipeline: decision.pipeline,
+      captainSessionId: 'session-verify-e18',
+      securityTriggered: decision.securityTriggered,
+      members: decision.team,
+      stages: D.stageIds(decision.pipeline),
+    })
+    const KEY = 'qa'
+    const COUNT = 12
+    /*
+     * The production default. `readMemberInbox` asks for unread only unless the
+     * caller passed `includeRead`, and this is the shape the race below has to
+     * be tested through: a read that returns the whole mailbox would return the
+     * same rows to both consumers no matter how well it locked, so it cannot
+     * tell the fixed code from the broken code.
+     */
+    const UNREAD = { read: { unreadOnly: true } }
+    const seed = async (prefix) => {
+      const sent = []
+      for (let index = 0; index < COUNT; index += 1) {
+        sent.push(await consumeStore.mail(consumeFactory.id, { from: 'captain', to: KEY, content: `${prefix}#${index}` }))
+      }
+      return sent.map((message) => message.id)
+    }
+
+    // (a) The plain contract: everything unread comes back, is marked, and the
+    //     reported remainder is the truth rather than a prediction.
+    const firstIds = await seed('msg')
+    const first = await consumeStore.consumeMailbox(consumeFactory.id, KEY, UNREAD)
+    assert.deepEqual(
+      first.messages.map((message) => message.id),
+      firstIds,
+      'consumeMailbox did not return the live mailbox, oldest first',
+    )
+    assert.equal(first.markedRead, COUNT, 'consumeMailbox did not mark everything it returned')
+    assert.equal(first.remainingUnread, 0, 'consumeMailbox reported unread messages it had just marked')
+    assert.equal((await consumeStore.listUnread(consumeFactory.id, KEY)).length, 0, 'the consumed messages came back as unread')
+
+    // (b) The regression. Two consumers race for one mailbox: the single locked
+    //     window must make them PARTITION it. Read-then-mark hands both the same
+    //     unread set — one of them then marks nothing, and across a rotation that
+    //     difference is a message nobody ever sees.
+    const raceIds = await seed('race')
+    const [left, right] = await Promise.all([
+      consumeStore.consumeMailbox(consumeFactory.id, KEY, UNREAD),
+      consumeStore.consumeMailbox(consumeFactory.id, KEY, UNREAD),
+    ])
+    const seen = [...left.messages, ...right.messages].map((message) => message.id)
+    assert.equal(seen.length, COUNT, `the racy pair returned ${seen.length} messages for ${COUNT} sends`)
+    assert.equal(new Set(seen).size, COUNT, 'the two consumers were both handed the same message')
+    assert.deepEqual([...seen].sort(), [...raceIds].sort(), 'the two consumers did not cover the mailbox exactly once')
+    assert.equal(left.markedRead + right.markedRead, COUNT, 'the pair did not mark exactly the messages they took')
+    assert.equal((await consumeStore.listUnread(consumeFactory.id, KEY)).length, 0)
+
+    // (c) `markRead: false` is a real peek — what `factory_inbox` promises when
+    //     the caller asks to re-read history without clearing it.
+    const peekIds = await seed('peek')
+    const peek = await consumeStore.consumeMailbox(consumeFactory.id, KEY, { ...UNREAD, markRead: false })
+    assert.deepEqual(
+      peek.messages.map((message) => message.id),
+      peekIds,
+      'markRead:false returned the wrong messages',
+    )
+    assert.equal(peek.markedRead, 0, 'markRead:false flipped messages to read')
+    assert.equal(peek.remainingUnread, COUNT, 'markRead:false claimed the mailbox was drained')
+    const afterPeek = await consumeStore.consumeMailbox(consumeFactory.id, KEY, UNREAD)
+    assert.equal(afterPeek.markedRead, COUNT, 'a peek consumed what it was supposed to leave behind')
+    assert.equal(afterPeek.remainingUnread, 0)
+
+    // (d) The other half of the contract, which reading `readMemberInbox` is what
+    //     makes visible: a history read (`includeRead`) returns already-read rows
+    //     as well, and must consume ONLY the unread part. Re-stamping `readAt` on
+    //     a message somebody already handled would silently rewrite history.
+    await seed('hist')
+    const history = await consumeStore.consumeMailbox(consumeFactory.id, KEY, {})
+    const everything = await consumeStore.readMailbox(consumeFactory.id, KEY)
+    assert.equal(history.messages.length, everything.length, 'a history read did not return the whole mailbox')
+    assert.ok(everything.length >= COUNT * 4, `the mailbox lost rows: ${everything.length} < ${COUNT * 4}`)
+    assert.equal(history.markedRead, COUNT, 'a history read consumed more than the unread part')
+    assert.equal(history.remainingUnread, 0)
+    const narrowed = await consumeStore.consumeMailbox(consumeFactory.id, KEY, { read: { limit: 3 } })
+    assert.equal(narrowed.messages.length, 3, 'a limit did not bound the returned window')
+  } finally {
+    await rm(consumeRoot, { recursive: true, force: true })
+  }
+
+  // The source half: the production path must go through the one-window call.
+  // The tool layer is allowed to be several modules (M5), so this is asserted
+  // per LAYER, and the racy second step is asserted to be GONE rather than the
+  // caller being pinned to a filename.
+  const toolSources = walkFiles(join(repoRoot, 'src', 'tools')).filter((file) => file.endsWith('.ts'))
+  assert.ok(toolSources.length >= 1, 'no src/tools source was found')
+  const consumers = toolSources.filter((file) => /\bconsumeMailbox\s*\(/.test(readFileSync(file, 'utf8')))
+  assert.ok(
+    consumers.length >= 1,
+    `no src/tools module consumes a mailbox in one locked window (scanned ${toolSources.length}: ${toolSources.map((file) => rel(file)).join(', ')})`,
+  )
+  const twoStep = toolSources.filter((file) => /\.markRead\s*\(/.test(readFileSync(file, 'utf8')))
+  assert.deepEqual(
+    twoStep.map((file) => rel(file)),
+    [],
+    'the read-then-mark two-step is back in the tool layer — use store.consumeMailbox instead',
+  )
+})
+
+/*
+ * E19 — `factory.json` carries a schema version, and an unknown one is refused.
+ *
+ * Why this exists (review finding M8)
+ *
+ * `factory.json` is the single source of truth and it had NO version field at
+ * all, so after a plugin upgrade an old record was interpreted under the new
+ * schema. A renamed or re-meaning field then becomes a silent misread of the one
+ * file that matters — the worst failure mode available to it, because every
+ * other reading of the factory is derived from it.
+ *
+ * The repair adds `schemaVersion`, stamps it in the ONE place the record is
+ * serialised, and REFUSES a version this build must not interpret. The refusal
+ * being loud is the whole point: a record somebody else wrote is a fact the
+ * reader cannot resolve, not a default to fall back to.
+ *
+ * Backward compatibility is asserted as hard as the refusal, because the two
+ * fail in opposite directions: a version check that rejects every record written
+ * before versioning existed would be a worse bug than the one being fixed.
+ */
+await checkAsync('E19 factory.json carries a schema version and refuses an unknown one', async () => {
+  const schemaRoot = await mkdtemp(join(tmpdir(), 'code-factory-verify-schema-'))
+  /** Ids must satisfy `isSafeFactoryId`; these are 8 hex characters, like the real ones. */
+  const probeId = (n) => `c0ffee${String(n).padStart(2, '0')}`
+  const recordPath = (id) => join(schemaRoot, '.code-factory', id, 'factory.json')
+  const handWrite = async (id, record) => {
+    await mkdir(join(schemaRoot, '.code-factory', id), { recursive: true })
+    await writeFile(recordPath(id), JSON.stringify(record, null, 2), 'utf8')
+  }
+
+  try {
+    assert.equal(typeof S.FACTORY_SCHEMA_VERSION, 'number', 'the store does not publish a schema version')
+    assert.equal(S.FACTORY_SCHEMA_VERSION_LEGACY, 0, 'the "written before versioning" value must stay 0')
+
+    const schemaStore = new S.FactoryStore({ workspace: schemaRoot, stateDir: '.code-factory' })
+    const decision = D.assembleTeam(FAMILY_BRIEFS.web_fullstack, D.DEFAULT_MAX_MEMBERS)
+    const factory = await schemaStore.create({
+      brief: FAMILY_BRIEFS.web_fullstack,
+      taskType: decision.taskType,
+      pipeline: decision.pipeline,
+      captainSessionId: 'session-verify-e19',
+      securityTriggered: decision.securityTriggered,
+      members: decision.team,
+      stages: D.stageIds(decision.pipeline),
+    })
+
+    // (a) Every write path stamps it, asserted on the FILE, not on the returned
+    //     value — a return value that disagrees with the disk is exactly the
+    //     drift this finding is about.
+    const onDisk = () => JSON.parse(readFileSync(recordPath(factory.id), 'utf8'))
+    assert.equal(onDisk().schemaVersion, S.FACTORY_SCHEMA_VERSION, 'create() did not stamp the record on disk')
+    assert.equal(factory.schemaVersion, S.FACTORY_SCHEMA_VERSION, 'create() returned an unstamped record')
+    await schemaStore.save({ ...(await schemaStore.loadOrThrow(factory.id)), phase: 'running' })
+    assert.equal(onDisk().schemaVersion, S.FACTORY_SCHEMA_VERSION, 'save() did not stamp the record on disk')
+    await schemaStore.mutate(factory.id, (state) => { state.phase = 'halted' })
+    assert.equal(onDisk().schemaVersion, S.FACTORY_SCHEMA_VERSION, 'mutate() did not stamp the record on disk')
+    assert.equal(onDisk().phase, 'halted', 'the mutate() did not actually persist')
+
+    // (b) Backward compatibility, and a read must stay a read.
+    const legacyId = probeId(1)
+    const legacy = { ...onDisk(), id: legacyId }
+    delete legacy.schemaVersion
+    await handWrite(legacyId, legacy)
+    const legacyBefore = readFileSync(recordPath(legacyId), 'utf8')
+    const loadedLegacy = await schemaStore.loadOrThrow(legacyId)
+    assert.equal(loadedLegacy.schemaVersion, S.FACTORY_SCHEMA_VERSION, 'a pre-versioning record did not resolve to the current schema')
+    assert.equal(loadedLegacy.id, legacyId, 'migrating the version dropped the record identity')
+    assert.deepEqual(loadedLegacy.members, factory.members, 'migrating the version dropped the roster')
+    assert.equal(
+      readFileSync(recordPath(legacyId), 'utf8'),
+      legacyBefore,
+      'a read rewrote the file it was only supposed to read — stamping on read is a lost-update window',
+    )
+
+    // (c) A record from a NEWER build is refused, and the refusal names what it
+    //     could not resolve: the file, the version found, the version understood.
+    const newerId = probeId(2)
+    await handWrite(newerId, { ...onDisk(), id: newerId, schemaVersion: 99 })
+    const refusal = await schemaStore.load(newerId).then(() => undefined, (error) => error)
+    assert.ok(
+      refusal instanceof S.FactorySchemaVersionError,
+      `a newer record was not refused with a FactorySchemaVersionError: ${refusal?.name}: ${refusal?.message}`,
+    )
+    assert.equal(refusal.found, 99, 'the refusal lost the version it found')
+    assert.equal(refusal.supported, S.FACTORY_SCHEMA_VERSION, 'the refusal lost the version this build understands')
+    assert.ok(refusal.message.includes('99'), 'the refusal does not name the version it found')
+    assert.ok(refusal.message.includes('factory.json'), 'the refusal does not name the file it refused')
+
+    // (d) The version table itself. A non-number is a REFUSAL, never a coercion:
+    //     `"1"` is the dangerous one, because reading it as 1 would treat a
+    //     record this build cannot vouch for as one it wrote itself.
+    assert.equal(S.assertSupportedSchemaVersion(undefined, 'f.json', 1, 0), 0, 'an absent version must resolve to the legacy value')
+    assert.equal(S.assertSupportedSchemaVersion(1, 'f.json', 1, 0), 1)
+    assert.equal(S.assertSupportedSchemaVersion(0, 'f.json', 1, 0), 0, 'an older version must pass through, to be migrated')
+    for (const raw of ['1', null, {}, true, 1.5, -1, Number.NaN, '1.0']) {
+      assert.throws(
+        () => S.assertSupportedSchemaVersion(raw, 'f.json', 1, 0),
+        S.FactorySchemaVersionError,
+        `${JSON.stringify(raw)} was accepted instead of refused`,
+      )
+    }
+    assert.throws(
+      () => S.assertSupportedSchemaVersion(2, 'f.json', 1, 0),
+      S.FactorySchemaVersionError,
+      'a version above the supported one was accepted',
+    )
+
+    // (e) The migration chain: the stamp is real, and an unknown step is a loud
+    //     failure rather than a record passed through as if it were understood.
+    const sample = await schemaStore.loadOrThrow(factory.id)
+    assert.equal(S.migrateFactoryState(sample, 0, 1).schemaVersion, 1, '0 -> 1 did not stamp the record')
+    assert.equal(S.migrateFactoryState(sample, 1, 1), sample, '1 -> 1 must be a no-op, not a rewrite')
+    assert.throws(() => S.migrateFactoryState(sample, 1, 2), /no migration step 1 -> 2/, 'an unimplementable step was silently accepted')
+    assert.throws(() => S.migrateFactoryState(sample, 2, 1), /downgrade/, 'a downgrade was accepted')
+
+    // (f) One unreadable record must not take the whole workspace with it: the
+    //     cockpit lists what it can read and reports the rest, because a refusal
+    //     that hides every OTHER factory is a denial of service on the panel.
+    const summaries = await schemaStore.list()
+    const listed = summaries.map((summary) => summary.id)
+    assert.ok(listed.includes(factory.id), `a readable factory vanished from list(): ${listed.join(', ')}`)
+    assert.ok(listed.includes(legacyId), `a migrated record vanished from list(): ${listed.join(', ')}`)
+    assert.ok(!listed.includes(newerId), 'an unreadable record was listed as if it had been understood')
+  } finally {
+    await rm(schemaRoot, { recursive: true, force: true })
+  }
 })
 
 /* --------------------------------- F. lock detach & serialisation ---------- */
@@ -3608,6 +3994,160 @@ check('J9 alerts are DERIVED, never stored (no `alerts` key ever reaches factory
   assert.equal(shaped.title.length > 0, true)
   assert.equal(shaped.detail.length > 0, true)
   assert.equal(shaped.next.length > 0, true)
+})
+
+/* ------------------------------------------------- K member.tokens is REAL */
+
+/*
+ * Why this section exists
+ *
+ * `MemberRecord.tokens` used to be a field nothing ever wrote. `src/store/store.ts`
+ * created every member with `tokens: 0`, `freshMemberRecords` did the same, and no
+ * code path ever changed it — so the cockpit header's TOKENS counter was a constant
+ * zero dressed up as a measurement, and `totalTokens` summed a row of fake zeros.
+ * The engineering review recorded exactly that as the one named gap on the
+ * completeness axis ("`member.tokens` 永远为 0").
+ *
+ * The number is now derived from the real session log. The host exposes
+ * `ctx.get("sessionQuery")`; `readSession(sessionId)` returns the full
+ * `SessionEvent[]`, and `assistant/message` is the event that carries
+ * `usage?: TokenUsage`. (`listEvents` does NOT work here: `SessionEventRecord` is
+ * `{sessionId, seq, type, time, surface}` — no `data`, so no usage.)
+ *
+ * What is gated here: the DERIVATION — the arithmetic, the inheritance boundary,
+ * the dirty-data handling, and the fact that "cannot read" is distinguishable from
+ * "read it, nothing burned". K5 is a source audit of the edge (that the two member
+ * entry points actually write the result), because driving that end to end needs a
+ * live host session and a fake one would only prove the fake.
+ */
+
+const K_ASSISTANT = 'assistant/message'
+const kEvent = (type, usage) => ({
+  type,
+  seq: 0,
+  time: 0,
+  data: usage === undefined ? { turn: 0, step: 0 } : { turn: 0, step: 0, usage },
+})
+const kCtx = (snapshot) => ({
+  get: (key) => (key === 'sessionQuery' ? { readSession: async () => snapshot } : undefined),
+})
+
+const kNoService = await R.measureMemberTokens({ get: () => undefined }, 'sess-1')
+const kEmptyId = await R.measureMemberTokens(kCtx({ events: [] }), '')
+const kSum = await R.measureMemberTokens(
+  kCtx({
+    inheritedEventCount: 1,
+    events: [
+      kEvent(K_ASSISTANT, { inputTokens: 999, outputTokens: 999, totalTokens: 1998 }),
+      kEvent('user/message'),
+      kEvent(K_ASSISTANT, { inputTokens: 100, outputTokens: 20 }),
+      kEvent('tool/call'),
+      kEvent(K_ASSISTANT, { inputTokens: 7, outputTokens: 3, totalTokens: 50 }),
+      kEvent(K_ASSISTANT, { inputTokens: 5, outputTokens: 5, cacheReadTokens: 1000 }),
+      kEvent(K_ASSISTANT),
+    ],
+  }),
+  'sess-1',
+)
+const kZeroUsage = await R.measureMemberTokens(
+  kCtx({ events: [kEvent('user/message'), kEvent(K_ASSISTANT)] }),
+  's',
+)
+const kDirty = await R.measureMemberTokens(
+  kCtx({
+    events: [
+      kEvent(K_ASSISTANT, { totalTokens: Number.NaN, inputTokens: -5, outputTokens: 42 }),
+      kEvent(K_ASSISTANT, { totalTokens: 'x' }),
+    ],
+  }),
+  's',
+)
+let kPropagated = false
+const kThrowing = await R.measureMemberTokens(
+  {
+    get: () => ({
+      readSession: async () => {
+        throw new Error('EIO')
+      },
+    }),
+  },
+  's',
+).catch(() => {
+  kPropagated = true
+  return 'threw'
+})
+const kNoEvents = await R.measureMemberTokens(kCtx({}), 's')
+const kNullEvents = await R.measureMemberTokens(kCtx({ events: null }), 's')
+const kOverflow = await R.measureMemberTokens(
+  kCtx({ inheritedEventCount: 999, events: [kEvent(K_ASSISTANT, { totalTokens: 5 })] }),
+  's',
+)
+
+check('K1 the token source names WHICH failure it hit, never a bare "no number"', () => {
+  const absent = R.probeTokenSource(undefined)
+  assert.equal(absent.status, 'absent', 'no plugin context at all is "absent"')
+  assert.match(absent.reason, /sessionQuery/, 'the reason must name the missing service')
+
+  assert.equal(
+    R.probeTokenSource({ get: () => undefined }).status,
+    'absent',
+    'a composition without the service is "absent"',
+  )
+
+  const unusable = R.probeTokenSource({ get: () => ({ listEvents() {} }) })
+  assert.equal(unusable.status, 'unusable', 'present-but-wrong-shape must NOT read as "absent"')
+  assert.match(unusable.reason, /readSession/, 'and it must name the method it wanted')
+
+  assert.equal(
+    R.probeTokenSource({ get: () => ({ readSession: async () => ({ events: [] }) }) }).status,
+    'available',
+    'the documented shape must read as available',
+  )
+
+  const throwing = R.probeTokenSource({
+    get: () => {
+      throw new Error('boom')
+    },
+  })
+  assert.equal(throwing.status, 'absent', 'a ctx.get that throws must not propagate')
+  assert.match(throwing.reason, /boom/, 'and the cause must survive into the reason')
+})
+
+check('K2 nobody burned anything is DIFFERENT from nothing could be read', () => {
+  assert.equal(kNoService, undefined, 'with no service the caller keeps the old value — not 0')
+  assert.equal(kEmptyId, undefined, 'a blank session id is not a measurement')
+  assert.equal(kZeroUsage, undefined, 'a log with no usage is "not measured", not "measured 0"')
+  assert.equal(kNoEvents, undefined, 'a snapshot without events is "not measured"')
+  assert.equal(kNullEvents, undefined, 'a null events array is "not measured"')
+  assert.equal(kPropagated, false, 'a failing readSession must not reject into factory_report')
+  assert.equal(kThrowing, undefined, 'a failing readSession yields "not measured"')
+})
+
+check('K3 the sum is this session\'s own burn: inheritance skipped, totalTokens preferred', () => {
+  assert.equal(kSum.total, 50 + 120 + 10, 'expected totalTokens-wins-then-input+output over 3 messages')
+  assert.equal(kSum.messages, 3, 'only assistant/message events that actually carry usage count')
+  assert.equal(kSum.inherited, 1, 'the inherited prefix length must be reported, not guessed')
+  assert.equal(
+    kSum.total,
+    180,
+    'the inherited assistant/message (totalTokens 1998) must NOT be billed to this member',
+  )
+})
+
+check('K4 dirty usage degrades to a finite number instead of poisoning the sum', () => {
+  assert.equal(kDirty.total, 42, 'NaN and string totals fall back to input+output; negatives count as 0')
+  assert.equal(Number.isFinite(kDirty.total), true, 'a NaN total would poison every later addition')
+  assert.equal(kOverflow, undefined, 'an inheritedEventCount past the end skips everything and does not throw')
+})
+
+check('K5 the member entry points really write the reading onto the record', () => {
+  const membersSrc = readFileSync(join(repoRoot, 'src', 'tools', 'engine', 'members.ts'), 'utf8')
+  const calls = membersSrc.match(/measureMemberTokens\(call\.plugin, call\.callerId\)/gu) ?? []
+  const writes = membersSrc.match(/if \(tokens !== undefined\) member\.tokens = tokens\.total/gu) ?? []
+  assert.equal(calls.length, 2, 'both factory_report and factory_block must measure (found ' + calls.length + ')')
+  assert.equal(writes.length, 2, 'and both must persist the result (found ' + writes.length + ')')
+  const barrel = readFileSync(join(repoRoot, 'src', 'runtime', 'index.ts'), 'utf8')
+  assert.match(barrel, /export \* from '\.\/tokens\.js'/u, 'the runtime barrel must export the module')
 })
 
 /* ---------------------------------------------------------- census report */

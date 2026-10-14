@@ -129,17 +129,56 @@
 - 硬地板：`MIN_TEAM_SIZE = 3`；安全触发时地板为 4（见 4.2）。`cap` 低于地板时返回 `overCap`
   并在 `reasoning` 里说明，而不是把铁三角裁散。
 
-### 4.2 安全岗触发（22 个关键词）
+### 4.2 安全岗触发（78 个关键词）
 
-规格给定的 7 个（顺序固定，`SECURITY_TRIGGERS.slice(0, 7)`）：
+规格给定的 7 个排在最前（顺序固定，`SECURITY_TRIGGERS.slice(0, 7)`）：
 
 > **登录 / 鉴权 / 用户数据 / 支付 / 密码 / token / 对外**
 
-代码另加了 15 个同义扩展：`认证`、`授权`、`权限`、`越权`、`隐私`、`敏感数据`、`加密`、`密钥`、
-`jwt`、`oauth`、`session`、`signin`、`signup`、`password`、`credit card`。
+其余 71 个分三组追加，顺序稳定、由 `scripts/verify.mjs` 的 A6 **逐词**断言：
+
+- **机制同义词（15）**：`认证`、`授权`、`权限`、`越权`、`隐私`、`敏感数据`、`加密`、`密钥`、
+  `jwt`、`oauth`、`session`、`signin`、`signup`、`password`、`credit card`
+- **身份（22）**：`注册`、`账号`、`账户`、`会员`、`实名`、`身份证`、`手机号`、`手机`、`短信`、
+  `验证码`、`收货地址`、`地址`、`openid`、`微信`、`小程序`、`公众号`、`支付宝`、`人脸`、`指纹`、
+  `第三方登录`、`单点登录`、`sso`
+- **钱（14）**：`订单`、`退款`、`结算`、`提现`、`钱包`、`余额`、`优惠券`、`发票`、`计费`、`收费`、
+  `押金`、`打赏`、`佣金`、`订阅`
+- **敏感领域（20）**：`医疗`、`病历`、`健康`、`药品`、`银行`、`金融`、`信贷`、`保险`、`征信`、
+  `学生`、`学籍`、`未成年人`、`位置`、`定位`、`轨迹`、`摄像头`、`监控`、`录音`、`跑腿`、`骑手`
 
 命中任意一个 → `securityTriggered = true`，并**强制**把 `security_eng` 加入编制且 **pin 住不可裁剪**
 （即使 `cap` 只有 4，也会得到 `pm + qa + 一名 dev + security_eng`）。
+
+#### 为什么从 22 个词加到 78 个（H4）
+
+原来的表只覆盖**机制**：一个 brief 如果说的是**生意**而不是机制，就会一个词都不命中。
+真实事故：用户工厂 `25601bb2` 的 brief 是「做一个跑腿的微信小程序」，`securityTriggered`
+被记成 `false`，于是 DoD 第 4 条（`securityOnly`）自动记为通过，理由是「本次工厂未触发安全路径」——
+而这个应用有微信登录、有骑手和客户的手机号、有收货地址、有支付。**结论是错的，且错在会跳过审计的那一侧。**
+
+不对称性决定了取舍：**漏判**会静默地把安全路径判为不适用，**误判**只是一名 `security_eng`
+（每个模板本来就列了这个岗，路由器 pin 住但从不给它造活）加一个 `threat` 阶段
+（每条 fullstack 流水线本来就带）。所以词表往「宁可触发」一侧偏。
+
+同口径的负向控制写在 A6 里：`把首页配色改成蓝色`、`做一个公司介绍的单页应用`、
+`写一个把 Markdown 转成 PDF 的命令行工具`、`给现有的日志加一个轮转策略`，以及
+`FAMILY_BRIEFS` 的全部五个家族 brief，**都必须不触发**——一个见谁都触发的词表和漏判是同一种缺陷。
+
+#### 触发是动态结论，不是一次性判定
+
+计划期的 brief 只有一句话，所以它给出的判定只是**第一猜**；PRD 正文才写机制。
+**每次门禁**都会用 `securitySignalForDocuments(brief, [流水线上声明的全部工件正文])` 复评
+（所以需求阶段那个 `humanApproval` 点就是第一次能读到 PRD 正文的机会），判定结果带上来源：
+
+- `source: 'brief'` —— 计划期就触发了；
+- `source: 'document'` —— 只有后续文档触发（PRD 里写了手机号/收货地址/支付）；
+- `source: 'none'` —— 都没触发。
+
+**只升不降**：路径一旦生效，工厂已经配好并 pin 住了 `security_eng`、跑过 `threat` 阶段、
+不再跳过 `securityOnly` 的 DoD 条目；后续文档即使不再提触发词也**不能**把这些撤销，
+降级只会静默地重跳一次已经记录在案的审计。所以并集只增不减。
+`TeamDecision` 会把 `securityHits` 与 `securitySource` 一并带出来，计划里能看到这个词是从哪来的。
 
 匹配细节（都在纯函数里，可离线断言）：
 
@@ -149,8 +188,11 @@
 
 ### 4.3 编制上限与裁剪顺序
 
-- 默认上限 `DEFAULT_MAX_MEMBERS = 8`（对应配置项 `maxMembers`；工具参数会被 `sanitizeCap()` 兜底：
-  非有限数→默认 8，小数→向下取整，负数→1）。
+- 默认上限 `DEFAULT_MAX_MEMBERS = MAX_TEMPLATE_ROSTER`（= 最宽模板的编制长度，当前 11；
+  对应配置项 `maxMembers`）。**它是算出来的，不是写死的**：写死的 8 会把 `web_fullstack`
+  需要的 `ui_designer` / `sys_arch` / `db_arch` 悄悄裁掉，再让 `ROLE_FALLBACKS` 把设计阶段
+  交还给它自己的实现者（H3）。模板变宽，默认值自动跟上。
+  工具参数会被 `sanitizeCap()` 兜底：非有限数→默认值，小数→向下取整，负数→1。
 - 超限时按固定顺序从左到右裁剪，先命中先裁：
 
   > `perf` → `po` → `tech_writer` → `ui_designer` → `db_arch` → `sys_arch` → `api_designer`
@@ -438,8 +480,8 @@ node scripts/check-docs.mjs
 - `DOD_ITEMS.length === 7`，其中恰好 1 条 `securityOnly`。
 
 > 上面的不变量**已经进了仓库里的离线验证**：`node scripts/verify.mjs`（等价于 `pnpm verify`）以
-> 编译产物 `lib/domain` + `lib/store` + `lib/runtime` 为被测对象，跑 94 项检查 —— A 区路由组队、B 区流水线完整性
+> 编译产物 `lib/domain` + `lib/store` + `lib/runtime` 为被测对象，跑 102 项检查 —— A 区路由组队、B 区流水线完整性
 > （`failGoto` 回退、角色已注册、每阶段 `maxRounds`、门禁参数、阶段 staffing）、C 区门禁判定、
 > D 区 DoD 七条、E 区 store 往返、F 区锁解除与串行化、G 区 harness 自检、H 区 stranded attempt 恢复
-> 与执行者三态判据、I 区 planner 决策一致性（含随包发布的假宿主模型）。本次实测 **94/94 绿、exit 0**；
+> 与执行者三态判据、I 区 planner 决策一致性（含随包发布的假宿主模型）。本次实测 **102/102 绿、exit 0**；
 > 本文档的表格一致性由仓库里的 `node scripts/check-docs.mjs` 核对（逐字段比对 + 所有文档数字对照工具实测）。

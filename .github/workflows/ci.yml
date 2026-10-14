@@ -43,6 +43,22 @@
 # rather than `EPERM`). Until such a job exists, do not read this workflow as
 # cross-platform coverage, and do not add a Linux matrix row without it.
 #
+# WHAT THIS JOB DELIBERATELY DOES NOT RUN
+# ---------------------------------------
+# `pnpm smoke:load` is absent, and must stay absent. It installs the packed
+# plugin into a *real* DSH profile and observes `ctx.tools.schemas()` reacting
+# to a synthetic Cordis patch, so it needs `dsh` on PATH and a profile to
+# install into -- neither of which a bare runner has. It is therefore a manual
+# pre-release step (`docs/E2E-ACCEPTANCE.md`), not a gate, and no green CI run
+# may be read as evidence that it passed.
+#
+# Every command in the `release:check` chain IS here, in the same order, with one
+# deliberate exception: `pnpm hooks:check` is included *because* `prepare` runs
+# the installer during `pnpm install --frozen-lockfile` above, so a fresh clone
+# proves the installer works. If you add a gate to `release:check`, add it here
+# in the same order -- the point of the chain is that one command and one
+# workflow agree.
+#
 # `continue-on-error` is used nowhere in this file: no gate here is advisory.
 name: ci
 
@@ -98,6 +114,16 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # First, and before any build: this asserts that the list below IS the
+      # `release:check` chain, in content and in order. A gate added to one place
+      # and forgotten in the other is a drift this repo has already suffered
+      # once, and a header comment cannot fail a build.
+      - name: Chain / workflow parity
+        run: pnpm check:ci
+
+      - name: Chain-parity-gate self-test (mutation-proved)
+        run: pnpm check:ci:self
+
       - name: Typecheck
         run: pnpm typecheck
 
@@ -105,6 +131,19 @@ jobs:
       # `check:pack`, whose real `npm pack` re-runs `prepack` (`pnpm run build`).
       - name: Build
         run: pnpm build
+
+      # Static module-graph gate: no import cycle (self-loops included, type-only
+      # edges counted) and no dangling relative import, in `src/` and again in the
+      # compiled `lib/`. It refuses to report (exit 2) when `lib/` lags `src/`,
+      # which is why it sits directly after `Build`.
+      #
+      # Its honest boundary, stated so a green run is not over-read: it proves
+      # nothing about layering (this repo defines no layering rules, so it prints
+      # per-directory counts as an ADVISORY with no exit code) and it does not
+      # compare `lib/` to `src/` edge-for-edge, because `lib/client/**`
+      # legitimately collapses into a single bundle.
+      - name: Module graph (no cycles, no dangling imports)
+        run: pnpm check:graph
 
       - name: Verify (offline gate suite)
         run: pnpm verify
@@ -121,6 +160,18 @@ jobs:
       - name: Gate-runner drill (real child processes, real temporary git repo)
         run: pnpm run drill:gates
 
+      # The one drill that walks a factory all the way to `phase: delivered` and
+      # reads the verdict back off disk. Needs python+pytest, a real bash and git
+      # on PATH; it exits 2 up front rather than faking a DoD check it cannot run.
+      - name: Delivery drill (end to end to `delivered`, then read back)
+        run: pnpm run drill:delivery
+
+      - name: Coverage gate (how much of `src/` the drills actually reach)
+        run: pnpm check:coverage
+
+      - name: Coverage-gate self-test (mutation-proved)
+        run: pnpm check:coverage:self
+
       - name: Check docs (strict)
         run: pnpm check:docs:strict
 
@@ -130,8 +181,37 @@ jobs:
       - name: Packaging-gate self-test (mutation-proved)
         run: pnpm test:self:pack
 
+      # The release-provenance gates. They are here so that "the tag, the version
+      # and the CHANGELOG agree" is enforced by CI and not only by
+      # `.githooks/pre-commit` -- a hook is a local convenience that any
+      # contributor can skip with `--no-verify`, and a release claim that only a
+      # skippable hook defends is not a claim.
+      - name: Changelog / version / tag agreement
+        run: pnpm check:changelog
+
+      - name: Changelog-gate self-test (mutation-proved)
+        run: pnpm check:changelog:self
+
+      - name: Module-graph-gate self-test (mutation-proved)
+        run: pnpm check:graph:self
+
+      # `prepare` ran this installer during `pnpm install` above, so this asserts
+      # that a fresh clone's hook path is actually configured -- the one way the
+      # installer can be proven to work on a machine that is not the author's.
+      - name: Hook installation check
+        run: pnpm hooks:check
+
       - name: Installation doctor
         run: pnpm doctor:install
+
+      # The rollback runbook, executed. `docs/ROLLBACK.md` (and the packaged
+      # `ROLLBACK.md`) tells an operator how to back up, verify and restore a
+      # profile; this step is the only thing that proves those instructions
+      # still run. It builds its own throwaway profile under the runner's temp
+      # directory and mutates *that*, so it needs neither a installed `dsh` nor
+      # a real profile -- the two reasons `smoke:load` is excluded.
+      - name: Backup / rollback drill (real temp profile)
+        run: pnpm backup:drill
 
       # Runs `npm pack` against a checkout-built `lib/`, so it re-proves the
       # release invariants and the byte-for-byte tarball/checkout comparison.

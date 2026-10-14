@@ -725,6 +725,31 @@ stage('00-surface', 'every advertised tool resolves to a real engine handler', a
   }
   check.equal(world.Surface.FACTORY_TOOL_PREFIX, 'factory_', 'the factory tool prefix is the rename tripwire')
   check.equal(ENGINE_TOOL_NAMES.length, 15, 'the engine-backed surface is 15 names (12 captain + 3 member)')
+
+  // The member filter a spawn hands to `tools.restrict()` must name only tools the
+  // registry admits — `unknownFilterNames` is the validator for exactly that, and
+  // the probe below is the same live-registry probe the spawn path builds
+  // (`probeToolSurface` over `ctx.tools`; src/runtime/members.ts:324).
+  const surfaceProbe = world.Surface.probeToolSurface(world.host.ctx, world.captain)
+  check.ok(surfaceProbe.isRegistered('factory_report'), 'the tool-surface probe must see the live registry')
+  const filterInputs = [
+    { memberDepth: 0 },
+    { memberDepth: 1 },
+    { memberDepth: 0, keep: ['subagent'], extraDeny: ['not_a_tool', 'run_code'] },
+  ]
+  for (const input of filterInputs) {
+    const built = world.Surface.computeMemberToolFilter(surfaceProbe, input)
+    // Denying nothing would make the validator below pass for the wrong reason.
+    check.ok(
+      built.filter.deny.length > 0,
+      `computeMemberToolFilter(${JSON.stringify(input)}) denied nothing — the probe is not seeing the registry`,
+    )
+    check.deepEqual(
+      [...world.Surface.unknownFilterNames(surfaceProbe, built.filter)],
+      [],
+      `computeMemberToolFilter(${JSON.stringify(input)}) named a tool the registry does not admit`,
+    )
+  }
 }, { static: true })
 
 stage('01-context', 'an unbound caller and a fresh workspace are refused, not guessed', async ({ workspace, store }) => {
@@ -836,6 +861,21 @@ stage('04-approve', 'factory_approve flips staged→running, spawns, and is idem
     'approve must actually start the stage owner through the host',
   )
   check.ok(approved.spawned.length >= 1, `approve must name the roles it spawned: ${oneLine(approved.spawned)}`)
+
+  // The filters the roster spawn actually handed to the host must pass the same
+  // registry validation: `startWithLenientFilter` may only ever shrink a filter
+  // (src/runtime/compat.ts:379), so a name the registry refuses cannot appear in
+  // what the host was asked to restrict.
+  const filtersProbe = world.Surface.probeToolSurface(world.host.ctx, world.captain)
+  const spawnCalls = world.host.calls.startContinuable.slice(spawnsBefore)
+  for (const call of spawnCalls) {
+    check.ok(call.toolFilter !== undefined, `the spawn of ${call.label} must carry a tool filter`)
+    check.deepEqual(
+      [...world.Surface.unknownFilterNames(filtersProbe, call.toolFilter ?? {})],
+      [],
+      `the filter handed to the host for ${call.label} named a tool the registry does not admit`,
+    )
+  }
 
   const after = await readRecord(workspace, id)
   check.equal(after.phase, 'running', 'phase=running must be on disk, not only in the tool result')
@@ -1158,6 +1198,51 @@ stage('08-member-tools', 'member report/inbox/block resolve their factory from t
     'the member report must reach the captain mailbox',
   )
 
+  /*
+   * The unread count is the one number a member actually acts on, and it is the
+   * one number a handler can fake while this whole drill stays green: hard-coding
+   * `remainingUnread = 0` in `consumeMailbox` used to pass 16/16, because nothing
+   * here pinned the arithmetic. (verify's E18 catches it by reading the store, but
+   * this stage claims to be the handler contract, so it has to catch it too.)
+   *
+   * Two unread messages and a limit of one are what make the difference between
+   * "consumed exactly what I returned" and "read nothing" observable.
+   */
+  for (const tag of ['a', 'b']) {
+    await callTool('factory_message', captainCtx(workspace, makeStore(workspace), `call-unread-${tag}`), {
+      factoryId: id,
+      to: staffed.role,
+      content: `未读计数探针 ${tag}`,
+    })
+  }
+  const peek = await callTool('factory_inbox', memberCtx(workspace, makeStore(workspace), 'call-peek', staffed.sessionId, staffed.role), {
+    markRead: false,
+  })
+  check.ok(peek.remainingUnread >= 2, `the probe must leave unread mail to count, saw ${peek.remainingUnread}`)
+  check.ok(peek.messages.length > 0, 'an unread-only read must return the unread mail it is counting')
+  check.equal(peek.markedRead, 0, 'markRead:false must not mark anything read')
+
+  const consume = await callTool('factory_inbox', memberCtx(workspace, makeStore(workspace), 'call-consume', staffed.sessionId, staffed.role), {
+    limit: 1,
+  })
+  check.equal(consume.markedRead, 1, 'the default markRead with a limit of one must mark exactly one message')
+  check.equal(
+    consume.remainingUnread,
+    peek.remainingUnread - 1,
+    'remainingUnread must be the real remainder: a constant cannot satisfy it',
+  )
+  check.ok(consume.remainingUnread >= 1, 'the probe must leave a non-zero remainder, or a hard-coded 0 would still pass')
+
+  const drained = await callTool('factory_inbox', memberCtx(workspace, makeStore(workspace), 'call-drained', staffed.sessionId, staffed.role), {
+    markRead: false,
+  })
+  check.equal(drained.remainingUnread, consume.remainingUnread, 'a read-only pass must not change the unread count')
+  check.equal(
+    drained.messages.length,
+    consume.remainingUnread,
+    'an unread-only read must return exactly the messages it counts as unread',
+  )
+
   const inbox = await callTool('factory_inbox', memberCtx(workspace, makeStore(workspace), 'call-inbox', staffed.sessionId, staffed.role), {
     includeRead: true,
     markRead: false,
@@ -1472,8 +1557,78 @@ stage('14-delete', 'factory_delete archives by default and destroys only on expl
   }
 })
 
-/* ------------------------------------------------------------------ main */
+stage('15-security-escalation', 'a security verdict the brief missed is corrected from the requirements document', async ({ workspace }) => {
+  /*
+   * Review finding H4. The plan-time verdict reads one line of prose, so
+   * 「做一个跑腿的微信小程序」 — WeChat login, customer and rider phone numbers,
+   * addresses, payment — was recorded as `securityTriggered: false`, the DoD's
+   * securityOnly item auto-passed as 「本次工厂未触发安全路径」 and the security
+   * audit stage was never required.
+   *
+   * This stage uses a brief that genuinely names no mechanism, then writes a
+   * requirements document that does, and asserts the record is corrected at the
+   * gate — and only ever upward.
+   */
+  const terse = '做一个给社区用的报名应用：包含页面设计、数据库表设计与接口契约，离线可复现地跑通流水线。'
+  const planned = await callTool('factory_plan', captainCtx(workspace, makeStore(workspace), 'sec-plan'), { brief: terse })
+  const id = planned.factoryId
+  check.equal(planned.securityTriggered, false, 'the control brief must not trigger on its own')
 
+  const before = await readRecord(workspace, id)
+  check.equal(before.securityTriggered, false, 'the record must start off the security path')
+  check.deepEqual([...(before.securityHits ?? [])], [], 'nothing matched, so nothing may be claimed to have matched')
+  check.equal(before.securitySource, 'none', `a clean brief must report itself as no source: ${String(before.securitySource)}`)
+
+  await callTool('factory_approve', captainCtx(workspace, makeStore(workspace), 'sec-approve'), { factoryId: id })
+
+  // PRD_BODY names 单点登录 / 权限路由 — mechanisms the terse brief never mentions.
+  await writeArtifact(workspace, 'PRD.md', PRD_BODY)
+  await parkAndCheck(workspace, id, 'requirement')
+  const verdict = await callTool('factory_gate', captainCtx(workspace, makeStore(workspace), 'sec-gate'), {
+    factoryId: id,
+    stageId: 'requirement',
+    humanConfirm: true,
+  })
+  check.equal(verdict.action, 'advance', `the gate itself must still advance: ${oneLine(verdict.detail)}`)
+
+  const after = await readRecord(workspace, id)
+  check.equal(after.securityTriggered, true, 'the document named a mechanism the brief did not — the verdict must be corrected')
+  check.equal(after.securitySource, 'document', `the corrected verdict must name a document as its source: ${String(after.securitySource)}`)
+  check.ok(
+    (after.securityHits ?? []).includes('登录'),
+    `the recorded words must include what actually matched: ${oneLine((after.securityHits ?? []).join('、'))}`,
+  )
+  check.ok(
+    after.members.some((row) => row.role === 'security_eng'),
+    `the security role must be added back to the roster: ${oneLine(after.members.map((row) => row.role).join('、'))}`,
+  )
+  check.ok(
+    (await makeStore(workspace).readAllMessages(id)).some((mail) => String(mail.content).includes('安全复评')),
+    'the correction must reach the mailbox, not only the record',
+  )
+  check.ok(
+    (verdict.notes ?? []).some((note) => note.includes('安全复评')),
+    `the verdict must report the correction rather than change the record silently: ${oneLine((verdict.notes ?? []).join(' '))}`,
+  )
+
+  // Upward only, and idempotent: a second verdict over the same documents must
+  // not add a second security_eng and must not rewrite the words it recorded.
+  const replay = await callTool('factory_gate', captainCtx(workspace, makeStore(workspace), 'sec-gate-2'), {
+    factoryId: id,
+    stageId: 'requirement',
+    humanConfirm: true,
+  })
+  check.equal(replay.action, 'advance', `re-verifying a passed stage must still advance: ${oneLine(replay.detail)}`)
+  const twice = await readRecord(workspace, id)
+  check.equal(
+    twice.members.filter((row) => row.role === 'security_eng').length,
+    1,
+    'a second verdict duplicated the security role',
+  )
+  check.deepEqual([...(twice.securityHits ?? [])], [...(after.securityHits ?? [])], 'a second verdict rewrote the recorded words')
+})
+
+/* ------------------------------------------------------------------ main */
 async function loadModules() {
   const missing = REQUIRED_LIBS.filter((path) => !existsSync(path))
   if (missing.length > 0) {

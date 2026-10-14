@@ -34,9 +34,10 @@
  * `factory.json` is the durable truth, and it says `working` for a member whose
  * turn was open when the host restarted — but a restarted host has no executor
  * for that member. Before rule 4, every plan answered `wait` forever
- * (「成员已在本阶段工作中，不重复派发」) and the factory dead-locked; the failure
- * was reproduced on factory `94cc97c3` (workspace
- * `_rehearsal-workspace-final`, pm member `8c67ea14-…`, stage `requirement`).
+ * (「成员已在本阶段工作中，不重复派发」) and the factory dead-locked. The state
+ * that reproduces it is durable and re-creatable from `factory.json` alone:
+ * `phase: 'running'`, a member at `status: 'working'` whose `sessionId` no
+ * longer resolves in `ctx.agents`, and its stage still at `status: 'active'`.
  *
  * The criterion is **deterministic first, temporal last**:
  *

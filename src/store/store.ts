@@ -6,7 +6,7 @@
  * `root = <workspace>/<stateDir>` (stateDir defaults to `.code-factory`):
  *
  * ```text
- * <root>/<factoryId>/factory.json           FactoryState, pretty JSON, atomic replace
+ * <root>/<factoryId>/factory.json           FactoryState + schemaVersion, pretty JSON, atomic replace
  * <root>/<factoryId>/inbox/<key>.jsonl      one FactoryMessage per line, append-only
  * <root>/<factoryId>/artifacts.json         { version, updatedAt, artifacts: ArtifactRecord[] }
  * <root>/archive/<factoryId>/…              archived factory, byte-identical layout
@@ -45,7 +45,9 @@
  *
  * - `factory.json` that is missing means "no such factory" (`undefined`); a
  *   present but unparsable file throws `FactoryStateError` (silently losing the
- *   truth source would be worse).
+ *   truth source would be worse) — and a present but **newer-schema** file
+ *   throws `FactorySchemaVersionError` instead of being guessed at
+ *   (review finding M8).
  * - `inbox/*.jsonl` is parsed **line by line**: one corrupt line is reported to
  *   `onMalformedLine` and skipped, never taking the whole factory down. Rewrites
  *   (`markDelivered` / `markRead`) preserve malformed lines verbatim.
@@ -68,8 +70,10 @@ import type {
   MessageKind,
   PipelineId,
   PlanReviewState,
+  SecuritySignalSource,
   StageStateRec,
 } from '../shared/types.js'
+import { SECURITY_SIGNAL_SOURCES } from '../shared/types.js'
 
 import {
   isDurableWrite,
@@ -82,11 +86,15 @@ import {
 import { withFactoryLock, type FactoryLockOptions } from './lock.js'
 import { withFactoryFileLock, type FactoryFileLockOptions } from './file-lock.js'
 import {
+  FACTORY_SCHEMA_VERSION_LEGACY,
   FactoryError,
   FactoryPathError,
+  FactorySchemaVersionError,
   FactoryStateError,
+  assertSupportedSchemaVersion,
   isSafeFactoryId,
   isSafeKey,
+  migrateFactoryState,
   sanitizeKey,
 } from './state.js'
 
@@ -291,6 +299,9 @@ export interface CreateFactoryInput {
   readonly pipeline: PipelineId
   readonly captainSessionId: string
   readonly securityTriggered?: boolean
+  /** The words that caused the security path, and which input they came from (H4). */
+  readonly securityHits?: readonly string[]
+  readonly securitySource?: SecuritySignalSource
   /** Roster: role ids, or pre-built member records. */
   readonly members?: readonly (string | CreateFactoryMemberInput)[]
   /** Pipeline stages: stage ids, or pre-built stage records (order = pipeline order). */
@@ -507,6 +518,29 @@ interface ArtifactsEnvelope {
 
 /** Current on-disk shape version of `artifacts.json`. */
 export const ARTIFACTS_VERSION = 1
+
+/**
+ * Current on-disk shape version of `factory.json` — the single source of truth
+ * (review finding M8).
+ *
+ * Every write stamps it ({@link FactoryStore.save}) and every read validates it
+ * ({@link parseFactoryState}), because this file has no second copy to fall back
+ * on: a field renamed between two plugin versions, read without a version check,
+ * is a **silent misread of the truth**, not a crash. Bump this whenever the
+ * record's shape or a field's meaning changes, and teach
+ * {@link migrateFactoryState} how to walk the old shape forward.
+ */
+export const FACTORY_SCHEMA_VERSION = 1
+
+/**
+ * Schema version of a record that carries **no** `schemaVersion` field: every
+ * `factory.json` written before versioning existed. Absence is a meaningful
+ * value here, not a missing one — see {@link FactoryState.schemaVersion}.
+ *
+ * Declared in `state.ts` beside {@link migrateFactoryState} (the two are one
+ * fact) and re-exported here, where the store's other versioning constants live.
+ */
+export { FACTORY_SCHEMA_VERSION_LEGACY } from './state.js'
 
 /* ------------------------------------------------------------- the store */
 
@@ -733,6 +767,8 @@ export class FactoryStore {
       captainSessionId: input.captainSessionId,
       phase: input.phase ?? 'staged',
       securityTriggered: input.securityTriggered ?? false,
+      ...(input.securityHits === undefined ? {} : { securityHits: [...input.securityHits] }),
+      ...(input.securitySource === undefined ? {} : { securitySource: input.securitySource }),
       members: (input.members ?? []).map(toMemberState),
       stages: (input.stages ?? []).map(toStageStateRec),
       dod: [],
@@ -742,9 +778,12 @@ export class FactoryStore {
     if (input.planReviewState !== undefined) state.planReviewState = input.planReviewState
 
     await this.primitives.mkdir(this.inboxDir(id), { recursive: true })
-    await this.save(state, { touch: false })
+    const saved = await this.save(state, { touch: false })
     await this.writeArtifacts(id, [], now)
-    return state
+    // Return what was actually persisted, not the pre-stamp literal: a caller
+    // holding the returned record and the record on disk must not disagree about
+    // `schemaVersion` (M8).
+    return saved
   }
 
   /** Read one factory record. `undefined` when `factory.json` does not exist. */
@@ -786,11 +825,16 @@ export class FactoryStore {
    * This is last-writer-wins: it does NOT merge with what is on disk, so a
    * read-modify-write that skips the lock can lose updates.
    *
+   * The record is stamped with {@link FACTORY_SCHEMA_VERSION} as the **only**
+   * place `factory.json` is serialised (`mutate` and `create` both route through
+   * here), so a write without a version is not expressible.
+   *
    * @returns the record as written (it carries the refreshed `updatedAt`).
    */
   async save(state: FactoryState, options: SaveFactoryOptions = {}): Promise<FactoryState> {
     const id = this.assertSafeFactoryId(state.id)
-    const next: FactoryState = options.touch === false ? state : { ...state, updatedAt: this.now() }
+    const touched: FactoryState = options.touch === false ? state : { ...state, updatedAt: this.now() }
+    const next: FactoryState = { ...touched, schemaVersion: FACTORY_SCHEMA_VERSION }
     const write = async (): Promise<FactoryState> => {
       await this.writeJson(this.factoryFile(id), next)
       return next
@@ -1635,7 +1679,22 @@ function isNotFound(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR'
 }
 
-/** Parse `factory.json`, refusing anything that is not a factory record. */
+/**
+ * Parse `factory.json`, refusing anything that is not a factory record.
+ *
+ * Version policy (review finding M8) — every branch is deliberate:
+ *  - **absent** → {@link FACTORY_SCHEMA_VERSION_LEGACY}: written before
+ *    versioning existed, so it is walked forward by the migration chain instead
+ *    of being rejected. Breaking every existing record would be worse than the
+ *    bug this closes.
+ *  - **equal** → used as-is.
+ *  - **greater** → a record from a newer plugin. Refuse loudly
+ *    ({@link FactorySchemaVersionError}) naming the file, the version found and
+ *    the version this build understands: interpreting it under this build's
+ *    schema is the silent misread this finding is about.
+ *  - **smaller** → migrate forward.
+ *  - **not a number** → refuse, never coerce.
+ */
 function parseFactoryState(text: string, file: string, onWarning?: WarningHandler): FactoryState {
   let parsed: unknown
   try {
@@ -1646,7 +1705,14 @@ function parseFactoryState(text: string, file: string, onWarning?: WarningHandle
   if (!isFactoryState(parsed)) {
     throw new FactoryStateError(`${file} is not a valid factory record (missing id/name/brief/taskType/pipeline/captainSessionId/phase/members/stages/dod)`)
   }
-  return normalizeDispatchAttempts(parsed, file, onWarning)
+
+  const rawVersion: unknown = parsed.schemaVersion
+  // Check and normalisation are one call on purpose: the version is never
+  // validated on one line and re-derived on the next.
+  const version = assertSupportedSchemaVersion(rawVersion, file, FACTORY_SCHEMA_VERSION, FACTORY_SCHEMA_VERSION_LEGACY)
+  const migrated = migrateFactoryState(parsed, version, FACTORY_SCHEMA_VERSION)
+
+  return normalizeSecurityVerdict(normalizeDispatchAttempts(migrated, file, onWarning), file, onWarning)
 }
 
 /**
@@ -1701,6 +1767,61 @@ function normalizeDispatchAttempts(state: FactoryState, file: string, onWarning?
     reportParseWarning(onWarning, 'dispatch-ledger-pruned', `${file}: dropped ${dropped} malformed dispatchAttempts entry(ies); ${kept.length} kept`)
   }
   return { ...state, dispatchAttempts: kept }
+}
+
+/**
+ * Sanitise the persisted security verdict (H4).
+ *
+ * `securityTriggered` is the boolean every other reader branches on — the DoD's
+ * `securityOnly` skip, the roster pin, the pipeline. `securityHits` and
+ * `securitySource` exist only to explain it, so when the two disagree the
+ * verdict wins and the **evidence** is dropped, with a warning. Promoting the
+ * verdict from a stray word instead would let a hand-edited `factory.json`
+ * silently put a running factory onto the security path on the next read.
+ *
+ * The reverse — `true` with no words — is legitimate: it is what every record
+ * written before these fields existed looks like, and what a plan whose triggers
+ * were not recorded looks like. Absent stays absent; nothing is invented.
+ */
+function normalizeSecurityVerdict(state: FactoryState, file: string, onWarning?: WarningHandler): FactoryState {
+  const problems: string[] = []
+  let hits: readonly string[] | undefined
+  if (state.securityHits !== undefined) {
+    if (!Array.isArray(state.securityHits)) {
+      problems.push('securityHits is not an array')
+    } else {
+      const kept = state.securityHits.filter((hit) => typeof hit === 'string' && hit !== '')
+      if (kept.length !== state.securityHits.length) {
+        problems.push(`${state.securityHits.length - kept.length} securityHits entry(ies) are not non-empty strings`)
+      }
+      hits = kept
+    }
+  }
+  let source: SecuritySignalSource | undefined = state.securitySource
+  if (source !== undefined && !SECURITY_SIGNAL_SOURCES.includes(source)) {
+    problems.push(`securitySource is not one of ${SECURITY_SIGNAL_SOURCES.join('/')}`)
+    source = undefined
+  }
+  const namesTriggers = (hits !== undefined && hits.length > 0) || (source !== undefined && source !== 'none')
+  if (!state.securityTriggered && namesTriggers) {
+    problems.push('securityTriggered is false while the record names triggers — verdict kept, evidence dropped')
+    hits = undefined
+    source = undefined
+  }
+  for (const problem of problems) reportParseWarning(onWarning, 'security-verdict-invalid', `${file}: ${problem}`)
+  if (sameStrings(hits, state.securityHits) && source === state.securitySource) return state
+  const { securityHits: _hits, securitySource: _source, ...rest } = state
+  return {
+    ...rest,
+    ...(hits === undefined ? {} : { securityHits: hits }),
+    ...(source === undefined ? {} : { securitySource: source }),
+  }
+}
+
+/** Shallow equality for the optional string-array fields, treating both-absent as equal. */
+function sameStrings(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b
+  return a.length === b.length && a.every((value, index) => value === b[index])
 }
 
 /** Fire-and-forget warning used by the file parsers (never throws into a read). */
@@ -1808,7 +1929,17 @@ function summarize(state: FactoryState, dir: string, archived: boolean): Factory
 
 /* -------------------------------------------------------------- re-exports */
 
-export { FactoryError, FactoryPathError, FactoryStateError, isSafeFactoryId, isSafeKey, sanitizeKey } from './state.js'
+export {
+  FactoryError,
+  FactoryPathError,
+  FactorySchemaVersionError,
+  FactoryStateError,
+  assertSupportedSchemaVersion,
+  isSafeFactoryId,
+  isSafeKey,
+  migrateFactoryState,
+  sanitizeKey,
+} from './state.js'
 export { isDurableWrite, nodeFilePrimitives, replaceFileAtomicOrDirect, temporaryPathFor } from './atomic.js'
 export type { DurabilityReport, FilePrimitives, ReplaceFileOptions, ReplaceFileReport, WriteDurability } from './atomic.js'
 export {

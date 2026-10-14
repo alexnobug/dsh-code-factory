@@ -96,6 +96,20 @@ export const DEFAULT_FACTORY_LOCK_TIMEOUT_MS = 60_000
 /** Returned by an abandoned queued task, so its settlement stays off the caller's path. */
 const ABANDONED = Symbol('factory-lock-abandoned')
 
+/**
+ * Narrows the watchdog sentinel back out of a queued turn's value.
+ *
+ * The sentinel is unreachable here by construction: it is produced only once the
+ * watchdog wrote `abandoned`, and that same callback rejects the acquisition
+ * promise the race settles on — so a caller sees the timeout, never the symbol.
+ * The union type is what makes this a branch the compiler checks instead of a
+ * cast it has to trust; the throw only fires if that invariant is ever broken.
+ */
+function discardAbandonedSentinel<T>(value: T | typeof ABANDONED): T {
+  if (value === ABANDONED) throw new Error('factory lock: an abandoned queue turn reached its caller')
+  return value
+}
+
 /* ------------------------------------------------------------------- state */
 
 interface QueueEntry {
@@ -219,13 +233,17 @@ export function withFactoryLock<T>(
   let ownsLock = false
 
   const turn = current.tail
-  const run: Promise<T> = turn.then(() => {
-    if (abandoned) return ABANDONED as unknown as T
+  const run = turn.then<T | typeof ABANDONED>(() => {
+    if (abandoned) return ABANDONED
     ownsLock = true
     const context = new Set<string>(held.getStore() ?? [])
     context.add(normalized)
     return held.run(context, async () => await fn())
   })
+
+  // The caller's view of that turn. Deriving it here is what turns the sentinel
+  // into a checked branch: `run` may carry it, this promise may not.
+  const committed = run.then(discardAbandonedSentinel)
 
   const settled = run.then(
     () => undefined,
@@ -239,7 +257,7 @@ export function withFactoryLock<T>(
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_FACTORY_LOCK_TIMEOUT_MS
   // `0` (or a negative) is the explicit "wait indefinitely" opt-out.
-  if (!(timeoutMs > 0)) return run
+  if (!(timeoutMs > 0)) return committed
 
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_resolve, reject) => {
@@ -255,7 +273,7 @@ export function withFactoryLock<T>(
     ;(timer as unknown as { unref?: () => void }).unref?.()
   })
 
-  return Promise.race<T>([run, timeout]).finally(() => {
+  return Promise.race<T>([committed, timeout]).finally(() => {
     if (timer !== undefined) clearTimeout(timer)
   })
 }

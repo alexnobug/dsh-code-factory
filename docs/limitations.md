@@ -159,8 +159,9 @@
 
 | 边界 | 机制 / 出处 |
 |---|---|
-| DoD 第 4 条（安全审计）在**未触发安全路径时被跳过**（记为通过，不是失败） | `src/domain/dod.ts` 的 `securityOnly` + `evaluateDodItem` 的跳过分支 |
-| 编制上限默认 8，超限按固定顺序裁剪；**铁三角与安全岗不可裁**，被裁掉的专家由替补阶梯顶上 | `src/domain/router.ts`（`DEFAULT_MAX_MEMBERS` / `TRIM_ORDER` / `ROLE_FALLBACKS`） |
+| DoD 第 4 条（安全审计）在**未触发安全路径时被跳过** —— 记 `status: 'skipped'`，与「通过」在结构化字段上可区分，交付门禁只认 `passed` + `skipped` | `src/domain/dod.ts` 的 `securityOnly` + `evaluateDodItem` 的跳过分支；`src/domain/gates.ts`（`dodStatusOf` / `dodAllowsDelivery`） |
+| 安全路径的触发仍然是**关键词匹配**：不做语义判断、不做否定分析。brief 没命中时靠需求阶段用 PRD 正文**复评**补上（只升不降），所以「计划期未触发」≠「本次工厂没有安全面」 | `src/domain/router.ts`（`SECURITY_TRIGGERS` 78 词 / `securitySignalForDocuments`）；[roles-and-pipelines.md](roles-and-pipelines.md) §4.2 |
+| 编制上限默认 = **最宽模板的编制长度**（当前 11，算出来的，不是写死的），超限按固定顺序裁剪；**铁三角与安全岗不可裁**，被裁掉的专家由替补阶梯顶上 | `src/domain/router.ts`（`DEFAULT_MAX_MEMBERS = MAX_TEMPLATE_ROSTER` / `TRIM_ORDER` / `ROLE_FALLBACKS`） |
 | 每个阶段的 `maxRounds` 用尽即**升级人工**，不会无限打回 | `src/domain/pipeline.ts` 各阶段 `maxRounds`；引擎在超限时 `escalate` |
 | 交付 tag 固定 `v1.0.0` | `src/domain/dod.ts:100-102`（`DOD_RELEASE_TAG`） |
 | 面板固定 **1 秒**轮询、带 in-flight 防重叠；索引只回摘要字段 | `src/client/api.ts:48`（`FACTORY_POLL_MS = 1000`）；[API-CONTRACTS.md](API-CONTRACTS.md) §7.3 |

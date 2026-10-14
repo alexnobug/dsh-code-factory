@@ -27,6 +27,12 @@
  *   E. boot the composed profile through the real Cordis loader and read the **live
  *      tool registry** out of the mounted context, then compare it to
  *      `FACTORY_TOOL_NAMES` imported from `lib/runtime/tool-surface.js`.
+ *   F. pack the real release artifact (`npm pack --ignore-scripts`) and install **that
+ *      tarball** into a second throwaway profile, then assert it is a materialised
+ *      copy rather than a `link:` back into this checkout. Stages A-E install the
+ *      repository by path, so a green A-E says nothing about what a user receives:
+ *      the tarball carries only `files[]`, has no `src/`, and cannot resolve a
+ *      relative import back into the checkout.
  *
  * How E observes the registry (this is the part that makes the count a fact rather
  * than a claim): the CLI has no tool-enumeration flag (`dsh --help` exposes only
@@ -57,7 +63,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -116,13 +122,14 @@ function quoteCmd(value) {
 
 /* ---------------------------------------------------------------- harness */
 
-/** The five stages, in order. Each is named so a failure line is self-locating. */
+/** The six stages, in order. Each is named so a failure line is self-locating. */
 const STAGES = [
   'A a throwaway DSH_HOME and factory workspace are created',
   'B the shipped template alone exposes no factory tool',
   'C this repository installs into the scratch profile',
   'D the composed profile tree really carries the plugin',
   'E the live composition registers all fifteen factory tools',
+  'F the packed release artifact installs and composes',
 ]
 const TOTAL_STAGES = STAGES.length
 
@@ -216,6 +223,47 @@ function runDsh(args, { cwd, env } = {}) {
     stderr: typeof result.stderr === 'string' ? result.stderr : '',
     error: result.error,
   }
+}
+
+/**
+ * Runs any other host tool (only `npm pack` uses this). It shares `runDsh`'s
+ * Windows quoting because `npm` is also a `.cmd` shim there.
+ */
+function runTool(program, args, { cwd, env, timeout = 180_000 } = {}) {
+  const options = { cwd, env: env ?? CHILD_ENV, encoding: 'utf8', timeout }
+  const result = process.platform === 'win32'
+    ? spawnSync([quoteCmd(program), ...args.map(quoteCmd)].join(' '), { ...options, shell: true })
+    : spawnSync(program, args, options)
+  return {
+    status: result.status,
+    stdout: typeof result.stdout === 'string' ? result.stdout : '',
+    stderr: typeof result.stderr === 'string' ? result.stderr : '',
+    error: result.error,
+  }
+}
+
+/**
+ * Packs the release artifact exactly as `npm pack` would.
+ *
+ * `--ignore-scripts` is deliberate. `prepack` is `pnpm run build`, and
+ * `check-pack` — which runs earlier in `release:publish` — already packs WITH the
+ * build and proves the tarball equals this checkout byte for byte. Rebuilding
+ * here would double the cost and give the drill a second way to fail for a build
+ * reason it is not testing. What this stage adds is the thing nothing else
+ * proves: that the artifact INSTALLS and COMPOSES, rather than the working tree
+ * being linked into the profile and standing in for it.
+ */
+function packRepo() {
+  const dest = join(ROOT, 'pack')
+  mkdirSync(dest, { recursive: true })
+  const result = runTool('npm', ['pack', '--ignore-scripts', '--pack-destination', dest], {
+    cwd: REPO_ROOT,
+    env: { ...process.env, NO_COLOR: '1' },
+  })
+  const tarballs = readdirSync(dest)
+    .filter((name) => name.endsWith('.tgz'))
+    .map((name) => join(dest, name))
+  return { ...result, tarballs }
 }
 
 /** Second line of a failed child, which is where the CLI puts the real reason. */
@@ -512,6 +560,69 @@ try {
     'no unactivated entry',
     JSON.stringify(`${after.boot.stdout}\n${after.boot.stderr}`.trim().slice(0, 200)),
   )
+  /* -- F ---------------------------------------------------------------- */
+  beginStage(STAGES[5])
+  // Stages A-E install this REPOSITORY, which pnpm resolves as a `link:` — so a
+  // green run there says nothing about the artifact that actually ships: a
+  // published tarball carries only `files[]`, has no `src/`, and cannot resolve a
+  // relative import back into the checkout. This stage installs the real tarball.
+  const packed = packRepo()
+  expectEqual('packing the release artifact exits 0', packed.status, 0)
+  record(packed.tarballs.length === 1, 'npm pack produced exactly one tarball', '1 tarball', JSON.stringify(packed.tarballs.map((path) => basename(path))))
+  if (packed.status !== 0 || packed.tarballs.length !== 1) {
+    throw new Error(`npm pack failed: ${reason(packed)}`)
+  }
+  const tarball = packed.tarballs[0]
+  expectMatch('the artifact is named after the package and its version', basename(tarball), /^dsh-code-factory-\d+\.\d+\.\d+\.tgz$/)
+
+  const PACKED_HOME = join(ROOT, 'packed-home')
+  mkdirSync(PACKED_HOME, { recursive: true })
+  // A second profile name, so neither side can silently read the other's state.
+  const PACKED_PROFILE = `${PROFILE}-packed`
+  const packedEnv = { ...process.env, DSH_HOME: PACKED_HOME, NO_COLOR: '1' }
+  const runPacked = (args) => runDsh(args, { cwd: WORKSPACE, env: packedEnv })
+
+  const materialised = runPacked(['--profile', PACKED_PROFILE, '--from-default-profile', 'headless', '--dump-config'])
+  expectEqual('materialising the second scratch profile exits 0', materialised.status, 0)
+
+  const added = runPacked(['plugin', '--profile', PACKED_PROFILE, 'add', tarball, '--offline'])
+  expectEqual('installing the packed artifact exits 0', added.status, 0)
+  expectMatch('pnpm installed the artifact as a file, not a link', `${added.stdout}\n${added.stderr}`, /dsh-code-factory\s+file:/i)
+
+  const packedModule = join(PACKED_HOME, 'profiles', PACKED_PROFILE, 'node_modules', 'dsh-code-factory')
+  expectTrue('the artifact materialised inside the profile', existsSync(packedModule), packedModule)
+  if (!existsSync(packedModule)) throw new Error('the packed artifact did not materialise')
+  // The whole point: a `link:` would make every assertion below pass while
+  // proving nothing, because it would be reading the checkout it came from.
+  expectEqual('the install is a real copy, not a link back into this checkout', lstatSync(packedModule).isSymbolicLink(), false)
+
+  expectTrue('the packed artifact ships the host entry', existsSync(join(packedModule, 'lib', 'index.js')), 'lib/index.js')
+  expectTrue('the packed artifact ships the client bundle', existsSync(join(packedModule, 'lib', 'client.js')), 'lib/client.js')
+  expectTrue('the packed artifact ships its type declarations', existsSync(join(packedModule, 'lib', 'index.d.ts')), 'lib/index.d.ts')
+  expectTrue('the packed artifact does not ship the sources', !existsSync(join(packedModule, 'src')), 'no src/')
+  expectTrue('the packed artifact does not ship the tsc intermediate', !existsSync(join(packedModule, 'lib', 'client')), 'no lib/client/')
+  expectTrue('the packed artifact ships its rollback runbook', existsSync(join(packedModule, 'ROLLBACK.md')), 'ROLLBACK.md')
+
+  const shippedMaps = readdirSync(join(packedModule, 'lib')).filter((name) => name.endsWith('.map'))
+  expectAtLeast('the shipped artifact carries its source maps too', shippedMaps.length, 1)
+
+  const packedManifest = JSON.parse(readFileSync(join(packedModule, 'package.json'), 'utf8'))
+  const repoManifest = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'))
+  expectEqual('the installed artifact reports this checkout\'s version', packedManifest.version, repoManifest.version)
+  expectEqual('the installed artifact keeps the host entry point', packedManifest.main, repoManifest.main)
+
+  const packedProfileFile = JSON.parse(readFileSync(join(PACKED_HOME, 'profiles', PACKED_PROFILE, 'package.json'), 'utf8'))
+  expectTrue(
+    'the packed artifact was added to the profile bundle list',
+    Array.isArray(packedProfileFile.dsh?.profile?.bundles)
+      && packedProfileFile.dsh.profile.bundles.includes('dsh-code-factory'),
+    'dsh.profile.bundles to contain dsh-code-factory',
+  )
+
+  const packedComposed = runPacked(['--profile', PACKED_PROFILE, '--dump-config'])
+  expectEqual('composing the profile around the installed artifact exits 0', packedComposed.status, 0)
+  expectIncludes('the installed artifact really composes into the profile tree', packedComposed.stdout, '# == dsh-code-factory')
+  expectIncludes('the composed tree mounts the artifact\'s own entry', packedComposed.stdout, '- id: code-factory')
 } catch (error) {
   const text = error instanceof Error ? (error.stack ?? error.message) : String(error)
   record(false, 'the stage completed without throwing', 'a completed stage', text.split('\n')[0])
@@ -531,8 +642,11 @@ try {
 
 // Anti-vacuity gates: a drill that never ran the real CLI, never read a real
 // registry, or never established a discriminating baseline must never be green.
-if (stats.dshRuns < 5) {
-  invariants.push(`[FAIL] real-execution guard: expected at least 5 real dsh child processes, actual ${stats.dshRuns}`)
+// The floor is 8 because stages A-E need 5 real `dsh` runs before F can even
+// start (create profile, baseline boot, path install, compose, composed boot),
+// and F adds 3 more — a lower floor would let F's own runs alone satisfy it.
+if (stats.dshRuns < 8) {
+  invariants.push(`[FAIL] real-execution guard: expected at least 8 real dsh child processes, actual ${stats.dshRuns}`)
 }
 if (stats.registryTotal === 0) {
   invariants.push('[FAIL] real-registry guard: expected a mounted tool registry with at least 1 tool, actual 0')

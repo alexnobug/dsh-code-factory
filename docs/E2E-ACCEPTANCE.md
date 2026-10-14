@@ -28,7 +28,7 @@
 |---|---|---|---|
 | G1 | 宿主入口已落地：`src/index.ts` 存在并产出 `lib/index.js` | `pnpm run doctor:install` → 第 2 项 `host bundle lib/index.js exists` 必须是 OK（即 **9/9**） | ✅ **已满足**：实测 **9/9**，exit 0 |
 | G2 | 构建链路绿 | `pnpm build` → exit 0；`lib/index.js` 与 `lib/client.js` 都存在 | ✅ exit 0；两个产物均存在 |
-| G3 | 离线验证绿 | `node scripts/verify.mjs` → `SUCCESS: 94/94` | ✅ `SUCCESS: 94/94`，exit 0（A–J 十个分区） |
+| G3 | 离线验证绿 | `node scripts/verify.mjs` → `SUCCESS: 102/102` | ✅ `SUCCESS: 102/102`，exit 0（A–J 十个分区） |
 | G4 | `factory_*` 工具已注册（`src/tools/` 落地并接线） | 会话里能看到/调用 `factory_plan` | ✅ `src/tools/`（5 模块，15 个 `defineTool`：12 队长 + 3 成员）已接线到 `src/index.ts`；headless profile 实测可调用 |
 | G5 | 状态路由已注册（`src/web/` 落地并接线，路径 `/plugins/code-factory/state`） | 对**磁盘上确实存在的** factoryId 请求 `?id=` 必须得到 200 + 快照 | 🟡 **代码就绪、待现场判定**：`src/web/{routes,snapshot}.ts` 已落地并接线；本机 desktop 未安装插件，所以 19387 上仍是 404（**未安装 ≠ 未实现**），安装后按 §3 场景 8 判定 |
 | G6 | 成员运行时可用（`src/runtime/` 落地：唤醒 / 门禁执行器 / 调度） | 批准后成员能被子代理唤醒（`members[].sessionId` 非空） | 🟡 **离线已覆盖、真实 spawn 待现场**：headless harness 已跑通 spawn → 投递 → 报告 → 回收；**带真实子代理的端到端正是本次验收要做的事** |
@@ -96,8 +96,15 @@ pnpm run smoke:load
 `scripts/load-smoke.mjs` 把 §2.0.2 的手工流程自动化，并且在**一次性 `DSH_HOME`** 里做：
 用 CLI 从 `headless` 模板实体化一个临时 profile → 用真实插件管理器把本仓库以 `link:` 装进去 →
 以真实 Cordis 加载器启动一次 → 断言每个 `factory_*` 工具**真的出现在活的工具注册表里**
-（名字从 `src/runtime/tool-surface.ts` 读，不是手抄的）。它全程离线，`~/.dsh` 只读不写，
-临时目录在 `finally` 里清理，并且自带"插件缺失时必须变红"的注入证据。
+（名字从 `src/runtime/tool-surface.ts` 读，不是手抄的）。
+
+最后一步（阶段 F）再做一件 `link:` 覆盖不到的事：`npm pack` 出**真正的发布产物**，把那个
+`.tgz` 装进第二个一次性 profile，然后断言它是**实体化拷贝而不是指回本仓库的链接**——
+产物只带 `files[]` 里的东西、没有 `src/`、也解析不回 checkout。A–E 阶段装的是工作树，
+所以它们全绿并不能说明用户装到的是什么。
+
+它全程离线，`~/.dsh` 只读不写，临时目录在 `finally` 里清理，并且自带"插件缺失时必须变红"
+与"产物混进 `src/` 时必须变红"的注入证据。
 
 它**不能**替代 §2.0.2：这条证明的是"插件装得上、工具注册得到"，面板渲染与真实工作区
 仍然要靠手工那一遍。
@@ -631,7 +638,7 @@ $s = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | Conver
 | 客户端槽位 | `src/client/index.tsx` | `main`(key `code-factory`) / `sidebar.panellist`(order 60) / `conversation.chat.turnTail`(order 50) |
 | 侧栏条目只渲染 glyph | `src/client/FactoryCockpit.tsx`（`FactorySidebarEntry`） | 只输出 `<span class="cf-entry-icon">`，无 `<button>` |
 | 斜杠命令与 source kind | `src/command.ts` | 单命名空间 `/factory <目标>`；`source.kind = 'code-factory-command'` |
-| 离线验证现状 | `pnpm build` / `node scripts/verify.mjs` / `pnpm run doctor:install` / `node scripts/check-docs.mjs` | 实测：verify exit 0 / 94-94 绿（A–J）；doctor exit 0 / 9-9 绿；build exit 0；check-docs exit 0（文档数字与工具实测一致） |
+| 离线验证现状 | `pnpm build` / `node scripts/verify.mjs` / `pnpm run doctor:install` / `node scripts/check-docs.mjs` | 实测：verify exit 0 / 102-102 绿（A–J）；doctor exit 0 / 9-9 绿；build exit 0；check-docs exit 0（文档数字与工具实测一致） |
 | 环境变量 | `Get-ChildItem env:` | `DSH_HOME` / `DSH_PROFILE` / `DSH_PROFILE_DIR` / `DSH_SESSION_ID` / `DSH_WEB_URL` |
 | 状态路由在本机 desktop 上返回 404 | `Invoke-WebRequest http://127.0.0.1:19387/plugins/code-factory/state` | `404 未找到`（**desktop 还没安装本插件**，不是实现缺失；`src/web/` 已落地并接线，安装后按 §3 场景 8 判定 200 + 快照） |
 | 本文的只读片段可跑 | `Get-FileHash` 三文件 / 会话 slug 发现 | 返回 12 位短哈希；slug `--D-DSH-Desktop-code-factory--` |

@@ -188,14 +188,6 @@ export function gateNeedsExecution(def: GateDef): boolean {
   return false
 }
 
-/** One-line human summary of a verdict, for the feed and the stage chips. */
-export function gateSummaryText(result: GateEvaluation): string {
-  const label = GATE_TYPE_LABELS[result.type]
-  const target = result.artifact ? ` ${result.artifact}` : ''
-  if (result.needsExecution) return `⏳ ${label}${target} 待执行: ${result.detail}`
-  return `${result.ok ? '✅' : '❌'} ${label}${target}: ${result.detail}`
-}
-
 /* ------------------------------------------------------------ validation */
 
 /**

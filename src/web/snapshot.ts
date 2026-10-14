@@ -14,7 +14,7 @@
  *    `failGoto` come from the pipeline template; the state record only carries
  *    the live status, round and last gate verdict. An unknown stage id (template
  *    changed after the factory was staged) degrades to the id plus the last
- *    gate's own type.
+ *    gate's own type, or to `UNKNOWN_GATE_TYPE` when there is not even that.
  *  - **Side files** — artifacts and mailbox messages are folded in by the caller
  *    (the route reads them from `FactoryStore`) and bounded here.
  *
@@ -44,6 +44,7 @@ import type {
   SnapshotStage,
   StageStateRec,
 } from '../shared/types.js'
+import { UNKNOWN_GATE_TYPE } from '../shared/types.js'
 import { getStage } from '../domain/pipeline.js'
 import { getRole } from '../domain/roles.js'
 import { deriveAlerts } from '../domain/alerts.js'
@@ -211,8 +212,10 @@ function toSnapshotStage(pipeline: string, stage: StageStateRec): SnapshotStage 
     roles: template?.roles ?? [],
     parallel: template?.parallel === true,
     humanApproval: template?.humanApproval === true,
-    // A stage whose template disappeared still reports the gate it last ran.
-    gateType: template?.gate.type ?? stage.lastGate?.type ?? 'checklist',
+    // A stage whose template disappeared still reports the gate it last ran;
+    // with neither source there is nothing to report but the unknown marker —
+    // `'checklist'` here would name a rule the record never contained.
+    gateType: template?.gate.type ?? stage.lastGate?.type ?? UNKNOWN_GATE_TYPE,
   }
   const failGoto = template?.failGoto
   if (failGoto === undefined) return snapshot

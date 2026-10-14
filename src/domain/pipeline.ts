@@ -554,18 +554,6 @@ export function isFinalStage(id: PipelineId, stageId: string): boolean {
   return stages.length > 0 && stages[stages.length - 1]?.id === stageId
 }
 
-/** Every role id referenced by a template's stages (canonicalised, de-duplicated). */
-export function referencedRoleIds(id: PipelineId): readonly string[] {
-  const ids: string[] = []
-  for (const def of getPipeline(id)) {
-    for (const role of def.roles) {
-      const canonical = canonicalRoleId(role)
-      if (!ids.includes(canonical)) ids.push(canonical)
-    }
-  }
-  return ids
-}
-
 /* ------------------------------------------------------------ staffing */
 
 /** One role that had to be covered by somebody else. */

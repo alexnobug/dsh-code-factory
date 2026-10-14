@@ -39,7 +39,6 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SubagentCatalogEntry, SubagentProvider } from '@deepseek-ai/dsh-subagent'
 import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
-import type { HostPromptDeliverer } from '@deepseek-ai/dsh-subagent/internal'
 
 /* ---------------------------------------------------------- message source */
 
@@ -136,16 +135,6 @@ type HostDeliverFn = (
   signal: AbortSignal,
   delivery: MemberDeliveryMode,
 ) => Promise<MessageId>
-
-/**
- * Compile-time bridge: the host's published method must accept exactly the two
- * delivery modes this module's public surface exposes. If a future harness
- * renames or widens the mode vocabulary, this line (and not a silent runtime
- * fallback) is what breaks the build.
- */
-export const DELIVERY_MODES: readonly MemberDeliveryMode[] = ['queue', 'steer'] as const satisfies readonly Parameters<
-  HostPromptDeliverer[keyof HostPromptDeliverer]
->[5][]
 
 /** Reads the symbol-keyed deliverer off the live runtime, if this build has it. */
 function delivererOf(runtime: Context['subagents']): HostDeliverFn | undefined {
@@ -584,14 +573,6 @@ export function listProviderNames(ctx: Context): readonly string[] {
 export function supportsContinuable(provider: SubagentProvider | undefined): boolean {
   return provider !== undefined && provider !== null && typeof provider.prepareContinuable === 'function'
 }
-
-/* ------------------------------------------------------- misc passthrough */
-
-/** Exposed for tests and diagnostics: the symbol this seam resolves. */
-export const DELIVER_PROMPT_SYMBOL_KEY = 'dsh.subagent.deliverPrompt'
-
-/** The symbol itself, for a test that wants to fake the host deliverer. */
-export const deliverPromptSymbol: symbol = DELIVER_PROMPT_SYMBOL
 
 /** Message id type re-export so callers need one import for the seam. */
 export type { MessageId }

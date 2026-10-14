@@ -15,8 +15,6 @@
  */
 
 import type { TaskTypeDef } from '../shared/types.js'
-import { PIPELINE_IDS } from './pipeline.js'
-import { isRoleId } from './roles.js'
 
 /** The five families, most expensive pipeline first (the last entry is the fallback). */
 export const TASK_TYPES: readonly TaskTypeDef[] = [
@@ -140,56 +138,21 @@ export function widestTeamSize(): number {
   return TASK_TYPES.reduce((widest, def) => Math.max(widest, requiredTeamSize(def)), 0)
 }
 
-/** True when `id` names a registered family. */
-export function isTaskTypeId(id: string): boolean {
-  return getTaskType(id) !== undefined
-}
-
-/** The fallback family (never `undefined` — the registry always has entries). */
+/**
+ * The fallback family. `DEFAULT_TASK_TYPE_ID` is ordinarily registered; if a
+ * registry edit ever unregisters it, the last entry stands in, because planning
+ * must still produce a pipeline. An empty registry is not a fallback case — it
+ * is a broken build, so it says so instead of returning `undefined` under a
+ * non-optional return type.
+ */
 export function defaultTaskType(): TaskTypeDef {
-  return getTaskType(DEFAULT_TASK_TYPE_ID) ?? TASK_TYPES[TASK_TYPES.length - 1]!
-}
-
-/** Result of auditing the task-type registry. */
-export interface TaskTypeValidation {
-  readonly ok: boolean
-  readonly errors: readonly string[]
-}
-
-/** Parameter audit for the registry — run by the offline self-check. */
-export function validateTaskTypes(): TaskTypeValidation {
-  const errors: string[] = []
-  const ids = new Set<string>()
-  for (const def of TASK_TYPES) {
-    const at = (message: string): void => {
-      errors.push(`任务类型 ${def.id}: ${message}`)
-    }
-    if (ids.has(def.id)) at('id 重复')
-    ids.add(def.id)
-    if (!def.label || def.label.trim().length === 0) at('label 为空')
-    if (def.keywords.length === 0) at('关键词表为空')
-    if (def.keywords.some((word) => word.trim().length === 0)) at('关键词表含空字符串')
-    if (def.team.length === 0) at('默认编制为空')
-    if (new Set(def.team).size !== def.team.length) at('默认编制含重复角色')
-    for (const role of def.team) {
-      if (!isRoleId(role)) at(`默认编制引用了未注册角色 ${role}`)
-    }
-    if (!PIPELINE_IDS.includes(def.pipeline)) at(`引用了未知流水线 ${def.pipeline}`)
+  const registered = getTaskType(DEFAULT_TASK_TYPE_ID)
+  if (registered !== undefined) return registered
+  const last: TaskTypeDef | undefined = TASK_TYPES[TASK_TYPES.length - 1]
+  if (last === undefined) {
+    throw new Error(
+      'code-factory: 任务类型注册表是空的 —— 没有可用的流水线，请修 TASK_TYPES 注册表。',
+    )
   }
-  for (const required of REQUIRED_TASK_TYPE_IDS) {
-    if (!ids.has(required)) errors.push(`缺少必备任务类型 ${required}`)
-  }
-  if (!ids.has(DEFAULT_TASK_TYPE_ID)) {
-    errors.push(`默认任务类型 ${DEFAULT_TASK_TYPE_ID} 未注册`)
-  }
-  const last = TASK_TYPES[TASK_TYPES.length - 1]
-  if (last && last.id !== DEFAULT_TASK_TYPE_ID) {
-    errors.push(`默认任务类型必须是注册表最后一项（当前最后一项是 ${last.id}）`)
-  }
-  for (const pipeline of PIPELINE_IDS) {
-    if (!TASK_TYPES.some((def) => def.pipeline === pipeline)) {
-      errors.push(`流水线 ${pipeline} 没有被任何任务类型使用`)
-    }
-  }
-  return { ok: errors.length === 0, errors }
+  return last
 }

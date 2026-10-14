@@ -32,8 +32,8 @@
 ```bash
 pnpm backup --profile desktop --into /path/to/backups   # 取一份备份
 pnpm backup:verify -- /path/to/backups/desktop-<stamp>  # 校验一份备份
-pnpm backup dr-restore ...                              # 见下
-pnpm backup:drill                                       # 一次性 profile 上自检 12 关
+node scripts/profile-backup.mjs restore ...             # 见下；没有 pnpm 别名
+pnpm backup:drill                                       # 一次性 profile 上自检 14 关
 ```
 
 装成包的机器上直接调脚本（`scripts/` 里只发布 `doctor.mjs` 与 `profile-backup.mjs`）：
@@ -79,9 +79,13 @@ node node_modules/dsh-code-factory/scripts/profile-backup.mjs drill
 - 四个 profile（desktop / web / factory-web / factory-rehearsal）都有带封印的备份；
 - 每份都通过 `verify`；
 - 每份都 `restore --apply` 到临时目录，且**逐字节等于它来自的那个活动 profile**；
-- `drill` 的 12 关全部按设计表现：改一个字节、删一个文件、加一个文件、改 manifest、
+- `drill` 的 14 关全部按设计表现：改一个字节、删一个文件、加一个文件、改 manifest、
   删封印，五种坏法都被抓住并点名。
 
 **还没拿到的**：一次带计时的、真正破坏性的演练（remove → restore → install → 重启 GUI）。
-执行者就是当前会话，重启会中断流程本身，所以它和 B5（把 `link:` 换成真实 tgz 安装）
-一起排在收尾阶段的一个专门重启窗口里。在那之前，本手册的 RTO 数字请当作估算。
+执行者就是当前会话，重启会中断流程本身，所以它排在收尾阶段的一个专门重启窗口里。
+在那之前，本手册的 RTO 数字请当作估算。
+
+> B5「把 `link:` 换成真实 tgz 安装」已经补上：`pnpm run smoke:load` 的阶段 F 会 `npm pack`
+> 出真正的发布产物，把它装进第二个一次性 profile，并断言它是**实体化拷贝而不是指回仓库的
+> 链接**。A–E 装的是工作树，所以它们全绿并不能说明用户装到的是什么。

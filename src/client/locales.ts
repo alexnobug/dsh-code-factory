@@ -131,6 +131,8 @@ export const zh = {
   'pipeline.gate.script': '脚本门禁',
   'pipeline.gate.composite': '复合门禁',
   'pipeline.gate.dod': 'DoD 门禁',
+  'pipeline.gate.unknown': '门禁未知',
+  'pipeline.gate.unknownHint': '该阶段的门禁类型无法解析：流水线模板已缺失，也没有最后一次门禁记录',
 
   /* ---------------------------------------------------------------- tabs */
   'tabs.feed': '实时动态',
@@ -142,6 +144,8 @@ export const zh = {
   'feed.empty.body': 'factory_plan 建立工厂后，协作事件会实时出现在这里',
   'feed.round': 'R{round}',
   'feed.stage': '阶段 {stage}',
+  'feed.endpoint.unparsed': '无法解析',
+  'feed.endpoint.unparsedHint': '这条记录的来源/收件人无法解析，工厂记录里没有这一方（不做替换，按原样显示）',
 
   'feed.kind.system': '系统',
   'feed.kind.dispatch': '派发',
@@ -315,6 +319,8 @@ export const en: Record<CodeFactoryLocaleKey, string> = {
   'pipeline.gate.script': 'script gate',
   'pipeline.gate.composite': 'composite gate',
   'pipeline.gate.dod': 'DoD gate',
+  'pipeline.gate.unknown': 'gate unknown',
+  'pipeline.gate.unknownHint': 'this stage\'s gate type could not be resolved: the pipeline template is gone and no gate verdict was recorded',
 
   'tabs.feed': 'Live feed',
   'tabs.artifacts': 'Artifacts {count}',
@@ -324,6 +330,8 @@ export const en: Record<CodeFactoryLocaleKey, string> = {
   'feed.empty.body': 'Once factory_plan stages a factory, collaboration events land here live',
   'feed.round': 'R{round}',
   'feed.stage': 'stage {stage}',
+  'feed.endpoint.unparsed': 'unparsed',
+  'feed.endpoint.unparsedHint': 'this record\'s sender/recipient could not be parsed — no such party exists in the factory record, so it is shown as-is',
 
   'feed.kind.system': 'system',
   'feed.kind.dispatch': 'dispatch',

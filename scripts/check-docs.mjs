@@ -155,6 +155,7 @@ function newestMtime(root, filter) {
 const DOCS = {
   readme: 'README.md',
   readmeZh: 'README_ZH.md',
+  rollback: 'ROLLBACK.md',
   architecture: 'docs/architecture.md',
   roles: 'docs/roles-and-pipelines.md',
   e2e: 'docs/E2E-ACCEPTANCE.md',
@@ -264,19 +265,54 @@ if (!verifyMatch || !doctorMatch) {
  * runs them too and derives the numbers the README prints.
  *
  * `scripts/load-smoke.mjs` is deliberately NOT run here: it needs `dsh` on PATH,
- * which a CI runner does not have, so its ratio stays a stated exception.
+ * which a CI runner does not have. Its ratio is therefore derived a different
+ * way — by counting the `STAGES` array in its source. Running the program is
+ * what proves the ratio; reading the array is what keeps the README's copy of it
+ * from drifting, and the drift is the failure this gate exists to catch.
  */
 const engineDrillRun = runNode('scripts/engine-drill.mjs', ['--quiet'])
 const gatesDrillRun = runNode('scripts/gates-drill.mjs', ['--quiet'])
+/*
+ * `ROLLBACK.md` ships in the tarball, so its stage count is a claim a user can act
+ * on. It was `12 关` for two releases after the drill had grown to 14 — nothing
+ * observed it, because the file was not in `DOCS` at all. Running the drill is
+ * the same derivation the other two ratios get.
+ */
+const backupDrillRun = runNode('scripts/profile-backup.mjs', ['drill'])
 
 const engineDrill = /SUCCESS: engine drill — (\d+)\/(\d+) stages passed/.exec(engineDrillRun.out)
 const gatesDrill = /SUCCESS: gates drill — (\d+)\/(\d+) stages passed/.exec(gatesDrillRun.out)
+const backupDrill = /drill: all (\d+) stages behaved as designed/.exec(backupDrillRun.out)
 
-if (!engineDrill || !gatesDrill) {
+if (!engineDrill || !gatesDrill || !backupDrill) {
   console.error('check-docs: could not parse the drill summaries (exit 2)')
   console.error(`  engine exit=${engineDrillRun.status}\n${engineDrillRun.out.slice(-800)}`)
   console.error(`  gates exit=${gatesDrillRun.status}\n${gatesDrillRun.out.slice(-800)}`)
+  console.error(`  backup exit=${backupDrillRun.status}\n${backupDrillRun.out.slice(-800)}`)
   process.exit(2)
+}
+
+/**
+ * Counts the stages `scripts/load-smoke.mjs` declares.
+ *
+ * The drill cannot run in CI (no `dsh` on PATH), but both READMEs print its
+ * `n/n` ratio, so the number has to come from somewhere other than prose. This
+ * reads the declared `STAGES` array instead of trusting a count in a comment: if
+ * the array is reshaped, the gate fails loudly rather than quietly counting zero.
+ */
+function loadSmokeStages() {
+  const source = readFileSync(join(repoRoot, 'scripts', 'load-smoke.mjs'), 'utf8')
+  const block = /^const STAGES = \[([\s\S]*?)^\]/m.exec(source)
+  if (!block) {
+    console.error('check-docs: could not find the STAGES array in scripts/load-smoke.mjs (exit 2)')
+    process.exit(2)
+  }
+  const entries = block[1].split(/\r?\n/).filter((line) => /^\s*['"]/.test(line))
+  if (entries.length < 2) {
+    console.error(`check-docs: scripts/load-smoke.mjs declares only ${entries.length} stage(s) — refusing to derive a ratio from that (exit 2)`)
+    process.exit(2)
+  }
+  return entries.length
 }
 
 /** The single source of truth every claim below is compared against. */
@@ -293,6 +329,8 @@ const V = {
   engineDrillStages: Number(engineDrill[2]),
   gatesDrillPass: Number(gatesDrill[1]),
   gatesDrillStages: Number(gatesDrill[2]),
+  backupDrillStages: Number(backupDrill[1]),
+  loadSmokeStages: loadSmokeStages(),
   verifyLines: editorLines(join(repoRoot, 'scripts/verify.mjs')),
   doctorLines: editorLines(join(repoRoot, 'scripts/doctor.mjs')),
   compatibilityLines: editorLines(join(repoRoot, 'compatibility.json')),
@@ -320,14 +358,36 @@ const SRC_GROUPS = {
   web: ['src/web', ['.ts']],
   'index+command': [null, ['.ts']], // src/index.ts + src/command.ts
 }
+/**
+ * Every source file under `dir`, **recursively**, as repo-relative POSIX paths.
+ *
+ * This walk used to be a single `readdirSync`, which silently stopped seeing
+ * anything in a subdirectory. Review finding M5 split `src/tools/engine.ts` into
+ * `src/tools/engine/*.ts` and the `tools` group immediately reported 1601 lines
+ * instead of ~4900 — the rule did not notice ~3.3k lines of the codebase, and a
+ * module the inventory cannot see is a module the inventory cannot guard. The
+ * sort is for the failure messages: the module list must not depend on
+ * filesystem enumeration order.
+ */
+function sourceFilesUnder(dir, extensions) {
+  const found = []
+  const walk = (rel) => {
+    for (const entry of readdirSync(join(repoRoot, rel), { withFileTypes: true })) {
+      const child = `${rel}/${entry.name}`
+      if (entry.isDirectory()) walk(child)
+      else if (entry.isFile() && extensions.includes(entry.name.slice(entry.name.lastIndexOf('.')))) found.push(child)
+    }
+  }
+  walk(dir)
+  return found.sort()
+}
+
 function measureGroup(name) {
   const [dir, extensions] = SRC_GROUPS[name]
   const files =
     dir === null
       ? ['src/index.ts', 'src/command.ts'].filter((f) => existsSync(join(repoRoot, f)))
-      : readdirSync(join(repoRoot, dir), { withFileTypes: true })
-          .filter((e) => e.isFile() && extensions.includes(e.name.slice(e.name.lastIndexOf('.'))))
-          .map((e) => `${dir}/${e.name}`)
+      : sourceFilesUnder(dir, extensions)
   const lines = files.reduce((n, f) => n + editorLines(join(repoRoot, f)), 0)
   return { modules: files.length, lines, files }
 }
@@ -454,6 +514,31 @@ const CLAIMS = [
     files: [DOCS.readme, DOCS.readmeZh],
     re: /`SUCCESS: gates drill — (\d+)\/(\d+) stages passed`/g,
     expect: () => [V.gatesDrillPass, V.gatesDrillStages],
+  },
+  {
+    /*
+     * `ROLLBACK.md` ships inside the tarball (`files` lists it), so a wrong stage
+     * count there is a wrong instruction in the reader's hands during an
+     * incident. It said `12 关` while the drill ran 14, and nothing noticed
+     * because the runbook was outside this gate entirely.
+     */
+    id: 'backup drill stages (ROLLBACK.md)',
+    files: [DOCS.rollback],
+    re: /自检 (\d+) 关|`drill` 的 (\d+) 关/g,
+    expect: () => [V.backupDrillStages, V.backupDrillStages],
+  },
+  {
+    /*
+     * The loaded-smoke ratio is derived by counting the drill's own `STAGES`
+     * array, because this gate cannot run it (it needs `dsh` on PATH). Before
+     * this rule the number was hand-copied into both READMEs with nothing
+     * observing it — which is how a drill grows a stage and the table keeps
+     * claiming the old total.
+     */
+    id: 'load smoke ratio (README tables)',
+    files: [DOCS.readme, DOCS.readmeZh],
+    re: /`SUCCESS: load smoke — (\d+)\/(\d+) stages passed`/g,
+    expect: () => [V.loadSmokeStages, V.loadSmokeStages],
   },
 
   // ---- verify: script lines ----------------------------------------------
@@ -1120,12 +1205,6 @@ const COUNTER_EXCEPTIONS = [
   { token: '2 个', reason: '会话 slug 示例等零散环境事实' },
   { token: '404', reason: 'HTTP 状态码（契约事实，非计数）' },
   { token: '8/8', reason: 'doctor 全绿口径；规范位置已由 CLAIMS 覆盖，其余为流程性表述' },
-  {
-    token: '5/5',
-    reason:
-      'load-smoke 的阶段比（`pnpm run smoke:load`）。它需要 PATH 上有 dsh 才能装载真实 profile，' +
-      'CI 运行器没有 dsh，所以这个数字无法在本门禁里派生——只能在装了 DSH 的机器上实跑得到',
-  },
   { token: '10 分钟', reason: '最小验收路径的时间预算（人写的预算，不是代码事实）' },
 ]
 {

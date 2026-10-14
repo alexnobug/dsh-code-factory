@@ -41,6 +41,7 @@ import {
   MEMBER_STATUSES,
   MESSAGE_KINDS,
   STAGE_STATUSES,
+  UNKNOWN_GATE_TYPE,
 } from '../shared/types.js'
 import type {
   AlertKind,
@@ -262,7 +263,9 @@ function normalizeStage(raw: unknown): SnapshotStage | undefined {
     roles: (asArray(raw.roles) ?? []).filter((role): role is string => typeof role === 'string'),
     parallel: raw.parallel === true,
     humanApproval: raw.humanApproval === true,
-    gateType: oneOf(GATE_TYPES, raw.gateType, 'checklist'),
+    // A `gateType` the host could not resolve is reported as such, not as the
+    // most permissive rule available.
+    gateType: knownOf(GATE_TYPES, raw.gateType) ?? UNKNOWN_GATE_TYPE,
   }
   return failGoto === undefined ? stage : { ...stage, failGoto }
 }
@@ -295,6 +298,35 @@ function normalizeArtifact(raw: unknown): ArtifactRecord | undefined {
   }
 }
 
+/**
+ * Endpoint shown for a feed row whose `from`/`to` could not be read.
+ *
+ * A feed row is the one place the panel speaks for two parties at once, and a
+ * malformed one used to be attributed to `system → captain`: names the durable
+ * record never contained, rendered as an authoritative sender and recipient.
+ * A row that cannot be attributed carries this marker instead — the row is still
+ * shown (something did arrive, and its body may still be readable), but the
+ * endpoint renders as unparsed rather than as a party that never wrote.
+ */
+export const UNKNOWN_ENDPOINT = 'unknown'
+
+/**
+ * Read one feed endpoint.
+ *
+ * Unlike the other optional fields, `from`/`to` must not be defaulted to a
+ * plausible value: `system` and `captain` are real senders, so substituting one
+ * would invent the fact the row is missing.
+ *
+ * @param value - untrusted wire value.
+ * @returns the recorded endpoint, or {@link UNKNOWN_ENDPOINT} when it is absent
+ *   or blank.
+ */
+function endpointOf(value: unknown): string {
+  const text = asString(value)
+  if (text === undefined || text.trim() === '') return UNKNOWN_ENDPOINT
+  return text
+}
+
 function normalizeMessage(raw: unknown): FactoryMessage | undefined {
   if (!isRecord(raw)) return undefined
   const id = asString(raw.id)
@@ -302,8 +334,8 @@ function normalizeMessage(raw: unknown): FactoryMessage | undefined {
   if (!id || ts === undefined) return undefined
   const message: FactoryMessage = {
     id,
-    from: asString(raw.from) ?? 'system',
-    to: asString(raw.to) ?? 'captain',
+    from: endpointOf(raw.from),
+    to: endpointOf(raw.to),
     content: asString(raw.content) ?? '',
     ts,
   }

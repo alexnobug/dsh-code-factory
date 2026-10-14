@@ -134,6 +134,9 @@ const REQUIRED = [
   'package/compatibility.json',
   'package/README.md',
   'package/README_ZH.md',
+  // The version -> commit table. Whoever installs the tarball on a machine with
+  // no checkout is exactly the person who needs to know what changed and when.
+  'package/CHANGELOG.md',
   'package/LICENSE',
   'package/types/client.d.ts',
   // The two scripts that ARE published. doctor.mjs answers "is this installation

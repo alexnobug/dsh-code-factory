@@ -24,10 +24,15 @@
  *    that wrote it. A process that waited, timed out and then took over a stale
  *    lock writes a NEW token; the original owner's release sees a token mismatch
  *    and leaves the file alone instead of deleting the new owner's lock.
- *  - **Staleness is judged by liveness first, age second.** A lock whose owning
- *    process is gone is abandoned immediately (no waiting out a timeout after a
- *    crash). Age is only the fallback for a pid that has been recycled or that
- *    this platform refuses to probe.
+ *  - **Staleness is judged by liveness first, age second, and never on a file we
+ *    could not read.** A lock whose owning process is gone is abandoned
+ *    immediately (no waiting out a timeout after a crash). Age is only the
+ *    fallback for a pid that has been recycled or that this platform refuses to
+ *    probe. A lock file that exists but cannot be parsed (EACCES, EBUSY, a torn
+ *    write) is *not* evidence of an abandoned lock: it is a holder that cannot be
+ *    disproved, so it is treated as held and the wait ends in a
+ *    {@link FactoryFileLockTimeoutError} that names the reason. Taking over a
+ *    file we could not read is how two writers reach one record.
  *  - **Waiting is bounded and reported.** The wait never spins silently: the
  *    caller gets `onWait` callbacks and, at the deadline, a
  *    {@link FactoryFileLockTimeoutError} naming the holder — so "the GUI stopped
@@ -57,15 +62,29 @@ export class FactoryFileLockTimeoutError extends FactoryError {
   readonly waitedMs: number
   /** The holder recorded in the file, when it could be read. */
   readonly holder: FactoryFileLockHolder | undefined
+  /** Why the lock file could not be read, when it exists but is unreadable. */
+  readonly reason: string | undefined
 
-  constructor(key: string, file: string, waitedMs: number, holder: FactoryFileLockHolder | undefined) {
+  constructor(
+    key: string,
+    file: string,
+    waitedMs: number,
+    holder: FactoryFileLockHolder | undefined,
+    reason?: string,
+  ) {
     const who =
-      holder === undefined
-        ? 'another process'
-        : `pid ${holder.pid}${holder.host === undefined ? '' : ` on ${holder.host}`}`
+      holder !== undefined
+        ? `pid ${holder.pid}${holder.host === undefined ? '' : ` on ${holder.host}`}`
+        : reason === undefined
+          ? 'another process'
+          : `a lock file that cannot be read (${reason})`
     super(
       'file_lock_timeout',
       `factory "${key}" is locked by ${who} (${file}); waited ${waitedMs}ms. ` +
+        (reason === undefined
+          ? ''
+          : `The lock file exists but could not be read (${reason}), so it is held rather than `
+            + 'treated as stale: taking it over would let two writers reach one record. ') +
         'Another DSH host has this workspace open — close it, or raise the wait, rather than letting both write.',
     )
     this.name = 'FactoryFileLockTimeoutError'
@@ -73,6 +92,7 @@ export class FactoryFileLockTimeoutError extends FactoryError {
     this.file = file
     this.waitedMs = waitedMs
     this.holder = holder
+    this.reason = reason
   }
 }
 
@@ -157,23 +177,65 @@ export function factoryLockFile(root: string, factoryId: string): string {
   return path.join(root, '.locks', `${factoryId}.lock`)
 }
 
-/** Parse a lock file's contents; `undefined` when it is absent or unreadable. */
-async function readHolder(file: string): Promise<FactoryFileLockHolder | undefined> {
+/**
+ * What reading a lock file told us.
+ *
+ * The three states are deliberately distinct: `absent` is the only one the
+ * stale-age path may act on, and `unreadable` must never be mistaken for it.
+ */
+type LockFileRead =
+  | { readonly state: 'held'; readonly holder: FactoryFileLockHolder }
+  | { readonly state: 'absent' }
+  | { readonly state: 'unreadable'; readonly reason: string }
+
+/**
+ * Name the I/O failure behind an unreadable lock, so the refusal says something.
+ *
+ * @param error - whatever `readFile` / `JSON.parse` threw.
+ * @returns the errno code when there is one, else the message.
+ */
+function readFailureReason(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code
+  if (typeof code === 'string' && code !== '') return code
+  const message = (error as { message?: unknown } | null)?.message
+  if (typeof message === 'string' && message !== '') return message
+  return 'unnamed read failure'
+}
+
+/**
+ * Read the lock file.
+ *
+ * `ENOENT` means the holder released between our failed create and this read —
+ * that is absence, and absence is the only thing a stale-age takeover may act
+ * on. Every other failure (EACCES, EBUSY, a torn or malformed body) means the
+ * file is there and we do not know who holds it; callers must treat that as
+ * held.
+ */
+async function readHolder(file: string): Promise<LockFileRead> {
   try {
     const text = await readFile(file, { encoding: 'utf8' })
     const parsed: unknown = JSON.parse(text)
-    if (parsed === null || typeof parsed !== 'object') return undefined
-    const candidate = parsed as Partial<FactoryFileLockHolder>
-    if (typeof candidate.token !== 'string' || typeof candidate.pid !== 'number') return undefined
-    return {
-      token: candidate.token,
-      pid: candidate.pid,
-      ...(typeof candidate.host === 'string' ? { host: candidate.host } : {}),
-      startedAt: typeof candidate.startedAt === 'number' ? candidate.startedAt : 0,
-      key: typeof candidate.key === 'string' ? candidate.key : '',
+    if (parsed === null || typeof parsed !== 'object') {
+      return { state: 'unreadable', reason: 'malformed lock body' }
     }
-  } catch {
-    return undefined
+    const candidate = parsed as Partial<FactoryFileLockHolder>
+    if (typeof candidate.token !== 'string' || typeof candidate.pid !== 'number') {
+      return { state: 'unreadable', reason: 'malformed lock body' }
+    }
+    return {
+      state: 'held',
+      holder: {
+        token: candidate.token,
+        pid: candidate.pid,
+        ...(typeof candidate.host === 'string' ? { host: candidate.host } : {}),
+        startedAt: typeof candidate.startedAt === 'number' ? candidate.startedAt : 0,
+        key: typeof candidate.key === 'string' ? candidate.key : '',
+      },
+    }
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code
+    if (code === 'ENOENT') return { state: 'absent' }
+    return { state: 'unreadable', reason: readFailureReason(error) }
   }
 }
 
@@ -251,9 +313,10 @@ export async function acquireFactoryFileLock(
         stole,
         release: async () => {
           // Only ever remove OUR lock. After a stale takeover the token differs,
-          // and deleting it would drop the new owner's mutual exclusion.
+          // and deleting it would drop the new owner's mutual exclusion. An
+          // unreadable file is left alone too: it cannot be proven to be ours.
           const current = await readHolder(file)
-          if (current !== undefined && current.token !== token) return
+          if (current.state === 'held' && current.holder.token !== token) return
           await rm(file, { force: true })
         },
       }
@@ -262,20 +325,26 @@ export async function acquireFactoryFileLock(
       if (code !== 'EEXIST') throw error
     }
 
-    // Someone holds it. Liveness first: a crashed owner must not cost a timeout.
-    const holder = await readHolder(file)
+    // Someone holds it — or the last holder just released it. Liveness first: a
+    // crashed owner must not cost a timeout. Age is the fallback, and it applies
+    // only to `absent`: an unreadable lock file is a holder we cannot disprove,
+    // so it is treated as held and reported instead of taken over.
+    const read = await readHolder(file)
     const ageMs = await lockAgeMs(file, now())
-    const ownerGone = holder !== undefined && !alive(holder.pid)
-    const unreadableAndOld = holder === undefined && ageMs !== undefined && ageMs > staleMs
+    const holder = read.state === 'held' ? read.holder : undefined
+    const ownerGone = read.state === 'held' && !alive(read.holder.pid)
+    const absentAndOld = read.state === 'absent' && ageMs !== undefined && ageMs > staleMs
 
-    if (ownerGone || unreadableAndOld) {
+    if (ownerGone || absentAndOld) {
       options.onStale?.({ file, holder, ageMs: ageMs ?? 0 })
       await rm(file, { force: true })
       stole = true
       continue
     }
 
-    if (waited >= timeoutMs) throw new FactoryFileLockTimeoutError(key, file, waited, holder)
+    if (waited >= timeoutMs) {
+      throw new FactoryFileLockTimeoutError(key, file, waited, holder, read.state === 'unreadable' ? read.reason : undefined)
+    }
     options.onWait?.({ file, waitedMs: waited, holder })
     await sleep(pollMs)
     waited += pollMs

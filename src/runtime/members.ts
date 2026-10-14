@@ -45,7 +45,7 @@ import type { ContinuableStartSpec } from '@deepseek-ai/dsh-subagent'
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { FactoryState, MemberState, RoleDef } from '../shared/types.js'
-import { canonicalRoleId, getRole } from '../domain/roles.js'
+import { canonicalRoleId } from '../domain/roles.js'
 import { renderMemberBrief, renderStageDispatch } from '../prompt/member-brief.js'
 import type { MemberDispatchFocus } from '../prompt/member-brief.js'
 import { runDetachedFromFactoryLocks } from '../store/lock.js'
@@ -64,7 +64,7 @@ import {
 } from './compat.js'
 import type { MemberDeliveryMode, MemberDeliveryReceipt } from './compat.js'
 import { describeProviderVerdict, inspectMemberProvider } from './provider-guard.js'
-import { MEMBER_BASE_TOOL_NAMES, computeMemberToolFilter, probeToolSurface, validateMemberBaseTools } from './tool-surface.js'
+import { computeMemberToolFilter, probeToolSurface, validateMemberBaseTools } from './tool-surface.js'
 
 /* ------------------------------------------------------------------ consts */
 
@@ -174,11 +174,6 @@ export interface MemberSendResult {
 /** Canonical role id of a member record / role definition. */
 export function memberRoleId(role: RoleDef | string): string {
   return canonicalRoleId(typeof role === 'string' ? role : role.id)
-}
-
-/** The mailbox key this member uses; `store.mailboxKey` sanitises it identically. */
-export function memberMailboxKey(role: RoleDef | string): string {
-  return memberRoleId(role)
 }
 
 /** Finds one member record, canonicalising the role spelling. */
@@ -532,38 +527,6 @@ export function interruptMember(
 /* ----------------------------------------------------------------- drain */
 
 /**
- * Releases one member's resident activation and marks it removed.
- *
- * The durable session survives (the harness "deliberately preserves continuable
- * sessions"); what ends is the live activation, so the member can no longer be
- * cold-resumed by a later delivery unless the caller re-adds it.
- *
- * @param ctx - plugin context.
- * @param caller - the exact live captain agent.
- * @param sessionId - the member's durable child session id.
- * @param state - optional factory record whose member is marked `removed`.
- * @returns the drain outcome.
- */
-export async function drainMember(
-  ctx: Context,
-  caller: Agent,
-  sessionId: string,
-  state?: FactoryState,
-): Promise<{ readonly ok: boolean; readonly error?: string }> {
-  // Draining releases a live child activation: the host does asynchronous teardown
-  // work behind this await, and `factory_delete` performs it inside its locked
-  // window, so the child's own async resources must not inherit our held set.
-  const result = await runDetachedFromFactoryLocks(() => drainMemberChildren(ctx.subagents, caller, [sessionId]))
-  if (result.ok && state !== undefined) {
-    const member = state.members.find((candidate) => candidate.sessionId === sessionId)
-    if (member !== undefined) {
-      transitionMember(member, 'removed')
-    }
-  }
-  return result
-}
-
-/**
  * Releases several members at once (halt / delete / archive).
  *
  * @param ctx - plugin context.
@@ -631,16 +594,6 @@ export async function reconcileMembers(
 }
 
 /* ----------------------------------------------------------------- misc */
-
-/** The member tools a member is allowed to call (for logs and the cockpit). */
-export function memberToolNames(): readonly string[] {
-  return MEMBER_BASE_TOOL_NAMES
-}
-
-/** Role definition for a member record, when the registry knows it. */
-export function memberRole(role: string): RoleDef | undefined {
-  return getRole(role)
-}
 
 /** Exported for tests: the exact durable-id cast boundary. */
 export { asSessionId }

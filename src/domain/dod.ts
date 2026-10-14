@@ -209,17 +209,6 @@ export function extractAcceptanceIds(text: string): readonly string[] {
   return ids
 }
 
-/** The last line of a report that states a conclusion (`结论: …`), if any. */
-export function lastConclusionLine(content: string): string | undefined {
-  const lines = content.split(/\r?\n/)
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const line = lines[index] ?? ''
-    const normalized = normalizeForMatch(line)
-    if (normalized.includes('结论:')) return line.trim()
-  }
-  return undefined
-}
-
 /** Commands still owed to the DoD audit, for the runtime to execute. */
 export function pendingDodCommands(defs: readonly DodItemDef[] = DOD_ITEMS): readonly string[] {
   const commands: string[] = []

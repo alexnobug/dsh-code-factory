@@ -27,7 +27,7 @@
  */
 
 import type { FactoryState, GateDef, RoleDef, StageDef } from '../shared/types.js'
-import { GATE_TYPE_LABELS, missingHeadings } from '../domain/gates.js'
+import { GATE_TYPE_LABELS } from '../domain/gates.js'
 import { getPipeline, getStage, resolveStageRoles } from '../domain/pipeline.js'
 import { canonicalRoleId, roleTitle } from '../domain/roles.js'
 
@@ -290,34 +290,4 @@ export function renderStageDispatch(role: RoleDef, state: FactoryState, focus: M
   lines.push('【交付方式】完成后调用 `factory_report` 上报产出清单 + 自检结论 + 真实证据；卡住则 `factory_block`。')
   lines.push(GATE_AUTHORITY_RULE)
   return lines.join('\n')
-}
-
-/* ------------------------------------------------------------ inspection */
-
-/** Sections the member must produce for one stage, for the cockpit's hint line. */
-export function requiredSectionsOfStage(state: FactoryState, stageId: string): readonly string[] {
-  const stage = getStage(state.pipeline, stageId)
-  if (stage === undefined) return []
-  const sections: string[] = []
-  const walk = (gate: GateDef): void => {
-    if (gate.requiredSections !== undefined) sections.push(...gate.requiredSections)
-    for (const child of gate.checks ?? []) walk(child)
-  }
-  walk(stage.gate)
-  return [...new Set(sections)]
-}
-
-/**
- * Detects which stage gate requirements an artifact already satisfies.
- *
- * Used by the cockpit and by the captain's pre-gate sanity check to *explain* a
- * would-be failure. It delegates to the very matcher the gate uses
- * (`domain.gates.missingHeadings`), so the hint and the verdict cannot disagree.
- *
- * @param content - the artifact text.
- * @param required - required section titles.
- * @returns the sections that are still missing.
- */
-export function missingSections(content: string, required: readonly string[]): readonly string[] {
-  return missingHeadings(content, required)
 }

@@ -16,9 +16,6 @@
 
 import { createHash } from 'node:crypto'
 
-// `MEMBER_STATUSES` is re-exported below for every existing importer, but the
-// local binding is what `summarizeMembers` counts against, so it is imported too.
-import { MEMBER_STATUSES } from '../shared/types.js'
 import type {
   FactoryPhase,
   FactoryState,
@@ -55,6 +52,45 @@ export class FactoryStateError extends FactoryError {
   constructor(message: string) {
     super('state', message)
     this.name = 'FactoryStateError'
+  }
+}
+
+/**
+ * A `factory.json` carries a `schemaVersion` this build must not interpret
+ * (review finding M8).
+ *
+ * Distinct from its parent so a caller can tell "this file is corrupt" from
+ * "this file is *newer than me*": the second is not damage, it is a downgrade,
+ * and the only safe answer is to refuse rather than guess what the record means.
+ *
+ * @example
+ * ```ts
+ * catch (error) {
+ *   if (error instanceof FactorySchemaVersionError) {
+ *     console.error(`插件太旧，升级后重试：${error.file}（记录 v${error.found}，本版本认到 v${error.supported}）`)
+ *   }
+ * }
+ * ```
+ */
+export class FactorySchemaVersionError extends FactoryStateError {
+  /** Absolute path of the offending `factory.json`. */
+  readonly file: string
+  /** The `schemaVersion` found on disk, already parsed to a number. */
+  readonly found: number
+  /** The newest `schemaVersion` this build knows how to interpret. */
+  readonly supported: number
+
+  constructor(file: string, found: number, supported: number, message?: string) {
+    super(
+      message ??
+        `${file} 的 schemaVersion 是 ${found}，本版本只认到 ${supported}` +
+          ` —— 这份记录是更新的插件写的，拒绝按旧 schema 猜着读。` +
+          `升级 dsh-code-factory 后再打开它。`,
+    )
+    this.name = 'FactorySchemaVersionError'
+    this.file = file
+    this.found = found
+    this.supported = supported
   }
 }
 
@@ -209,16 +245,6 @@ function trimTrailingSeparator(value: string, separator: string): string {
  */
 export type FactoryTaskStatus = 'pending' | 'claimed' | 'in_progress' | 'completed' | 'failed' | 'cancelled'
 
-/** Every task status, in lifecycle order. */
-export const FACTORY_TASK_STATUSES: readonly FactoryTaskStatus[] = [
-  'pending',
-  'claimed',
-  'in_progress',
-  'completed',
-  'failed',
-  'cancelled',
-]
-
 /** Legal task transitions. `claimed` may never jump straight to `completed`. */
 export const TASK_STATUS_TRANSITIONS: Readonly<Record<FactoryTaskStatus, readonly FactoryTaskStatus[]>> = {
   pending: ['claimed', 'cancelled'],
@@ -285,36 +311,6 @@ export const FACTORY_PHASE_TRANSITIONS: Readonly<Record<FactoryPhase, readonly F
  * drift is silent — the parser substitutes its fallback instead of reporting.
  */
 export { FACTORY_PHASES, MEMBER_STATUSES, STAGE_STATUSES } from '../shared/types.js'
-
-/** True when the task status is terminal for the current attempt. */
-export function isTerminalTaskStatus(status: FactoryTaskStatus): boolean {
-  return TASK_STATUS_TRANSITIONS[status].length === 0
-}
-
-/** True when the factory phase cannot change any more. */
-export function isTerminalPhase(phase: FactoryPhase): boolean {
-  return FACTORY_PHASE_TRANSITIONS[phase].length === 0
-}
-
-/** Predicate for {@link TASK_STATUS_TRANSITIONS}. */
-export function canTransitionTask(from: FactoryTaskStatus, to: FactoryTaskStatus): boolean {
-  return TASK_STATUS_TRANSITIONS[from]?.includes(to) ?? false
-}
-
-/** Predicate for {@link STAGE_STATUS_TRANSITIONS}. */
-export function canTransitionStage(from: StageStatus, to: StageStatus): boolean {
-  return STAGE_STATUS_TRANSITIONS[from]?.includes(to) ?? false
-}
-
-/** Predicate for {@link MEMBER_STATUS_TRANSITIONS}. */
-export function canTransitionMember(from: MemberStatus, to: MemberStatus): boolean {
-  return MEMBER_STATUS_TRANSITIONS[from]?.includes(to) ?? false
-}
-
-/** Predicate for {@link FACTORY_PHASE_TRANSITIONS}. */
-export function canTransitionPhase(from: FactoryPhase, to: FactoryPhase): boolean {
-  return FACTORY_PHASE_TRANSITIONS[from]?.includes(to) ?? false
-}
 
 /** Throw a {@link FactoryTransitionError} unless the transition is legal. */
 export function assertTransition(kind: 'task' | 'stage' | 'member' | 'phase', from: string, to: string): void {
@@ -409,12 +405,6 @@ export function transitionMember(member: MemberState, to: MemberStatus, at: numb
   return member
 }
 
-/** Count one dispatch attempt on a stage. */
-export function countStageAttempt(rec: StageStateRec): StageStateRec {
-  rec.attempts += 1
-  return rec
-}
-
 /**
  * Apply a legal phase change in place and touch the factory's `updatedAt`.
  *
@@ -435,6 +425,114 @@ export function transitionPhase(state: FactoryState, to: FactoryPhase, at: numbe
   return state
 }
 
+/* -------------------------------------------------------- schema migration */
+
+/**
+ * Schema version of a `factory.json` that carries **no** `schemaVersion` field:
+ * every record written before versioning existed (review finding M8).
+ *
+ * Declared here, beside {@link migrateFactoryState} and the version assertion,
+ * because those three are one fact — the store re-exports it next to its own
+ * `FACTORY_SCHEMA_VERSION` so a caller only ever needs one import path.
+ */
+export const FACTORY_SCHEMA_VERSION_LEGACY = 0
+
+/** How a raw `schemaVersion` value reads in a refusal message. */
+function describeRawVersion(raw: unknown): string {
+  if (typeof raw === 'number') return String(raw)
+  if (typeof raw === 'string') return JSON.stringify(raw)
+  if (raw === null) return 'null'
+  return JSON.stringify(raw) ?? String(raw)
+}
+
+/**
+ * Refuse a `factory.json` whose `schemaVersion` this build must not interpret,
+ * and hand back the schema version the record should be read as.
+ *
+ * The return value is the point: the check and the normalisation are one step,
+ * so the version can never be validated on one line and re-derived (guessed) on
+ * the next.
+ *
+ * A **non-number** `schemaVersion` is a refusal, not a fallback: `"1"`, `null`
+ * and `{}` are all "somebody or something wrote a version field this build does
+ * not understand", and coercing any of them is exactly the guess M8 is about.
+ *
+ * @param raw the parsed JSON value of the `schemaVersion` field, unvalidated.
+ * @param absent the version to resolve `undefined` to — the "written before
+ *   versioning existed" value, {@link FACTORY_SCHEMA_VERSION_LEGACY} in practice.
+ * @returns `absent` when the field is missing, otherwise the found version.
+ * @throws FactorySchemaVersionError when the value is > `supported`, or is not a
+ *   non-negative integer.
+ */
+export function assertSupportedSchemaVersion(
+  raw: unknown,
+  file: string,
+  supported: number,
+  absent: number,
+): number {
+  if (raw === undefined) return absent
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0) {
+    throw new FactorySchemaVersionError(
+      file,
+      absent,
+      supported,
+      `${file} 的 schemaVersion 是 ${describeRawVersion(raw)}（${raw === null ? 'null' : typeof raw}），不是非负整数` +
+        ` —— 无法判断这份记录属于哪一版 schema，拒绝按旧 schema 猜着读。`,
+    )
+  }
+  if (raw > supported) throw new FactorySchemaVersionError(file, raw, supported)
+  return raw
+}
+
+/**
+ * Bring a persisted record forward to `to`, one schema step at a time.
+ *
+ * This is what makes the version check load-bearing: the version travels
+ * *through* here instead of being read and thrown away. A step this function
+ * does not know **throws** — silently returning the record unchanged is the
+ * exact bug (M8: a renamed or re-meaning field becomes a silent misread of the
+ * single source of truth), so an unknown step must fail loudly rather than let
+ * a caller believe the record was understood.
+ *
+ * 0 → 1 is a pure **stamp**. Nothing in the record moved: v1 is what every
+ * existing `factory.json` already is, and the only new fact is the version
+ * number itself. Inventing a field rewrite here would be a lie about a shape
+ * change that never happened — and the next real migration is written against
+ * whatever this chain already claims.
+ *
+ * @throws FactoryStateError when `from`/`to` are not usable versions, when this
+ *   is a downgrade, or when a step in the chain is not implementable.
+ */
+export function migrateFactoryState(state: FactoryState, from: number, to: number): FactoryState {
+  if (!Number.isInteger(from) || from < 0) {
+    throw new FactoryStateError(`migrateFactoryState: "from" must be a non-negative integer, got ${describeRawVersion(from)}`)
+  }
+  if (!Number.isInteger(to) || to < 0) {
+    throw new FactoryStateError(`migrateFactoryState: "to" must be a non-negative integer, got ${describeRawVersion(to)}`)
+  }
+  if (from > to) {
+    throw new FactoryStateError(`migrateFactoryState: refusing to downgrade factory ${state.id} from schema ${from} to ${to}`)
+  }
+
+  let current = state
+  let version = from
+  while (version < to) {
+    switch (version) {
+      case 0:
+        // 0 -> 1: PURE STAMP, the record shape genuinely did not change.
+        current = { ...current, schemaVersion: 1 }
+        break
+      default:
+        throw new FactoryStateError(
+          `migrateFactoryState: no migration step ${version} -> ${version + 1} for factory ${state.id}` +
+            ` —— 版本链在这里断了，拒绝把记录原样当成新版使用。`,
+        )
+    }
+    version += 1
+  }
+  return current
+}
+
 /* ---------------------------------------------------------------- queries */
 
 /** The stage record with this id, or `undefined`. */
@@ -442,33 +540,9 @@ export function findStage(state: FactoryState, stageId: string): StageStateRec |
   return state.stages.find((stage) => stage.id === stageId)
 }
 
-/** Like {@link findStage} but throws when the pipeline template and the state disagree. */
-export function requireStage(state: FactoryState, stageId: string): StageStateRec {
-  const stage = findStage(state, stageId)
-  if (!stage) throw new FactoryStateError(`factory ${state.id} has no stage "${stageId}"`)
-  return stage
-}
-
-/** The stage's index in pipeline order, or `-1`. */
-export function findStageIndex(state: FactoryState, stageId: string): number {
-  return state.stages.findIndex((stage) => stage.id === stageId)
-}
-
 /** The member record for this role, or `undefined`. */
 export function findMember(state: FactoryState, role: string): MemberState | undefined {
   return state.members.find((member) => member.role === role)
-}
-
-/** Like {@link findMember} but throws when the roster and the state disagree. */
-export function requireMember(state: FactoryState, role: string): MemberState {
-  const member = findMember(state, role)
-  if (!member) throw new FactoryStateError(`factory ${state.id} has no member "${role}"`)
-  return member
-}
-
-/** The member's index in roster order, or `-1`. */
-export function findMemberIndex(state: FactoryState, role: string): number {
-  return state.members.findIndex((member) => member.role === role)
 }
 
 /** The stage currently being worked (or awaiting its gate), if any. */
@@ -479,39 +553,4 @@ export function activeStage(state: FactoryState): StageStateRec | undefined {
 /** Every stage that has not passed yet, in pipeline order. */
 export function pendingStages(state: FactoryState): StageStateRec[] {
   return state.stages.filter((stage) => stage.status !== 'passed')
-}
-
-/** The declared stage that follows `stageId` in the pipeline, or `undefined` at the end. */
-export function nextStageAfter(state: FactoryState, stageId: string): StageStateRec | undefined {
-  const index = findStageIndex(state, stageId)
-  if (index < 0) return undefined
-  return state.stages[index + 1]
-}
-
-/** Members whose `currentStage` is this stage. */
-export function membersOnStage(state: FactoryState, stageId: string): MemberState[] {
-  return state.members.filter((member) => member.currentStage === stageId)
-}
-
-/** How many members sit in each status. Handy for the cockpit roster header. */
-export function memberStatusCounts(state: FactoryState): Record<MemberStatus, number> {
-  const counts = Object.fromEntries(MEMBER_STATUSES.map((status) => [status, 0])) as Record<MemberStatus, number>
-  for (const member of state.members) {
-    if (counts[member.status] === undefined) counts[member.status] = 0
-    counts[member.status] += 1
-  }
-  return counts
-}
-
-/** `{ passed, total }` stage progress for one factory. */
-export function stageProgress(state: FactoryState): { passed: number; total: number } {
-  return {
-    passed: state.stages.filter((stage) => stage.status === 'passed').length,
-    total: state.stages.length,
-  }
-}
-
-/** Sum of the tokens every member of this factory has burned. */
-export function totalTokens(state: FactoryState): number {
-  return state.members.reduce((sum, member) => sum + (Number.isFinite(member.tokens) ? member.tokens : 0), 0)
 }

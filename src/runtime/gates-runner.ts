@@ -72,18 +72,6 @@ export function collectTemplateCommands(pipeline: PipelineId): ReadonlySet<strin
   return commands
 }
 
-/**
- * The union over *every* template, used by the offline self-check to prove that
- * no template can request a command outside the vocabulary.
- *
- * @returns all template commands across all pipelines.
- */
-export function collectAllTemplateCommands(): ReadonlySet<string> {
-  const commands = new Set<string>()
-  for (const pipeline of PIPELINE_IDS) for (const command of collectTemplateCommands(pipeline)) commands.add(command)
-  return commands
-}
-
 function collectScriptCommands(def: GateDef, into: Set<string>): void {
   if (def.type === 'script') {
     const run = (def.run ?? '').trim()
@@ -165,9 +153,18 @@ export function createWorkspaceArtifactReader(
       }
       const text = readFileSync(target, 'utf8')
       return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
-    } catch {
-      // Missing file and unreadable file are deliberately the same verdict:
-      // `ArtifactReader` documents `undefined` as "does not exist".
+    } catch (error) {
+      // `ArtifactReader` documents `undefined` as "does not exist", so ENOENT is
+      // the only failure that may stay silent. Every other I/O failure (EBUSY,
+      // EACCES, EPERM, a directory that raced us, a vanished symlink target) is
+      // NOT a missing file — reporting it here is what stops the domain from
+      // telling the captain "工件不存在" about a document that is sitting right
+      // there. Downstream this surfaces through `GateRunResult.readErrors`.
+      const code = (error as { readonly code?: unknown } | null)?.code
+      if (code !== 'ENOENT') {
+        const detail = error instanceof Error ? error.message : String(error)
+        onError?.({ path: relative, reason: `读取失败（${typeof code === 'string' ? code : '未知错误'}）: ${detail}` })
+      }
       return undefined
     }
   }
