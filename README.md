@@ -69,7 +69,7 @@ carries the default config below.
 pnpm install
 pnpm typecheck      # tsc -p tsconfig.json --noEmit  &&  tsc -p tsconfig.client.json --noEmit
 pnpm build          # host: tsc → lib/   client: tsc → lib/client/ → tsdown → lib/client.js
-pnpm verify         # L1 offline self-check: scripts/verify.mjs (67 checks, 9 sections)
+pnpm verify         # L1 offline self-check: scripts/verify.mjs (70 checks, 9 sections)
 pnpm run doctor:install   # installation doctor: scripts/doctor.mjs (9 checks)
 ```
 
@@ -81,7 +81,7 @@ Measured on this refresh (re-run the commands to re-check):
 
 | Command | Result | Notes |
 |---|---|---|
-| `node scripts/verify.mjs` | ✅ exit 0 — 67/67 green (A–I: routing / pipeline / gates / DoD / store / lock / harness / stranded recovery / planner decisions) | Subject under test is the compiled `lib/domain` + `lib/store`; offline, no host, no network |
+| `node scripts/verify.mjs` | ✅ exit 0 — 70/70 green (A–I: routing / pipeline / gates / DoD / store / lock / harness / stranded recovery / planner decisions) | Subject under test is the compiled `lib/domain` + `lib/store`; offline, no host, no network |
 | `pnpm run doctor:install` | ✅ exit 0 — 9/9 | Installation face: node engine, `lib/index.js`, `lib/client.js`, closure-factory registration, bundle patch, name match, `compatibility.json`, 17/17 peer packages, and one identifiable copy of this plugin across every installed profile |
 | `pnpm build` | ✅ exit 0 — `tsc` host → `tsc` client → `tsdown` | Rebuilds `lib/` (host output) and `lib/client.js` (closure-factory bundle) |
 | `node scripts/check-docs.mjs` | ✅ exit 0 — every documented number matches its source | Guards the numbers above from drifting again (see below) |
@@ -158,7 +158,7 @@ src/
   prompt/           captain protocol + member brief                (landed, wired at order 118)
   web/              HTTP status route + snapshot projection        (landed; skipped without a webServer)
   client/           cockpit panel (browser half)                   (landed → lib/client.js)
-scripts/            verify.mjs (L1 offline, 67 checks) · doctor.mjs (8 install checks) · check-docs.mjs (doc numbers)
+scripts/            verify.mjs (L1 offline, 70 checks) · doctor.mjs (9 install checks) · check-docs.mjs (doc numbers)
 docs/               API contract, role/pipeline spec, architecture, E2E acceptance
 ```
 
@@ -180,19 +180,22 @@ docs/               API contract, role/pipeline spec, architecture, E2E acceptan
   before you adopt: copy the workspace or open a branch, archive your legacy docs, or scope the factory to
   a new subdirectory. Read this one first: **[docs/limitations.md](docs/limitations.md)**.
 - **Everything else that is known to be limited** lives in the same document, with the mechanism and
-  `file:line` evidence for each item: [docs/limitations.md](docs/limitations.md) — single-process state
-  (two DSH processes touching one factory are not coordinated), artifact boundaries are a completion-time
+  `file:line` evidence for each item: [docs/limitations.md](docs/limitations.md) — cross-process coordination
+  is cooperative (state writes take a lock file, but a writer that bypasses this plugin is not stopped),
+  artifact boundaries are a completion-time
   audit rather than write interception, the state index is cross-workspace, gate commands carry template
   stack assumptions (and are never model-chosen), and custom session events must never be written.
 - **`src/domain/` is bundled into the browser half**, so nothing host-side may leak into it.
 - **Status (as of this refresh, t29).** Everything is landed and wired: the domain layer
-  (`src/domain/`, 7 modules / 2674 lines), the store (`src/store/`, 4 modules / 2298 lines), the member
+  (`src/domain/`, 7 modules / 2674 lines), the store (`src/store/`, 5 modules / 2924 lines), the member
   runtime (`src/runtime/`) and gate runner, the tool surface + host entry (`src/tools/` + `src/index.ts`,
   15 `factory_*` tools), the prompt section (`src/prompt/`, 3 modules, wired at order 118), the HTTP state
   route (`src/web/`, 2 modules), the cockpit client (`src/client/`, 5 modules → `lib/client.js`) and the
-  `/factory` command. Verification: `pnpm build` exit 0, `node scripts/verify.mjs` 67/67, `pnpm run
-  doctor:install` 9/9, `node scripts/check-docs.mjs` (every number in these docs). Still open: multi-process
-  coordination (see above). The operator's manual has since landed: [docs/usage.md](docs/usage.md)
+  `/factory` command. Verification: `pnpm build` exit 0, `node scripts/verify.mjs` 70/70, `pnpm run
+  doctor:install` 9/9, `node scripts/check-docs.mjs` (every number in these docs). Multi-process
+  coordination is now enforced too: every state mutation takes a lock file under `<root>/.locks/`, so a
+  second host on the same workspace waits (and is told who it is waiting for) instead of silently
+  overwriting. The operator's manual has since landed: [docs/usage.md](docs/usage.md)
   (two-phase protocol, 15 tools, state model, gate types, rework loop, human-approval points,
   troubleshooting); capability boundaries are in [docs/limitations.md](docs/limitations.md).
   Module/line counts live in [docs/architecture.md](docs/architecture.md) §3, enforced by

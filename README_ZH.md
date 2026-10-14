@@ -62,7 +62,7 @@ bundle patch 见 [cordis.patch.yml](cordis.patch.yml)：它把插件挂为 `dsh-
 pnpm install
 pnpm typecheck      # tsc -p tsconfig.json --noEmit  &&  tsc -p tsconfig.client.json --noEmit
 pnpm build          # host：tsc → lib/    client：tsc → lib/client/ → tsdown → lib/client.js
-pnpm verify         # L1 离线自检：scripts/verify.mjs（67 项检查，9 个分区）
+pnpm verify         # L1 离线自检：scripts/verify.mjs（70 项检查，9 个分区）
 pnpm run doctor:install   # 安装自检：scripts/doctor.mjs（9 项检查）
 ```
 
@@ -74,7 +74,7 @@ pnpm run doctor:install   # 安装自检：scripts/doctor.mjs（9 项检查）
 
 | 命令 | 本次实测 | 说明 |
 |---|---|---|
-| `node scripts/verify.mjs` | ✅ exit 0，67/67 绿（A–I：路由 / 流水线 / 门禁 / DoD / store / lock / harness / stranded 恢复 / planner 决策） | 被测对象是编译产物 `lib/domain` + `lib/store`；离线、无 host、无网络 |
+| `node scripts/verify.mjs` | ✅ exit 0，70/70 绿（A–I：路由 / 流水线 / 门禁 / DoD / store / lock / harness / stranded 恢复 / planner 决策） | 被测对象是编译产物 `lib/domain` + `lib/store`；离线、无 host、无网络 |
 | `pnpm run doctor:install` | ✅ exit 0，9/9 | 安装面全绿：node 版本 / `lib/index.js` / `lib/client.js` / closure-factory 注册 / bundle patch / 名称一致 / `compatibility.json` / 17 个 peer 包版本 / 运行时装的是哪一份副本 |
 | `pnpm build` | ✅ exit 0（`tsc` host → `tsc` client → `tsdown`） | 会重建 `lib/`（host 产物）与 `lib/client.js`（closure-factory 包） |
 | `node scripts/check-docs.mjs` | ✅ exit 0，文档数字与代码/工具一致 | 防止上表数字再次漂移（见下） |
@@ -149,7 +149,7 @@ src/
   prompt/           队长协议段落 + 成员简报渲染                     （已落地，order 118 已接线）
   web/              HTTP 状态路由 + 快照投影                       （已落地；无 webServer 时不注册）
   client/           驾驶舱面板（浏览器半部）                        （已落地 → lib/client.js）
-scripts/            verify.mjs（L1 离线，67 项检查）· doctor.mjs（8 项安装自检）· check-docs.mjs（文档数字）
+scripts/            verify.mjs（L1 离线，70 项检查）· doctor.mjs（9 项安装自检）· check-docs.mjs（文档数字）
 docs/               API 契约、角色与流水线规格、架构说明、E2E 验收规程
 ```
 
@@ -169,16 +169,17 @@ docs/               API 契约、角色与流水线规格、架构说明、E2E �
   **[docs/limitations.md](docs/limitations.md)**；规避做法：复制工作区或开分支、把既有文档归档改名、
   或把工厂限制在新子目录里做新模块。
 - **其他已知边界**都在同一份文档里，每条都有机制与 `file:line` 证据：
-  [docs/limitations.md](docs/limitations.md) —— 状态是**单进程语义**（两个 DSH 进程同时操作同一工厂不受
-  保护）、工件边界是"完成时审计"而不是写入拦截、状态索引是**跨工作区**的、门禁命令带模板技术栈假设
+  [docs/limitations.md](docs/limitations.md) —— 跨进程协调是**协作式**的（状态写入会取锁文件，但绕过本插件的
+  写入者拦不住）、工件边界是"完成时审计"而不是写入拦截、状态索引是**跨工作区**的、门禁命令带模板技术栈假设
   （且绝不接受模型指定）、以及**禁止写自定义会话事件**。
 - **`src/domain/` 会被打进浏览器产物**：领域层不允许有任何 host 侧依赖。
 - **当前状态（截至本次刷新 t29）**：**全部已落地并接线** —— 领域层（`src/domain/`，7 模块 / 2674 行）、
-  持久层（`src/store/`，4 模块 / 2298 行）、成员运行时与门禁执行器（`src/runtime/`）、工具面 + 宿主入口
+  持久层（`src/store/`，5 模块 / 2924 行）、成员运行时与门禁执行器（`src/runtime/`）、工具面 + 宿主入口
   （`src/tools/` + `src/index.ts`，15 个 `factory_*` 工具）、提示词段落（`src/prompt/`，3 模块，order 118 已接线）、
   HTTP 状态路由（`src/web/`，2 模块）、驾驶舱客户端（`src/client/`，5 模块 → `lib/client.js`）、`/factory` 命令
-  （`src/command.ts`）。验证：`pnpm build` exit 0、`node scripts/verify.mjs` 67/67、`pnpm run doctor:install` 9/9、
-  `node scripts/check-docs.mjs`（这些文档里的每个数字）。仍未做：**多进程协调**（见上一条）。
+  （`src/command.ts`）。验证：`pnpm build` exit 0、`node scripts/verify.mjs` 70/70、`pnpm run doctor:install` 9/9、
+  `node scripts/check-docs.mjs`（这些文档里的每个数字）。**多进程协调也已落地**：每次状态修改都会在
+  `<root>/.locks/` 下取一个锁文件，第二个宿主在同一工作区上会等待（并能看到自己在等谁），而不是静默覆盖。
   操作者手册已落地：[docs/usage.md](docs/usage.md)（两阶段协议 / 15 个工具 / 状态模型 / 五类门禁 / 打回循环 /
   人工审批点 / 故障排查）；能力边界见 [docs/limitations.md](docs/limitations.md)。各目录的模块数/行数在
   [docs/architecture.md](docs/architecture.md) §3，由 `scripts/check-docs.mjs` 强制对齐。

@@ -33,6 +33,7 @@ import {
   appendFile as fsAppendFile,
   cp as fsCp,
   mkdir as fsMkdir,
+  open as fsOpen,
   readFile as fsReadFile,
   readdir as fsReaddir,
   rename as fsRename,
@@ -53,6 +54,24 @@ export interface WritePrimitiveOptions {
 }
 
 /**
+ * What flushing a write to stable storage actually achieved.
+ *
+ * `fileSynced` is the part that matters for correctness: without it a power
+ * loss can leave the renamed file present but empty or half-written (the
+ * rename is metadata, the bytes are not). `dirSynced` is what makes the
+ * *rename itself* survive on POSIX; Windows has no portable directory fsync,
+ * so a `false` there is expected and reported rather than treated as an error.
+ */
+export interface DurabilityReport {
+  /** The file's own bytes were flushed to the device (`fsync` on the handle). */
+  readonly fileSynced: boolean
+  /** The containing directory was flushed, so the new name survives a power loss. */
+  readonly dirSynced: boolean
+  /** Why a step could not be taken (e.g. no directory fsync on this platform). */
+  readonly note?: string
+}
+
+/**
  * The exact slice of `node:fs/promises` the store uses.
  *
  * Injecting it buys two things: the self-test can simulate a locked/EPERM
@@ -64,6 +83,15 @@ export interface FilePrimitives {
   mkdir(dir: string, options?: { recursive?: boolean }): Promise<unknown>
   /** Write a whole file. Used for the temp file and for the direct-overwrite fallback. */
   writeFile(file: string, data: string, options?: WritePrimitiveOptions): Promise<unknown>
+  /**
+   * Write a whole file and flush it to stable storage before returning.
+   *
+   * Optional on purpose: a fault-injecting fake may omit it, and the absence is
+   * then reported as `durable: 'unsupported'` instead of being silently assumed
+   * safe. The real adapter always provides it, so a production write is never
+   * in that state.
+   */
+  writeFileDurable?(file: string, data: string, options?: WritePrimitiveOptions): Promise<DurabilityReport>
   /** Read a whole file as text. */
   readFile(file: string, options?: { encoding?: BufferEncoding }): Promise<string>
   /** Append one chunk. The mailbox writer relies on this being `O_APPEND`. */
@@ -80,10 +108,56 @@ export interface FilePrimitives {
   cp(from: string, to: string, options?: { recursive?: boolean }): Promise<unknown>
 }
 
+/** Human-readable one-liner for an unknown thrown value. */
+function describeError(error: unknown): string {
+  if (error === null || error === undefined) return 'unknown error'
+  if (error instanceof Error) {
+    const code = (error as { code?: unknown }).code
+    return typeof code === 'string' ? `${code}: ${error.message}` : error.message
+  }
+  return typeof error === 'string' ? error : JSON.stringify(error)
+}
+
+/**
+ * Flush a directory entry. Best-effort by design.
+ *
+ * POSIX needs this for a rename to survive a power loss; Windows cannot fsync a
+ * directory at all. A failure is therefore reported, never thrown: the file's own
+ * bytes are already safe by the time this runs, and losing the directory flush is
+ * strictly less bad than refusing to write the state at all.
+ */
+async function flushDirectory(dir: string): Promise<{ dirSynced: boolean; note?: string }> {
+  let handle: Awaited<ReturnType<typeof fsOpen>> | undefined
+  try {
+    handle = await fsOpen(dir, 'r')
+  } catch (error) {
+    return { dirSynced: false, note: `directory fsync unavailable (${describeError(error)})` }
+  }
+  try {
+    await handle.sync()
+    return { dirSynced: true }
+  } catch (error) {
+    return { dirSynced: false, note: `directory fsync failed (${describeError(error)})` }
+  } finally {
+    await handle.close().catch(() => undefined)
+  }
+}
+
 /** The real filesystem. Default `primitives` for every store call. */
 export const nodeFilePrimitives: FilePrimitives = {
   mkdir: (dir, options) => fsMkdir(dir, { recursive: options?.recursive ?? true }),
   writeFile: (file, data, options) => fsWriteFile(file, data, options ?? {}),
+  writeFileDurable: async (file, data, options) => {
+    const handle = await fsOpen(file, options?.flag ?? 'w', options?.mode)
+    try {
+      await handle.writeFile(data, { encoding: options?.encoding ?? 'utf8' })
+      await handle.sync()
+    } finally {
+      await handle.close().catch(() => undefined)
+    }
+    const directory = await flushDirectory(path.dirname(file))
+    return { fileSynced: true, dirSynced: directory.dirSynced, ...(directory.note === undefined ? {} : { note: directory.note }) }
+  },
   readFile: (file, options) => fsReadFile(file, { encoding: options?.encoding ?? 'utf8' }),
   appendFile: (file, data, options) => fsAppendFile(file, data, options ?? {}),
   rename: (from, to) => fsRename(from, to),
@@ -147,6 +221,16 @@ export interface ReplaceFileOptions {
   readonly onCleanupError?: (error: unknown) => void
 }
 
+/**
+ * How durable the write turned out to be.
+ *
+ *  - `file+dir`    the bytes *and* the directory entry were flushed (POSIX best case)
+ *  - `file`        the bytes were flushed; the directory entry was not (normal on Windows)
+ *  - `none`        the flush failed — the bytes are in the page cache only
+ *  - `unsupported` no durable primitive was injected (only reachable with a fake)
+ */
+export type WriteDurability = 'file+dir' | 'file' | 'none' | 'unsupported'
+
 /** What {@link replaceFileAtomicOrDirect} ended up doing. Useful for diagnostics. */
 export interface ReplaceFileReport {
   /** The target file that now holds `content`. */
@@ -157,8 +241,21 @@ export interface ReplaceFileReport {
   readonly strategy: 'rename' | 'direct'
   /** Number of rename attempts made (0 when the temp write itself failed). */
   readonly attempts: number
+  /** How far the bytes got towards stable storage. */
+  readonly durability: WriteDurability
+  /** Why `durability` is not `file+dir`, when the primitive explained it. */
+  readonly durabilityNote?: string
   /** The last rename failure, only set when `strategy === 'direct'`. */
   readonly renameError?: unknown
+}
+
+/**
+ * True when the report describes a write that is safe against a power loss:
+ * atomic rename *and* the bytes actually flushed. A `direct` write is never
+ * durable in this sense — the target was rewritten in place.
+ */
+export function isDurableWrite(report: ReplaceFileReport): boolean {
+  return report.strategy === 'rename' && (report.durability === 'file+dir' || report.durability === 'file')
 }
 
 /** Real timer sleep. */
@@ -209,6 +306,8 @@ export async function replaceFileAtomicOrDirect(
   let strategy: 'rename' | 'direct' | undefined
   let attempts = 0
   let cleanupError: unknown
+  let durability: WriteDurability = 'unsupported'
+  let durabilityNote: string | undefined
 
   const writeOptions: WritePrimitiveOptions =
     options.mode !== undefined ? { encoding, flag: 'w', mode: options.mode } : { encoding, flag: 'w' }
@@ -222,6 +321,28 @@ export async function replaceFileAtomicOrDirect(
     }
   }
 
+  /** Write the temp file, flushing it when the primitive can. Never throws here. */
+  const writeTemporary = async (): Promise<void> => {
+    const durableWrite = primitives.writeFileDurable
+    if (durableWrite === undefined) {
+      durability = 'unsupported'
+      durabilityNote = 'the injected primitives have no writeFileDurable (test double?)'
+      await primitives.writeFile(temporary, content, writeOptions)
+      return
+    }
+    try {
+      const flushed = await durableWrite.call(primitives, temporary, content, writeOptions)
+      durability = flushed.fileSynced ? (flushed.dirSynced ? 'file+dir' : 'file') : 'none'
+      if (flushed.note !== undefined) durabilityNote = flushed.note
+    } catch (error) {
+      // The flush failed (or the handle write did). The bytes may be partial, so
+      // rewrite them plainly — a non-durable file still beats a truncated one.
+      durability = 'none'
+      durabilityNote = describeError(error)
+      await primitives.writeFile(temporary, content, writeOptions)
+    }
+  }
+
   if (options.ensureDir !== false) {
     try {
       await primitives.mkdir(path.dirname(file), { recursive: true })
@@ -232,7 +353,7 @@ export async function replaceFileAtomicOrDirect(
   }
 
   try {
-    await primitives.writeFile(temporary, content, writeOptions)
+    await writeTemporary()
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       attempts = attempt
@@ -266,6 +387,11 @@ export async function replaceFileAtomicOrDirect(
     try {
       await primitives.writeFile(file, content, writeOptions)
       strategy = 'direct'
+      // Rewriting the target in place cannot be atomic; say so even though the
+      // temp file *was* flushed, so no caller reads `durability` as a promise
+      // about the file that actually holds the state.
+      durability = 'none'
+      durabilityNote = 'the target was rewritten in place after the rename path gave up'
     } catch (error) {
       failures.push(error)
     }
@@ -287,8 +413,16 @@ export async function replaceFileAtomicOrDirect(
 
   if (cleanupError !== undefined) notify(options.onCleanupError, cleanupError)
 
-  if (strategy === 'direct' && renameFailures.length > 0) {
-    return { file, temporary, strategy, attempts, renameError: renameFailures[renameFailures.length - 1] }
+  const base = {
+    file,
+    temporary,
+    strategy,
+    attempts,
+    durability,
+    ...(durabilityNote === undefined ? {} : { durabilityNote }),
   }
-  return { file, temporary, strategy, attempts }
+  if (strategy === 'direct' && renameFailures.length > 0) {
+    return { ...base, renameError: renameFailures[renameFailures.length - 1] }
+  }
+  return base
 }

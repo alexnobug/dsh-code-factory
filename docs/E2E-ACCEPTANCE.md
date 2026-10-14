@@ -28,7 +28,7 @@
 |---|---|---|---|
 | G1 | 宿主入口已落地：`src/index.ts` 存在并产出 `lib/index.js` | `pnpm run doctor:install` → 第 2 项 `host bundle lib/index.js exists` 必须是 OK（即 **9/9**） | ✅ **已满足**：实测 **9/9**，exit 0 |
 | G2 | 构建链路绿 | `pnpm build` → exit 0；`lib/index.js` 与 `lib/client.js` 都存在 | ✅ exit 0；两个产物均存在 |
-| G3 | 离线验证绿 | `node scripts/verify.mjs` → `SUCCESS: 67/67` | ✅ `SUCCESS: 67/67`，exit 0（A–I 九个分区） |
+| G3 | 离线验证绿 | `node scripts/verify.mjs` → `SUCCESS: 70/70` | ✅ `SUCCESS: 70/70`，exit 0（A–I 九个分区） |
 | G4 | `factory_*` 工具已注册（`src/tools/` 落地并接线） | 会话里能看到/调用 `factory_plan` | ✅ `src/tools/`（5 模块，15 个 `defineTool`：12 队长 + 3 成员）已接线到 `src/index.ts`；headless profile 实测可调用 |
 | G5 | 状态路由已注册（`src/web/` 落地并接线，路径 `/plugins/code-factory/state`） | 对**磁盘上确实存在的** factoryId 请求 `?id=` 必须得到 200 + 快照 | 🟡 **代码就绪、待现场判定**：`src/web/{routes,snapshot}.ts` 已落地并接线；本机 desktop 未安装插件，所以 19387 上仍是 404（**未安装 ≠ 未实现**），安装后按 §3 场景 8 判定 |
 | G6 | 成员运行时可用（`src/runtime/` 落地：唤醒 / 门禁执行器 / 调度） | 批准后成员能被子代理唤醒（`members[].sessionId` 非空） | 🟡 **离线已覆盖、真实 spawn 待现场**：headless harness 已跑通 spawn → 投递 → 报告 → 回收；**带真实子代理的端到端正是本次验收要做的事** |
@@ -606,7 +606,7 @@ $s = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | Conver
 | 客户端槽位 | `src/client/index.tsx` | `main`(key `code-factory`) / `sidebar.panellist`(order 60) / `conversation.chat.turnTail`(order 50) |
 | 侧栏条目只渲染 glyph | `src/client/FactoryCockpit.tsx`（`FactorySidebarEntry`） | 只输出 `<span class="cf-entry-icon">`，无 `<button>` |
 | 斜杠命令与 source kind | `src/command.ts` | 单命名空间 `/factory <目标>`；`source.kind = 'code-factory-command'` |
-| 离线验证现状 | `pnpm build` / `node scripts/verify.mjs` / `pnpm run doctor:install` / `node scripts/check-docs.mjs` | 实测：verify exit 0 / 67-67 绿（A–I）；doctor exit 0 / 9-9 绿；build exit 0；check-docs exit 0（文档数字与工具实测一致） |
+| 离线验证现状 | `pnpm build` / `node scripts/verify.mjs` / `pnpm run doctor:install` / `node scripts/check-docs.mjs` | 实测：verify exit 0 / 70-70 绿（A–I）；doctor exit 0 / 9-9 绿；build exit 0；check-docs exit 0（文档数字与工具实测一致） |
 | 环境变量 | `Get-ChildItem env:` | `DSH_HOME` / `DSH_PROFILE` / `DSH_PROFILE_DIR` / `DSH_SESSION_ID` / `DSH_WEB_URL` |
 | 状态路由在本机 desktop 上返回 404 | `Invoke-WebRequest http://127.0.0.1:19387/plugins/code-factory/state` | `404 未找到`（**desktop 还没安装本插件**，不是实现缺失；`src/web/` 已落地并接线，安装后按 §3 场景 8 判定 200 + 快照） |
 | 本文的只读片段可跑 | `Get-FileHash` 三文件 / 会话 slug 发现 | 返回 12 位短哈希；slug `--D-DSH-Desktop-code-factory--` |

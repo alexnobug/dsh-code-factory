@@ -7,7 +7,7 @@
     "engines, dsh.bundle.patch, dsh.client.inject) whenever either side moves."
   ],
   "name": "dsh-code-factory",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "dsh": {
     "target": "0.2.0-rc.2",
     "supported": [

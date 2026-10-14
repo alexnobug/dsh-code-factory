@@ -66,7 +66,7 @@
 
 import { strict as rawAssert } from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -1505,6 +1505,142 @@ check('F9 scanner controls: an unwrapped call is detected, and each real wrapper
       `the reported violation does not name ${callee}: ${JSON.stringify(found)}`,
     )
   }
+})
+
+/* ---- F10/F11: the lock really excludes a SECOND OS PROCESS (not just a task) -- */
+
+/**
+ * Run `procs` real OS processes that share one counter file and each perform
+ * `rounds` read-modify-writes with a deliberate gap between the read and the write.
+ *
+ * Every process reads and writes at a wall-clock barrier handed to it by this
+ * parent, so the unlocked variants are guaranteed to overlap inside the critical
+ * section rather than merely likely to.
+ *
+ * @param {{ locked: boolean, rounds: number }} options `locked: false` bypasses
+ *   `store.withLock` entirely — the pre-fix code path, used here as the negative
+ *   control that proves the probe can actually observe a lost update.
+ * @returns {Promise<number>} the counter value the file ends on.
+ */
+async function crossProcessRace({ locked, rounds }) {
+  const dir = await mkdtemp(join(tmpdir(), 'code-factory-race-'))
+  const counterFile = join(dir, 'counter.txt')
+  const storeLib = LIBS.find(([, file]) => file.endsWith('store.js'))[1]
+  const procs = 2
+  const barrier = Date.now() + 600
+
+  const body = `
+import { readFile, writeFile } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
+const { FactoryStore } = await import(${JSON.stringify(pathToFileURL(storeLib).href)})
+const store = new FactoryStore({ root: ${JSON.stringify(store.root)} })
+const counter = ${JSON.stringify(counterFile)}
+const rounds = ${rounds}
+const barrier = ${barrier}
+const bump = async () => {
+  const text = await readFile(counter, 'utf8').catch(() => '0')
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  await writeFile(counter, String(Number(text) + 1))
+}
+while (Date.now() < barrier) await new Promise((resolve) => setTimeout(resolve, 5))
+for (let i = 0; i < rounds; i += 1) {
+  ${
+    locked
+      ? `await store.withLock(${JSON.stringify(created.id)}, bump)`
+      : 'await bump() /* deliberately unlocked: the negative control */'
+  }
+}
+`
+
+  await Promise.all(
+    Array.from({ length: procs }, async () => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', body], { stdio: ['ignore', 'pipe', 'pipe'] })
+      let stderr = ''
+      child.stderr.on('data', (chunk) => {
+        stderr += String(chunk)
+      })
+      const code = await new Promise((resolve) => child.on('close', resolve))
+      assert.equal(code, 0, `race child exited ${code}: ${stderr.trim()}`)
+    }),
+  )
+
+  const text = await readFile(counterFile, 'utf8').catch(() => '0')
+  return Number(text)
+}
+
+const RACE_ROUNDS = 3
+
+await checkAsync('F10 two real OS processes serialise on the cross-process lock (no lost update)', async () => {
+  const total = RACE_ROUNDS * 2
+  const counted = await crossProcessRace({ locked: true, rounds: RACE_ROUNDS })
+  assert.equal(
+    counted,
+    total,
+    `the counter ended on ${counted}, expected ${total} — ${total - counted} read-modify-write(s) were lost, so store.withLock did not exclude the second process`,
+  )
+})
+
+await checkAsync('F11 negative control: the same race WITHOUT the lock does lose updates', async () => {
+  const total = RACE_ROUNDS * 2
+  let lost = 0
+  // Three attempts: the barrier makes an overlap near-certain, and requiring the
+  // probe to fail at least once in three keeps this honest on a loaded machine
+  // without ever letting a broken probe pass by accident.
+  for (let attempt = 0; attempt < 3 && lost === 0; attempt += 1) {
+    lost = total - (await crossProcessRace({ locked: false, rounds: RACE_ROUNDS }))
+  }
+  assert.ok(
+    lost > 0,
+    `the unlocked control finished on ${total}/${total} three times — the probe cannot detect a lost update, so F10 proves nothing`,
+  )
+})
+
+await checkAsync('F12 a live foreign holder blocks us, is reported, and then times out loudly', async () => {
+  const storeLib = LIBS.find(([, file]) => file.endsWith('store.js'))[1]
+  const body = `
+import { pathToFileURL } from 'node:url'
+const { FactoryStore } = await import(${JSON.stringify(pathToFileURL(storeLib).href)})
+const store = new FactoryStore({ root: ${JSON.stringify(store.root)} })
+await store.withLock(${JSON.stringify(created.id)}, async () => {
+  process.stdout.write('held\\n')
+  await new Promise((resolve) => setTimeout(resolve, 2500))
+})
+`
+  const child = spawn(process.execPath, ['--input-type=module', '-e', body], { stdio: ['ignore', 'pipe', 'pipe'] })
+  let stderr = ''
+  child.stderr.on('data', (chunk) => {
+    stderr += String(chunk)
+  })
+  // Wait for the child to actually hold the lock before racing it.
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`the poller never reported the holder (stderr: ${stderr.trim()})`)), 10_000)
+    child.stdout.on('data', (chunk) => {
+      if (String(chunk).includes('held')) {
+        clearTimeout(timer)
+        resolve()
+      }
+    })
+  })
+
+  const waits = []
+  let thrown
+  try {
+    await store.withLock(created.id, async () => 'should never run', {
+      fileLock: { timeoutMs: 400, pollMs: 40, onWait: (info) => waits.push(info) },
+    })
+  } catch (error) {
+    thrown = error
+  } finally {
+    child.kill()
+  }
+
+  assert.ok(
+    thrown instanceof S.FactoryFileLockTimeoutError,
+    `expected a FactoryFileLockTimeoutError, got ${thrown === undefined ? 'no error at all (the second writer proceeded!)' : String(thrown)}`,
+  )
+  assert.equal(thrown.holder?.pid, child.pid, `the error did not name the holder: ${JSON.stringify(thrown.holder)}`)
+  assert.ok(waits.length >= 1, 'onWait never fired, so a stall would be silent')
+  assert.equal(waits[0].file, S.factoryLockFile(store.root, created.id))
 })
 
 /* ------------------------------------------------- G. harness self-check ---- */

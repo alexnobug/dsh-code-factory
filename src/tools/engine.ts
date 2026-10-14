@@ -14,7 +14,8 @@
  * channel and the cockpit's feed. Every operation follows the same shape:
  *
  *   1. resolve the call context (caller, workspace, store) — `context.ts`;
- *   2. mutate the record inside ONE `withFactoryLock(store.lockKey(id))` window,
+ *   2. mutate the record inside ONE `store.withLock(id, …)` window, which orders
+ *      this process and holds the on-disk lock, so a second host cannot interleave,
  *      performing the subagent side effects (spawn / wake / interrupt / drain)
  *      while the lock is held, so a concurrent call cannot double-dispatch;
  *   3. only then write the mailbox copies and register the artifacts — neither of
@@ -102,7 +103,6 @@ import {
   type StageDispatchOutcome,
   type StageDispatchPlan,
 } from '../runtime/scheduler.js'
-import { withFactoryLock } from '../store/lock.js'
 import { activeStage, pendingStages } from '../store/state.js'
 import { mailboxStatus } from '../store/store.js'
 import {
@@ -899,7 +899,7 @@ export async function editFactoryPlan(call: ToolCallContext, input: EditPlanInpu
   // `FactoryState` by contract, so an edit rebuilds the record instead of writing
   // into it — and it must be saved here, because `store.mutate` would persist the
   // object it loaded (and undo the edit).
-  const edited = await withFactoryLock(call.store.lockKey(factoryId), async (): Promise<FactoryState> => {
+  const edited = await call.store.withLock(factoryId, async (): Promise<FactoryState> => {
     const fresh = await call.store.loadOrThrow(factoryId)
     if (fresh.captainSessionId !== call.callerId) {
       throw new FactoryToolError(`code-factory: 只有队长能修改工厂 ${factoryId} 的计划。`)

@@ -206,10 +206,20 @@ export function registerFactoryStateRoute(ctx: Context, options: FactoryStateRou
 
   /** One store per workspace; its state root is `<workspace>/<stateDir>`. */
   const stores = new Map<string, FactoryStore>()
+  /** Warning codes already printed, so a hot path cannot spam the host log. */
+  const reportedWarnings = new Set<string>()
+  const reportStoreWarning = (warning: { code: string; message: string }): void => {
+    // The cockpit's store used to be built with no warning handler at all, which
+    // made every degraded write (a failed rename, an unflushed file) invisible
+    // here while the same event was logged on the tool path.
+    if (reportedWarnings.has(warning.code)) return
+    reportedWarnings.add(warning.code)
+    console.warn(`[code-factory] ${warning.code}: ${warning.message}`)
+  }
   const storeFor = (workspace: string): FactoryStore => {
     let store = stores.get(workspace)
     if (store === undefined) {
-      store = new FactoryStore({ workspace, stateDir })
+      store = new FactoryStore({ workspace, stateDir, onWarning: reportStoreWarning })
       stores.set(workspace, store)
     }
     return store

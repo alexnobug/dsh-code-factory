@@ -71,6 +71,7 @@ import type {
 } from '../shared/types.js'
 
 import {
+  isDurableWrite,
   nodeFilePrimitives,
   replaceFileAtomicOrDirect,
   temporaryPathFor,
@@ -78,6 +79,7 @@ import {
   type ReplaceFileReport,
 } from './atomic.js'
 import { withFactoryLock, type FactoryLockOptions } from './lock.js'
+import { withFactoryFileLock, type FactoryFileLockOptions } from './file-lock.js'
 import {
   FactoryError,
   FactoryPathError,
@@ -192,6 +194,14 @@ export interface FactoryStoreOptions {
   readonly onWarning?: WarningHandler
   /** Upper bound for sanitised keys. Defaults to `sanitizeKey`'s 64. */
   readonly maxKeyLength?: number
+  /**
+   * Defaults for the cross-process factory lock taken by {@link FactoryStore.withLock}.
+   *
+   * Leave unset to use the module defaults — a 15 s wait before giving up, a 5 min
+   * staleness horizon and a 100 ms poll. Set `{ timeoutMs: 0 }` to fail immediately
+   * instead of waiting when another host holds the factory.
+   */
+  readonly fileLock?: FactoryFileLockOptions
 }
 
 /** Who worked which stage, plus the metric the cockpit shows. */
@@ -258,6 +268,16 @@ export interface MutateOptions {
   readonly lockOptions?: FactoryLockOptions
 }
 
+/** Options for {@link FactoryStore.withLock}. */
+export interface LockedRunOptions {
+  /** In-process queue options, forwarded to `withFactoryLock`. */
+  readonly lockOptions?: FactoryLockOptions
+  /** Cross-process lock options for this run; overrides the store-level defaults. */
+  readonly fileLock?: FactoryFileLockOptions
+  /** Called once per poll while waiting for another host to release the factory. */
+  readonly onFileLockWait?: FactoryFileLockOptions['onWait']
+}
+
 /** Result of one {@link FactoryStore.mutate} call. */
 export interface MutationResult<T> {
   /** Whatever `fn` returned. */
@@ -297,6 +317,8 @@ export interface ListFactoriesOptions {
 export interface ArchiveOptions {
   /** Replace an existing archive target. Default false (refuses). */
   readonly overwrite?: boolean
+  /** Take the factory lock around the move. Default true; false only inside an existing window. */
+  readonly lock?: boolean
 }
 
 /** Result of {@link FactoryStore.archive}. */
@@ -312,6 +334,8 @@ export interface ArchiveResult {
 export interface RemoveFactoryOptions {
   /** Remove from `<root>/archive` instead of the live root. Default false. */
   readonly archived?: boolean
+  /** Take the factory lock around the delete. Default true; false only inside an existing window. */
+  readonly lock?: boolean
 }
 
 /** Input for {@link FactoryStore.registerArtifact}. */
@@ -426,6 +450,10 @@ export class FactoryStore {
   private readonly generateMessageId: () => string
   private readonly malformedLineHandler: MalformedLineHandler | undefined
   private readonly warningHandler: WarningHandler | undefined
+  /** Store-level defaults for the cross-process factory lock. */
+  private readonly fileLockOptions: FactoryFileLockOptions | undefined
+  /** Count of writes that were neither atomic nor flushed. See {@link degradedWriteCount}. */
+  private degradedWrites = 0
 
   constructor(options: FactoryStoreOptions = {}) {
     const { root, workspace, stateDir } = options
@@ -444,6 +472,7 @@ export class FactoryStore {
     this.malformedLineHandler = options.onMalformedLine
     this.warningHandler = options.onWarning
     this.maxKeyLength = options.maxKeyLength
+    this.fileLockOptions = options.fileLock
   }
 
   /** Current time according to the injected clock. */
@@ -451,11 +480,60 @@ export class FactoryStore {
     return this.clock()
   }
 
+  /**
+   * How many writes this store performed without atomicity *and* a flush.
+   *
+   * Zero on a healthy run against the real filesystem. A non-zero value means
+   * the durable state was written in a way a power loss can tear, so a caller
+   * that surfaces health (the cockpit, a doctor command) should show it instead
+   * of reporting a green state that was never actually safe on disk.
+   */
+  get degradedWriteCount(): number {
+    return this.degradedWrites
+  }
+
   /* ----------------------------------------------------------- path access */
 
   /** Lock key to pass to `withFactoryLock` for this factory. */
   lockKey(factoryId: string): string {
     return `${FACTORY_LOCK_PREFIX}${this.assertSafeFactoryId(factoryId)}`
+  }
+
+  /**
+   * Run `fn` as the sole writer of one factory — in this process *and* on this disk.
+   *
+   * Two layers, because they solve different problems:
+   *  - `withFactoryLock(key)` orders the tasks of one process (rejects re-entry);
+   *  - `withFactoryFileLock(…)` keeps a *second* host (the Electron app and a
+   *    `dsh web` server on the same workspace, two windows, a CLI beside a live
+   *    GUI) from interleaving its read-modify-write with ours. Without it, both
+   *    would write `factory.json` and the loser's stage transition would vanish
+   *    with no error anywhere.
+   *
+   * The file lock is process-wide (see `file-lock.ts`), so opening two stores on
+   * one workspace does not make a store wait for itself.
+   *
+   * @throws {FactoryLockReentryError} on nested use of the same key.
+   * @throws {FactoryFileLockTimeoutError} when another host holds the factory
+   *         longer than `fileLock.timeoutMs`.
+   */
+  async withLock<T>(
+    factoryId: string,
+    fn: () => T | Promise<T>,
+    options: LockedRunOptions = {},
+  ): Promise<T> {
+    const id = this.assertSafeFactoryId(factoryId)
+    const key = this.lockKey(id)
+    return await withFactoryLock(
+      key,
+      async () =>
+        await withFactoryFileLock(this.root, id, key, async () => await fn(), {
+          ...(options.fileLock ?? {}),
+          ...(this.fileLockOptions ?? {}),
+          ...(options.onFileLockWait === undefined ? {} : { onWait: options.onFileLockWait }),
+        }),
+      options.lockOptions ?? {},
+    )
   }
 
   /** `<root>/<factoryId>`. Throws `FactoryPathError` on an unsafe id. */
@@ -620,7 +698,7 @@ export class FactoryStore {
       await this.writeJson(this.factoryFile(id), next)
       return next
     }
-    return options.lock === true ? await withFactoryLock(this.lockKey(id), write) : await write()
+    return options.lock === true ? await this.withLock(id, write) : await write()
   }
 
   /**
@@ -643,7 +721,11 @@ export class FactoryStore {
       return { value, state: saved, changed: true }
     }
     if (options.lock === false) return await run()
-    return await withFactoryLock(this.lockKey(factoryId), run, options.lockOptions ?? {})
+    return await this.withLock(
+      factoryId,
+      run,
+      options.lockOptions === undefined ? {} : { lockOptions: options.lockOptions },
+    )
   }
 
   /** Compact listing of every factory under `root` (or under `archive`). */
@@ -688,46 +770,60 @@ export class FactoryStore {
   /**
    * Move `<root>/<factoryId>` to `<root>/archive/<factoryId>`.
    * Tries a same-volume `rename` first and degrades to copy+delete.
+   *
+   * Takes the factory lock (both layers), because moving the directory out from
+   * under a concurrent writer is how a half-written factory.json ends up in
+   * `archive/`. The lock file lives in `<root>/.locks/`, never inside the factory
+   * directory, so the move cannot carry it away.
    */
   async archive(factoryId: string, options: ArchiveOptions = {}): Promise<ArchiveResult> {
     const id = this.assertSafeFactoryId(factoryId)
-    const from = this.factoryDir(id)
-    const to = this.archiveDir(id)
+    const move = async (): Promise<ArchiveResult> => {
+      const from = this.factoryDir(id)
+      const to = this.archiveDir(id)
 
-    if (!(await this.pathExists(from))) {
-      throw new FactoryStoreError(`no factory ${id} to archive at ${from}`, 'not_found')
-    }
-    if (await this.pathExists(to)) {
-      if (options.overwrite !== true) {
-        throw new FactoryStoreError(`archive target ${to} already exists (pass { overwrite: true } to replace it)`)
+      if (!(await this.pathExists(from))) {
+        throw new FactoryStoreError(`no factory ${id} to archive at ${from}`, 'not_found')
       }
-      await this.primitives.rm(to, { recursive: true, force: true })
-    }
-    await this.primitives.mkdir(path.dirname(to), { recursive: true })
+      if (await this.pathExists(to)) {
+        if (options.overwrite !== true) {
+          throw new FactoryStoreError(`archive target ${to} already exists (pass { overwrite: true } to replace it)`)
+        }
+        await this.primitives.rm(to, { recursive: true, force: true })
+      }
+      await this.primitives.mkdir(path.dirname(to), { recursive: true })
 
-    try {
-      await this.primitives.rename(from, to)
-      return { id, from, to, method: 'rename' }
-    } catch (renameError) {
       try {
-        await this.primitives.cp(from, to, { recursive: true })
-        await this.primitives.rm(from, { recursive: true, force: true })
-        return { id, from, to, method: 'copy' }
-      } catch (copyError) {
-        throw new AggregateError([renameError, copyError], `cannot archive factory ${id} from ${from} to ${to}`)
+        await this.primitives.rename(from, to)
+        return { id, from, to, method: 'rename' }
+      } catch (renameError) {
+        try {
+          await this.primitives.cp(from, to, { recursive: true })
+          await this.primitives.rm(from, { recursive: true, force: true })
+          return { id, from, to, method: 'copy' }
+        } catch (copyError) {
+          throw new AggregateError([renameError, copyError], `cannot archive factory ${id} from ${from} to ${to}`)
+        }
       }
     }
+    return options.lock === false ? await move() : await this.withLock(id, move)
   }
 
   /**
    * Delete a factory directory (live root by default, archive with
    * `{ archived: true }`). Returns false when there was nothing to delete.
+   *
+   * Takes the factory lock for the same reason {@link FactoryStore.archive} does.
    */
   async remove(factoryId: string, options: RemoveFactoryOptions = {}): Promise<boolean> {
-    const dir = options.archived === true ? this.archiveDir(factoryId) : this.factoryDir(factoryId)
-    if (!(await this.pathExists(dir))) return false
-    await this.primitives.rm(dir, { recursive: true, force: true })
-    return true
+    const id = this.assertSafeFactoryId(factoryId)
+    const drop = async (): Promise<boolean> => {
+      const dir = options.archived === true ? this.archiveDir(id) : this.factoryDir(id)
+      if (!(await this.pathExists(dir))) return false
+      await this.primitives.rm(dir, { recursive: true, force: true })
+      return true
+    }
+    return options.lock === false ? await drop() : await this.withLock(id, drop)
   }
 
   /* ------------------------------------------------------------- artifacts */
@@ -804,7 +900,7 @@ export class FactoryStore {
       return record
     }
 
-    return options.lock === true ? await withFactoryLock(this.lockKey(id), perform) : await perform()
+    return options.lock === true ? await this.withLock(id, perform) : await perform()
   }
 
   /* --------------------------------------------------------------- mailbox */
@@ -1012,7 +1108,7 @@ export class FactoryStore {
       return changed
     }
 
-    return options.lock === true ? await withFactoryLock(this.lockKey(id), perform) : await perform()
+    return options.lock === true ? await this.withLock(id, perform) : await perform()
   }
 
   /** Parse `.jsonl` text, reporting (and preserving) every line that cannot be used. */
@@ -1065,7 +1161,7 @@ export class FactoryStore {
   }
 
   private async writeText(file: string, content: string): Promise<ReplaceFileReport> {
-    return await replaceFileAtomicOrDirect(temporaryPathFor(file), file, content, this.primitives, {
+    const report = await replaceFileAtomicOrDirect(temporaryPathFor(file), file, content, this.primitives, {
       onRetry: (error, attempt) => {
         this.reportWarning(
           this.warningHandler,
@@ -1086,6 +1182,24 @@ export class FactoryStore {
         this.reportWarning(this.warningHandler, 'atomic-cleanup', `cannot remove temp file for ${file}: ${describeError(error)}`, error)
       },
     })
+    // A write that is not both atomic and flushed is a real risk to durable state
+    // (a power loss can tear it), so it is counted and reported here rather than
+    // being left in the returned report for a caller to notice.
+    if (!isDurableWrite(report)) {
+      this.degradedWrites += 1
+      const why =
+        report.strategy === 'direct'
+          ? 'the rename path gave up and the target was rewritten in place'
+          : report.durability === 'unsupported'
+            ? (report.durabilityNote ?? 'the injected primitives cannot flush to disk')
+            : (report.durabilityNote ?? `the flush reported "${report.durability}"`)
+      this.reportWarning(
+        this.warningHandler,
+        report.strategy === 'direct' ? 'atomic-write-degraded' : 'write-not-flushed',
+        `${file} was written non-durably (${why}); a power loss can tear or lose it`,
+      )
+    }
+    return report
   }
 
   private async readText(file: string): Promise<string> {
@@ -1308,5 +1422,17 @@ function summarize(state: FactoryState, dir: string, archived: boolean): Factory
 /* -------------------------------------------------------------- re-exports */
 
 export { FactoryError, FactoryPathError, FactoryStateError, isSafeFactoryId, isSafeKey, sanitizeKey } from './state.js'
-export { nodeFilePrimitives, replaceFileAtomicOrDirect, temporaryPathFor } from './atomic.js'
-export type { FilePrimitives, ReplaceFileOptions, ReplaceFileReport } from './atomic.js'
+export { isDurableWrite, nodeFilePrimitives, replaceFileAtomicOrDirect, temporaryPathFor } from './atomic.js'
+export type { DurabilityReport, FilePrimitives, ReplaceFileOptions, ReplaceFileReport, WriteDurability } from './atomic.js'
+export {
+  DEFAULT_FILE_LOCK_POLL_MS,
+  DEFAULT_FILE_LOCK_STALE_MS,
+  DEFAULT_FILE_LOCK_TIMEOUT_MS,
+  FactoryFileLockTimeoutError,
+  acquireFactoryFileLock,
+  factoryFileLockLocalStats,
+  factoryLockFile,
+  isProcessAlive,
+  withFactoryFileLock,
+} from './file-lock.js'
+export type { FactoryFileLockHandle, FactoryFileLockHolder, FactoryFileLockOptions } from './file-lock.js'

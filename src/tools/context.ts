@@ -49,7 +49,6 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 
 import type { FactoryState, MemberState } from '../shared/types.js'
 import { FactoryStore, isSafeFactoryId } from '../store/store.js'
-import { withFactoryLock } from '../store/lock.js'
 
 /* --------------------------------------------------------------- constants */
 
@@ -226,13 +225,20 @@ export function requireCaptainOf(call: ToolCallContext, state: FactoryState): vo
   }
 }
 
-/** Read-modify-write under the factory lock, returning the record that was saved. */
+/**
+ * Read-modify-write under the factory lock, returning the record that was saved.
+ *
+ * Uses {@link FactoryStore.withLock}, which orders the tasks of this process
+ * *and* takes the on-disk lock, so a second host on the same workspace cannot
+ * interleave its own read-modify-write with ours and silently drop one of the
+ * two transitions.
+ */
 export async function mutateFactory<T>(
   call: ToolCallContext,
   factoryId: string,
   fn: (state: FactoryState) => T | Promise<T>,
 ): Promise<{ readonly value: T; readonly state: FactoryState }> {
-  return await withFactoryLock(call.store.lockKey(factoryId), async () => {
+  return await call.store.withLock(factoryId, async () => {
     const state = await call.store.loadOrThrow(factoryId)
     const value = await fn(state)
     state.updatedAt = call.store.now()
