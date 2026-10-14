@@ -1,0 +1,1312 @@
+/**
+ * `FactoryStore` — the durable truth for one workspace's code factories.
+ *
+ * ## On-disk layout
+ *
+ * `root = <workspace>/<stateDir>` (stateDir defaults to `.code-factory`):
+ *
+ * ```text
+ * <root>/<factoryId>/factory.json           FactoryState, pretty JSON, atomic replace
+ * <root>/<factoryId>/inbox/<key>.jsonl      one FactoryMessage per line, append-only
+ * <root>/<factoryId>/artifacts.json         { version, updatedAt, artifacts: ArtifactRecord[] }
+ * <root>/archive/<factoryId>/…              archived factory, byte-identical layout
+ * ```
+ *
+ * Every path segment is derived through `sanitizeKey()` and re-checked with a
+ * `path.relative` containment test, so a hostile `factoryId` or mailbox key can
+ * never escape `root`.
+ *
+ * ## Concurrency contract — READ THIS BEFORE CALLING ANYTHING
+ *
+ * The store has **no internal global mutex**. Serialisation is the caller's job:
+ *
+ * ```ts
+ * await withFactoryLock(store.lockKey(id), async () => {
+ *   const state = await store.loadOrThrow(id)
+ *   state.members[0].status = 'working'
+ *   await store.save(state)
+ * })
+ * ```
+ *
+ * - Read-modify-write helpers (`save`, `registerArtifact`, `markDelivered`,
+ *   `markRead`, `archive`, `remove`) MUST run while the caller holds
+ *   `withFactoryLock(store.lockKey(id))`.
+ * - `mutate(id, fn)` does lock + load + `fn` + save for you. Never nest it inside
+ *   its own lock: re-entry is detected and rejected with
+ *   `FactoryLockReentryError` instead of deadlocking.
+ * - Pure reads (`load`, `list`, `readMailbox`, `listUnread`, `readStageArtifacts`,
+ *   `inboxKeys`, `readAllMessages`) are safe to call without the lock.
+ * - `mail()` is an `O_APPEND` write of one line, so it is safe without the lock;
+ *   taking the lock anyway is harmless (different key than the mailbox key).
+ * - `create()` is a first write, not a read-modify-write; it refuses to clobber
+ *   an existing factory unless `{ overwrite: true }`.
+ *
+ * ## Fault tolerance
+ *
+ * - `factory.json` that is missing means "no such factory" (`undefined`); a
+ *   present but unparsable file throws `FactoryStateError` (silently losing the
+ *   truth source would be worse).
+ * - `inbox/*.jsonl` is parsed **line by line**: one corrupt line is reported to
+ *   `onMalformedLine` and skipped, never taking the whole factory down. Rewrites
+ *   (`markDelivered` / `markRead`) preserve malformed lines verbatim.
+ *
+ * Host-only module (Node built-ins allowed), every relative import carries `.js`.
+ *
+ * @module dsh-code-factory/store/store
+ */
+
+import { randomBytes, randomUUID } from 'node:crypto'
+import path from 'node:path'
+
+import type {
+  ArtifactRecord,
+  FactoryMessage,
+  FactoryPhase,
+  FactoryState,
+  MemberState,
+  MessageKind,
+  PipelineId,
+  PlanReviewState,
+  StageStateRec,
+} from '../shared/types.js'
+
+import {
+  nodeFilePrimitives,
+  replaceFileAtomicOrDirect,
+  temporaryPathFor,
+  type FilePrimitives,
+  type ReplaceFileReport,
+} from './atomic.js'
+import { withFactoryLock, type FactoryLockOptions } from './lock.js'
+import {
+  FactoryError,
+  FactoryPathError,
+  FactoryStateError,
+  isSafeFactoryId,
+  isSafeKey,
+  sanitizeKey,
+} from './state.js'
+
+/* --------------------------------------------------------------- constants */
+
+/** File name of the single source of truth inside a factory directory. */
+export const FACTORY_FILE = 'factory.json'
+/** File name of the artifact registry inside a factory directory. */
+export const ARTIFACTS_FILE = 'artifacts.json'
+/** Directory holding one JSONL mailbox per recipient. */
+export const INBOX_DIR = 'inbox'
+/** Directory holding archived factories (a sibling of the live factory dirs). */
+export const ARCHIVE_DIR = 'archive'
+/** Default `<workspace>/<stateDir>` leaf. Must match `Config.stateDir` in the plugin entry. */
+export const DEFAULT_STATE_DIR = '.code-factory'
+/** Prefix of the lock key handed to `withFactoryLock`. */
+export const FACTORY_LOCK_PREFIX = 'factory:'
+
+/* ------------------------------------------------------------------ errors */
+
+/** A store-level failure: unreadable target, refused clobber, failed archive… */
+export class FactoryStoreError extends FactoryError {
+  constructor(message: string, code = 'store') {
+    super(code, message)
+    this.name = 'FactoryStoreError'
+  }
+}
+
+/* --------------------------------------------------------------- messages */
+
+/** Mailbox tri-state of one message. */
+export type MailboxStatus = 'pending' | 'delivered' | 'read'
+
+/**
+ * Derive the mailbox tri-state from the message timestamps:
+ * `pending` = on disk, not yet accepted by the host inbox;
+ * `delivered` = the host inbox accepted it; `read` = a model consumed it.
+ */
+export function mailboxStatus(message: FactoryMessage): MailboxStatus {
+  if (message.readAt !== undefined) return 'read'
+  if (message.deliveredAt !== undefined) return 'delivered'
+  return 'pending'
+}
+
+/** Structural guard for one mailbox line. */
+export function isFactoryMessage(value: unknown): value is FactoryMessage {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.id === 'string' &&
+    typeof record.from === 'string' &&
+    typeof record.to === 'string' &&
+    typeof record.content === 'string' &&
+    typeof record.ts === 'number' &&
+    (record.deliveredAt === undefined || typeof record.deliveredAt === 'number') &&
+    (record.readAt === undefined || typeof record.readAt === 'number')
+  )
+}
+
+/** One skipped mailbox line, handed to `onMalformedLine`. */
+export interface MalformedLineInfo {
+  /** Absolute path of the JSONL file. */
+  readonly file: string
+  /** 1-based line number in the original file. */
+  readonly line: number
+  /** The offending text, truncated to 500 characters. */
+  readonly raw: string
+  /** Why it was skipped (`JSON.parse` message, or a shape complaint). */
+  readonly error: string
+}
+
+/** Receives one report per skipped line. Must never throw (it is wrapped). */
+export type MalformedLineHandler = (info: MalformedLineInfo) => void
+
+/** Non-fatal store observation (corrupt sibling file, failed artifact stat, …). */
+export interface FactoryStoreWarning {
+  readonly code: string
+  readonly message: string
+  readonly error?: unknown
+}
+
+/** Receives non-fatal observations. */
+export type WarningHandler = (warning: FactoryStoreWarning) => void
+
+/* ---------------------------------------------------------------- options */
+
+/** Construction options. Give either `root` or `workspace` (+ optional `stateDir`). */
+export interface FactoryStoreOptions {
+  /** Absolute or relative state root. Overrides `workspace`/`stateDir` when given. */
+  readonly root?: string
+  /** Workspace root — in DSH this is always `caller.session.header.cwd`. */
+  readonly workspace?: string
+  /** State directory leaf under `workspace`. Default {@link DEFAULT_STATE_DIR}. */
+  readonly stateDir?: string
+  /** Injected filesystem face. Defaults to the real `node:fs/promises`. */
+  readonly primitives?: FilePrimitives
+  /** Clock. Defaults to `Date.now`. */
+  readonly now?: () => number
+  /** Factory id generator. Defaults to 8 lowercase hex chars. */
+  readonly newFactoryId?: () => string
+  /** Message id generator. Defaults to `crypto.randomUUID()`. */
+  readonly newMessageId?: () => string
+  /** Default malformed-JSONL-line reporter (per-call options override it). */
+  readonly onMalformedLine?: MalformedLineHandler
+  /** Default non-fatal warning sink. */
+  readonly onWarning?: WarningHandler
+  /** Upper bound for sanitised keys. Defaults to `sanitizeKey`'s 64. */
+  readonly maxKeyLength?: number
+}
+
+/** Who worked which stage, plus the metric the cockpit shows. */
+export interface CreateFactoryMemberInput {
+  readonly role: string
+  readonly status?: MemberState['status']
+  readonly currentStage?: string
+  readonly sessionId?: string
+  readonly provider?: string
+  readonly model?: string
+  readonly reasoningEffort?: string
+}
+
+/** One stage of a freshly created factory. */
+export interface CreateFactoryStageInput {
+  readonly id: string
+  readonly status?: StageStateRec['status']
+  readonly round?: number
+  readonly attempts?: number
+}
+
+/** Everything needed to open a factory record. */
+export interface CreateFactoryInput {
+  /** The user's original brief. */
+  readonly brief: string
+  /** Human-facing title. Defaults to the first line of `brief`. */
+  readonly name?: string
+  readonly taskType: string
+  readonly pipeline: PipelineId
+  readonly captainSessionId: string
+  readonly securityTriggered?: boolean
+  /** Roster: role ids, or pre-built member records. */
+  readonly members?: readonly (string | CreateFactoryMemberInput)[]
+  /** Pipeline stages: stage ids, or pre-built stage records (order = pipeline order). */
+  readonly stages?: readonly (string | CreateFactoryStageInput)[]
+  readonly phase?: FactoryPhase
+  readonly planReviewState?: PlanReviewState
+  /** Explicit id (must be canonical). Defaults to a generated 8-hex id. */
+  readonly id?: string
+  readonly createdAt?: number
+}
+
+/** Options for {@link FactoryStore.create}. */
+export interface CreateFactoryOptions {
+  /** Replace an existing factory directory. Default false (refuses). */
+  readonly overwrite?: boolean
+}
+
+/** Options for {@link FactoryStore.save}. */
+export interface SaveFactoryOptions {
+  /** Do not refresh `updatedAt`. Default false. */
+  readonly touch?: boolean
+  /** Acquire the factory lock around the write. Default false — the caller holds it. */
+  readonly lock?: boolean
+}
+
+/** Options for {@link FactoryStore.mutate}. */
+export interface MutateOptions {
+  /** Persist the mutated state. Default true. */
+  readonly save?: boolean
+  /** Skip the internal lock (only when the caller already holds it). Default false. */
+  readonly lock?: boolean
+  /** Lock acquisition options, forwarded to `withFactoryLock`. */
+  readonly lockOptions?: FactoryLockOptions
+}
+
+/** Result of one {@link FactoryStore.mutate} call. */
+export interface MutationResult<T> {
+  /** Whatever `fn` returned. */
+  readonly value: T
+  /** The state that was persisted (carries the refreshed `updatedAt`). */
+  readonly state: FactoryState
+  /** False when `save: false` was requested. */
+  readonly changed: boolean
+}
+
+/** Compact row returned by {@link FactoryStore.list}. */
+export interface FactorySummary {
+  readonly id: string
+  readonly name: string
+  readonly phase: FactoryPhase
+  readonly taskType: string
+  readonly pipeline: PipelineId
+  readonly captainSessionId: string
+  readonly securityTriggered: boolean
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly memberCount: number
+  readonly stageCount: number
+  readonly stagesPassed: number
+  readonly dir: string
+  readonly archived: boolean
+}
+
+/** Options for {@link FactoryStore.list}. */
+export interface ListFactoriesOptions {
+  /** List `<root>/archive` instead of the live factories. Default false. */
+  readonly archived?: boolean
+  readonly onWarning?: WarningHandler
+}
+
+/** Options for {@link FactoryStore.archive} / {@link FactoryStore.remove}. */
+export interface ArchiveOptions {
+  /** Replace an existing archive target. Default false (refuses). */
+  readonly overwrite?: boolean
+}
+
+/** Result of {@link FactoryStore.archive}. */
+export interface ArchiveResult {
+  readonly id: string
+  readonly from: string
+  readonly to: string
+  /** `rename` = same-volume move, `copy` = copy+delete fallback (EXDEV/EPERM). */
+  readonly method: 'rename' | 'copy'
+}
+
+/** Options for {@link FactoryStore.remove}. */
+export interface RemoveFactoryOptions {
+  /** Remove from `<root>/archive` instead of the live root. Default false. */
+  readonly archived?: boolean
+}
+
+/** Input for {@link FactoryStore.registerArtifact}. */
+export interface RegisterArtifactInput {
+  /** Workspace-relative POSIX path of the artifact. */
+  readonly path: string
+  /** Role id that produced it. */
+  readonly by: string
+  /** Stage id it belongs to. */
+  readonly stage: string
+  /** Byte size. Omitted = stat the file (falls back to 0 with a warning). */
+  readonly bytes?: number
+}
+
+/** Options for {@link FactoryStore.registerArtifact}. */
+export interface RegisterArtifactOptions {
+  /** Acquire the factory lock around the read-modify-write. Default false. */
+  readonly lock?: boolean
+  readonly onWarning?: WarningHandler
+}
+
+/** Input for {@link FactoryStore.mail}. */
+export interface MailInput {
+  /** `captain` or a role id. Sanitised before it becomes a file name. */
+  readonly to: string
+  /** `captain` or a role id. */
+  readonly from: string
+  readonly content: string
+  readonly kind?: MessageKind
+  readonly stage?: string
+  readonly round?: number
+  /** Explicit message id (tests, idempotent replays). */
+  readonly id?: string
+  /** Explicit timestamp. Defaults to now. */
+  readonly ts?: number
+  readonly deliveredAt?: number
+  readonly readAt?: number
+}
+
+/** Options for {@link FactoryStore.readMailbox} / {@link FactoryStore.listUnread}. */
+export interface MailboxReadOptions {
+  /** Only messages with `readAt` unset. */
+  readonly unreadOnly?: boolean
+  /** Keep only the newest N messages (still returned oldest-first). */
+  readonly limit?: number
+  readonly onMalformedLine?: MalformedLineHandler
+}
+
+/** Options for {@link FactoryStore.markDelivered} / {@link FactoryStore.markRead}. */
+export interface MailboxPatchOptions {
+  /** Acquire the factory lock around the mailbox rewrite. Default false. */
+  readonly lock?: boolean
+  readonly onMalformedLine?: MalformedLineHandler
+}
+
+/** Options for {@link FactoryStore.readAllMessages} (the cockpit feed). */
+export interface FeedReadOptions {
+  /** Keep only the newest N messages across every inbox. */
+  readonly limit?: number
+  /** Only messages nobody has read yet. */
+  readonly unreadOnly?: boolean
+  readonly onMalformedLine?: MalformedLineHandler
+}
+
+/* --------------------------------------------------------------- internals */
+
+/** One parsed mailbox line. `message` is absent for blank/malformed lines. */
+interface MailboxLine {
+  /** 1-based line number in the original file. */
+  readonly line: number
+  /** The original text, preserved verbatim for lossless rewrites. */
+  readonly raw: string
+  readonly message?: FactoryMessage
+}
+
+/** The artifact registry envelope written to `artifacts.json`. */
+interface ArtifactsEnvelope {
+  readonly version: number
+  readonly updatedAt: number
+  readonly artifacts: readonly ArtifactRecord[]
+}
+
+/** Current on-disk shape version of `artifacts.json`. */
+export const ARTIFACTS_VERSION = 1
+
+/* ------------------------------------------------------------- the store */
+
+/**
+ * Durable, atomic, per-workspace persistence for code factories.
+ *
+ * @example
+ * ```ts
+ * const store = new FactoryStore({ workspace: caller.session.header.cwd, stateDir: '.code-factory' })
+ * const state = await store.create({ brief, taskType: 'script_tool', pipeline: 'lightweight', captainSessionId, members: ['pm', 'qa', 'dev'], stages: ['requirement', 'implement'] })
+ * await store.mail(state.id, { from: 'captain', to: 'pm', content: '开工', kind: 'dispatch' })
+ * ```
+ */
+export class FactoryStore {
+  /** Absolute state root: `<workspace>/<stateDir>` — every factory lives under here. */
+  readonly root: string
+  /** Absolute workspace root. Used to resolve artifact paths and nothing else. */
+  readonly workspace: string
+  /** The state directory leaf (default `.code-factory`). */
+  readonly stateDir: string
+  /** Injected filesystem face. */
+  readonly primitives: FilePrimitives
+  /** Upper bound applied to every sanitised key. */
+  readonly maxKeyLength: number | undefined
+
+  private readonly clock: () => number
+  private readonly generateFactoryId: () => string
+  private readonly generateMessageId: () => string
+  private readonly malformedLineHandler: MalformedLineHandler | undefined
+  private readonly warningHandler: WarningHandler | undefined
+
+  constructor(options: FactoryStoreOptions = {}) {
+    const { root, workspace, stateDir } = options
+    if (root === undefined && workspace === undefined) {
+      throw new FactoryStoreError('FactoryStore needs either `root` or `workspace`')
+    }
+    this.stateDir = stateDir ?? DEFAULT_STATE_DIR
+    this.root = root !== undefined ? path.resolve(root) : path.resolve(workspace as string, this.stateDir)
+    // When only `root` is given, the workspace is inferred as its parent: artifact
+    // paths (the only thing the workspace is used for) are workspace-relative.
+    this.workspace = path.resolve(workspace ?? path.dirname(this.root))
+    this.primitives = options.primitives ?? nodeFilePrimitives
+    this.clock = options.now ?? Date.now
+    this.generateFactoryId = options.newFactoryId ?? (() => randomBytes(4).toString('hex'))
+    this.generateMessageId = options.newMessageId ?? (() => randomUUID())
+    this.malformedLineHandler = options.onMalformedLine
+    this.warningHandler = options.onWarning
+    this.maxKeyLength = options.maxKeyLength
+  }
+
+  /** Current time according to the injected clock. */
+  now(): number {
+    return this.clock()
+  }
+
+  /* ----------------------------------------------------------- path access */
+
+  /** Lock key to pass to `withFactoryLock` for this factory. */
+  lockKey(factoryId: string): string {
+    return `${FACTORY_LOCK_PREFIX}${this.assertSafeFactoryId(factoryId)}`
+  }
+
+  /** `<root>/<factoryId>`. Throws `FactoryPathError` on an unsafe id. */
+  factoryDir(factoryId: string): string {
+    const id = this.assertSafeFactoryId(factoryId)
+    const dir = path.join(this.root, id)
+    assertInside(this.root, dir, `factory directory for ${JSON.stringify(factoryId)}`)
+    return dir
+  }
+
+  /** `<root>/<factoryId>/factory.json`. */
+  factoryFile(factoryId: string): string {
+    return path.join(this.factoryDir(factoryId), FACTORY_FILE)
+  }
+
+  /** `<root>/<factoryId>/inbox`. */
+  inboxDir(factoryId: string): string {
+    return path.join(this.factoryDir(factoryId), INBOX_DIR)
+  }
+
+  /** `<root>/<factoryId>/inbox/<sanitizedKey>.jsonl`. */
+  mailboxFile(factoryId: string, key: string): string {
+    const dir = this.inboxDir(factoryId)
+    const file = path.join(dir, `${this.mailboxKey(key)}.jsonl`)
+    assertInside(dir, file, `mailbox for ${JSON.stringify(key)}`)
+    return file
+  }
+
+  /** `<root>/<factoryId>/artifacts.json`. */
+  artifactsFile(factoryId: string): string {
+    return path.join(this.factoryDir(factoryId), ARTIFACTS_FILE)
+  }
+
+  /** `<root>/archive/<factoryId>`. */
+  archiveDir(factoryId: string): string {
+    const id = this.assertSafeFactoryId(factoryId)
+    const dir = path.join(this.root, ARCHIVE_DIR, id)
+    assertInside(this.root, dir, `archive directory for ${JSON.stringify(factoryId)}`)
+    return dir
+  }
+
+  /**
+   * Resolve a workspace-relative POSIX path, refusing anything that escapes the
+   * workspace (absolute paths, drive letters, `..` segments).
+   */
+  workspacePath(relativePath: string): string {
+    if (typeof relativePath !== 'string' || relativePath.trim() === '') {
+      throw new FactoryPathError('artifact path must be a non-empty workspace-relative string')
+    }
+    const normalized = relativePath.replace(/\\/g, '/')
+    if (path.isAbsolute(normalized) || /^[A-Za-z]:/.test(normalized)) {
+      throw new FactoryPathError(`artifact path must be workspace-relative, got ${JSON.stringify(relativePath)}`)
+    }
+    const resolved = path.resolve(this.workspace, normalized)
+    assertInside(this.workspace, resolved, `artifact path ${JSON.stringify(relativePath)}`)
+    return resolved
+  }
+
+  /** The sanitised mailbox file stem for a human key (role id, `captain`, …). */
+  mailboxKey(key: string): string {
+    if (typeof key !== 'string' || key.trim() === '') {
+      throw new FactoryPathError('mailbox key must be a non-empty string')
+    }
+    const sanitized = sanitizeKey(key, { maxLength: this.maxKeyLength, fallbackPrefix: 'm' })
+    if (!isSafeKey(sanitized)) {
+      throw new FactoryPathError(`cannot derive a safe mailbox key from ${JSON.stringify(key)}`)
+    }
+    return sanitized
+  }
+
+  /* ---------------------------------------------------------- factory CRUD */
+
+  /**
+   * Open a new factory record. Creates the directory, an empty inbox and an
+   * empty artifact registry, then writes `factory.json`.
+   *
+   * @throws FactoryStoreError when the id is already taken and `overwrite` is not set.
+   */
+  async create(input: CreateFactoryInput, options: CreateFactoryOptions = {}): Promise<FactoryState> {
+    const id = input.id !== undefined ? this.assertSafeFactoryId(input.id) : this.generateFactoryId()
+    if (!isSafeFactoryId(id)) throw new FactoryPathError(`generated an unsafe factory id: ${JSON.stringify(id)}`)
+    if (typeof input.brief !== 'string' || input.brief.trim() === '') {
+      throw new FactoryStateError('create() needs a non-empty `brief`')
+    }
+    if (typeof input.captainSessionId !== 'string' || input.captainSessionId.trim() === '') {
+      throw new FactoryStateError('create() needs a non-empty `captainSessionId`')
+    }
+
+    if ((await this.pathExists(this.factoryDir(id))) && options.overwrite !== true) {
+      throw new FactoryStoreError(`factory ${id} already exists at ${this.factoryDir(id)}`)
+    }
+
+    const now = this.now()
+    const state: FactoryState = {
+      id,
+      name: input.name ?? defaultName(input.brief),
+      brief: input.brief,
+      taskType: input.taskType,
+      pipeline: input.pipeline,
+      captainSessionId: input.captainSessionId,
+      phase: input.phase ?? 'staged',
+      securityTriggered: input.securityTriggered ?? false,
+      members: (input.members ?? []).map(toMemberState),
+      stages: (input.stages ?? []).map(toStageStateRec),
+      dod: [],
+      createdAt: input.createdAt ?? now,
+      updatedAt: now,
+    }
+    if (input.planReviewState !== undefined) state.planReviewState = input.planReviewState
+
+    await this.primitives.mkdir(this.inboxDir(id), { recursive: true })
+    await this.save(state, { touch: false })
+    await this.writeArtifacts(id, [], now)
+    return state
+  }
+
+  /** Read one factory record. `undefined` when `factory.json` does not exist. */
+  async load(factoryId: string): Promise<FactoryState | undefined> {
+    const file = this.factoryFile(factoryId)
+    let text: string
+    try {
+      text = await this.readText(file)
+    } catch (error) {
+      if (isNotFound(error)) return undefined
+      throw new FactoryStateError(`cannot read ${file}: ${describeError(error)}`)
+    }
+    return parseFactoryState(text, file)
+  }
+
+  /** Like {@link load} but throws when the factory is missing. */
+  async loadOrThrow(factoryId: string): Promise<FactoryState> {
+    const state = await this.load(factoryId)
+    if (!state) throw new FactoryStoreError(`no factory ${factoryId} under ${this.root}`, 'not_found')
+    return state
+  }
+
+  /** True when `<root>/<factoryId>/factory.json` exists. */
+  async exists(factoryId: string): Promise<boolean> {
+    const file = this.factoryFile(factoryId)
+    try {
+      await this.primitives.stat(file)
+      return true
+    } catch (error) {
+      if (isNotFound(error)) return false
+      throw new FactoryStoreError(`cannot stat ${file}: ${describeError(error)}`)
+    }
+  }
+
+  /**
+   * Persist one factory record with an atomic replace.
+   *
+   * Call inside `withFactoryLock(store.lockKey(id), …)` (or pass `{ lock: true }`).
+   * This is last-writer-wins: it does NOT merge with what is on disk, so a
+   * read-modify-write that skips the lock can lose updates.
+   *
+   * @returns the record as written (it carries the refreshed `updatedAt`).
+   */
+  async save(state: FactoryState, options: SaveFactoryOptions = {}): Promise<FactoryState> {
+    const id = this.assertSafeFactoryId(state.id)
+    const next: FactoryState = options.touch === false ? state : { ...state, updatedAt: this.now() }
+    const write = async (): Promise<FactoryState> => {
+      await this.writeJson(this.factoryFile(id), next)
+      return next
+    }
+    return options.lock === true ? await withFactoryLock(this.lockKey(id), write) : await write()
+  }
+
+  /**
+   * Lock, load, mutate in place, save. The safe default for any state change.
+   *
+   * `fn` receives the freshly loaded, mutable record. Returning early throws
+   * nothing away: if `fn` throws, nothing is written.
+   */
+  async mutate<T>(
+    factoryId: string,
+    fn: (state: FactoryState) => T | Promise<T>,
+    options: MutateOptions = {},
+  ): Promise<MutationResult<T>> {
+    const run = async (): Promise<MutationResult<T>> => {
+      const state = await this.loadOrThrow(factoryId)
+      const value = await fn(state)
+      if (options.save === false) return { value, state, changed: false }
+      state.updatedAt = this.now()
+      const saved = await this.save(state, { touch: false })
+      return { value, state: saved, changed: true }
+    }
+    if (options.lock === false) return await run()
+    return await withFactoryLock(this.lockKey(factoryId), run, options.lockOptions ?? {})
+  }
+
+  /** Compact listing of every factory under `root` (or under `archive`). */
+  async list(options: ListFactoriesOptions = {}): Promise<FactorySummary[]> {
+    const archived = options.archived === true
+    const base = archived ? path.join(this.root, ARCHIVE_DIR) : this.root
+    const warn = options.onWarning ?? this.warningHandler
+    let names: readonly string[]
+    try {
+      names = await this.primitives.readdir(base)
+    } catch (error) {
+      if (isNotFound(error)) return []
+      throw new FactoryStoreError(`cannot list ${base}: ${describeError(error)}`)
+    }
+
+    const summaries: FactorySummary[] = []
+    for (const name of names) {
+      if (!archived && name === ARCHIVE_DIR) continue
+      if (!isSafeKey(name) || !isSafeFactoryId(name)) continue
+      const file = path.join(base, name, FACTORY_FILE)
+      let text: string
+      try {
+        text = await this.readText(file)
+      } catch (error) {
+        if (isNotFound(error)) continue
+        this.reportWarning(warn, 'factory-unreadable', `cannot read ${file}: ${describeError(error)}`, error)
+        continue
+      }
+      try {
+        const state = parseFactoryState(text, file)
+        summaries.push(summarize(state, archived ? this.archiveDir(name) : this.factoryDir(name), archived))
+      } catch (error) {
+        // One corrupt factory must not hide the rest of the list.
+        this.reportWarning(warn, 'factory-corrupt', `${file}: ${describeError(error)}`, error)
+      }
+    }
+
+    summaries.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+    return summaries
+  }
+
+  /**
+   * Move `<root>/<factoryId>` to `<root>/archive/<factoryId>`.
+   * Tries a same-volume `rename` first and degrades to copy+delete.
+   */
+  async archive(factoryId: string, options: ArchiveOptions = {}): Promise<ArchiveResult> {
+    const id = this.assertSafeFactoryId(factoryId)
+    const from = this.factoryDir(id)
+    const to = this.archiveDir(id)
+
+    if (!(await this.pathExists(from))) {
+      throw new FactoryStoreError(`no factory ${id} to archive at ${from}`, 'not_found')
+    }
+    if (await this.pathExists(to)) {
+      if (options.overwrite !== true) {
+        throw new FactoryStoreError(`archive target ${to} already exists (pass { overwrite: true } to replace it)`)
+      }
+      await this.primitives.rm(to, { recursive: true, force: true })
+    }
+    await this.primitives.mkdir(path.dirname(to), { recursive: true })
+
+    try {
+      await this.primitives.rename(from, to)
+      return { id, from, to, method: 'rename' }
+    } catch (renameError) {
+      try {
+        await this.primitives.cp(from, to, { recursive: true })
+        await this.primitives.rm(from, { recursive: true, force: true })
+        return { id, from, to, method: 'copy' }
+      } catch (copyError) {
+        throw new AggregateError([renameError, copyError], `cannot archive factory ${id} from ${from} to ${to}`)
+      }
+    }
+  }
+
+  /**
+   * Delete a factory directory (live root by default, archive with
+   * `{ archived: true }`). Returns false when there was nothing to delete.
+   */
+  async remove(factoryId: string, options: RemoveFactoryOptions = {}): Promise<boolean> {
+    const dir = options.archived === true ? this.archiveDir(factoryId) : this.factoryDir(factoryId)
+    if (!(await this.pathExists(dir))) return false
+    await this.primitives.rm(dir, { recursive: true, force: true })
+    return true
+  }
+
+  /* ------------------------------------------------------------- artifacts */
+
+  /** Every registered artifact, oldest first. */
+  async listArtifacts(factoryId: string, onWarning?: WarningHandler): Promise<ArtifactRecord[]> {
+    const file = this.artifactsFile(factoryId)
+    let text: string
+    try {
+      text = await this.readText(file)
+    } catch (error) {
+      if (isNotFound(error)) return []
+      throw new FactoryStoreError(`cannot read ${file}: ${describeError(error)}`)
+    }
+    return parseArtifacts(text, file, onWarning ?? this.warningHandler)
+  }
+
+  /** Registered artifacts of one stage (all stages when omitted), oldest first. */
+  async readStageArtifacts(factoryId: string, stage?: string): Promise<ArtifactRecord[]> {
+    const artifacts = await this.listArtifacts(factoryId)
+    const filtered = stage === undefined ? artifacts : artifacts.filter((artifact) => artifact.stage === stage)
+    return filtered.slice().sort((a, b) => a.at - b.at)
+  }
+
+  /**
+   * Register (or refresh) one artifact in `artifacts.json`.
+   *
+   * Read-modify-write: call inside `withFactoryLock(store.lockKey(id), …)` or pass
+   * `{ lock: true }`. The path is validated against the workspace: absolute paths
+   * and `..` escapes are rejected with `FactoryPathError`.
+   *
+   * When `bytes` is omitted the file is stat'ed; a missing file is reported as a
+   * warning and recorded with `bytes: 0` (the DoD audit decides whether that is
+   * fatal).
+   */
+  async registerArtifact(
+    factoryId: string,
+    input: RegisterArtifactInput,
+    options: RegisterArtifactOptions = {},
+  ): Promise<ArtifactRecord> {
+    const id = this.assertSafeFactoryId(factoryId)
+    const absolute = this.workspacePath(input.path)
+    if (typeof input.by !== 'string' || input.by.trim() === '') {
+      throw new FactoryStateError('registerArtifact() needs a non-empty `by` role id')
+    }
+    if (typeof input.stage !== 'string' || input.stage.trim() === '') {
+      throw new FactoryStateError('registerArtifact() needs a non-empty `stage` id')
+    }
+    const warn = options.onWarning ?? this.warningHandler
+    const relative = input.path.replace(/\\/g, '/').replace(/^\.\//, '')
+
+    const perform = async (): Promise<ArtifactRecord> => {
+      let bytes = input.bytes
+      if (bytes === undefined) {
+        try {
+          bytes = (await this.primitives.stat(absolute)).size
+        } catch (error) {
+          bytes = 0
+          this.reportWarning(warn, 'artifact-missing', `artifact ${relative} cannot be stat'ed: ${describeError(error)}`, error)
+        }
+      }
+      const record: ArtifactRecord = {
+        path: relative,
+        by: input.by,
+        stage: input.stage,
+        bytes,
+        at: this.now(),
+      }
+      const existing = await this.listArtifacts(id, warn)
+      const index = existing.findIndex((artifact) => artifact.path === record.path)
+      if (index >= 0) existing[index] = record
+      else existing.push(record)
+      await this.writeArtifacts(id, existing, record.at)
+      return record
+    }
+
+    return options.lock === true ? await withFactoryLock(this.lockKey(id), perform) : await perform()
+  }
+
+  /* --------------------------------------------------------------- mailbox */
+
+  /**
+   * Append one message to `<root>/<factoryId>/inbox/<key>.jsonl`.
+   *
+   * The line is written with `O_APPEND` and contains no raw newline
+   * (`JSON.stringify` escapes them), so concurrent appends cannot interleave
+   * mid-line. The message starts its life in the `pending` state: `deliveredAt`
+   * and `readAt` are unset until {@link markDelivered} / {@link markRead}.
+   */
+  async mail(factoryId: string, input: MailInput): Promise<FactoryMessage> {
+    const id = this.assertSafeFactoryId(factoryId)
+    if (typeof input.to !== 'string' || input.to.trim() === '') {
+      throw new FactoryStateError('mail() needs a non-empty `to`')
+    }
+    if (typeof input.from !== 'string' || input.from.trim() === '') {
+      throw new FactoryStateError('mail() needs a non-empty `from`')
+    }
+    if (typeof input.content !== 'string') {
+      throw new FactoryStateError('mail() needs string `content`')
+    }
+
+    const message: FactoryMessage = {
+      id: input.id ?? this.generateMessageId(),
+      from: input.from,
+      to: input.to,
+      content: input.content,
+      ts: input.ts ?? this.now(),
+      // `FactoryMessage` is a readonly contract: undefined optional fields are
+      // omitted by JSON.stringify, which is exactly the tri-state we want.
+      kind: input.kind,
+      stage: input.stage,
+      round: input.round,
+      deliveredAt: input.deliveredAt,
+      readAt: input.readAt,
+    }
+
+    const file = this.mailboxFile(id, input.to)
+    await this.primitives.mkdir(path.dirname(file), { recursive: true })
+    await this.primitives.appendFile(file, `${JSON.stringify(message)}\n`, { encoding: 'utf8', flag: 'a' })
+    return message
+  }
+
+  /**
+   * Read one mailbox, oldest first.
+   *
+   * Malformed lines are skipped and reported to `onMalformedLine` (per-call, then
+   * the store default): a single corrupt line never makes a factory unreadable.
+   */
+  async readMailbox(factoryId: string, key: string, options: MailboxReadOptions = {}): Promise<FactoryMessage[]> {
+    const file = this.mailboxFile(factoryId, key)
+    let text: string
+    try {
+      text = await this.readText(file)
+    } catch (error) {
+      if (isNotFound(error)) return []
+      throw new FactoryStoreError(`cannot read mailbox ${file}: ${describeError(error)}`)
+    }
+    let messages = this.parseMailboxLines(file, text, options.onMalformedLine)
+      .map((entry) => entry.message)
+      .filter((message): message is FactoryMessage => message !== undefined)
+    if (options.unreadOnly === true) messages = messages.filter((message) => message.readAt === undefined)
+    const limit = options.limit
+    if (limit !== undefined && Number.isFinite(limit) && limit >= 0 && messages.length > limit) {
+      messages = messages.slice(messages.length - limit)
+    }
+    return messages
+  }
+
+  /** Messages nobody has consumed yet. */
+  async listUnread(factoryId: string, key: string, options: MailboxReadOptions = {}): Promise<FactoryMessage[]> {
+    return await this.readMailbox(factoryId, key, { ...options, unreadOnly: true })
+  }
+
+  /** Mailbox file stems that exist for this factory (sorted). */
+  async inboxKeys(factoryId: string): Promise<string[]> {
+    const dir = this.inboxDir(factoryId)
+    let names: readonly string[]
+    try {
+      names = await this.primitives.readdir(dir)
+    } catch (error) {
+      if (isNotFound(error)) return []
+      throw new FactoryStoreError(`cannot list mailbox directory ${dir}: ${describeError(error)}`)
+    }
+    return names
+      .filter((name) => name.endsWith('.jsonl'))
+      .map((name) => name.slice(0, -'.jsonl'.length))
+      .filter((key) => isSafeKey(key))
+      .sort()
+  }
+
+  /**
+   * Every message of every inbox, oldest first — the cockpit's live feed.
+   * `limit` keeps the newest N (still returned oldest-first).
+   */
+  async readAllMessages(factoryId: string, options: FeedReadOptions = {}): Promise<FactoryMessage[]> {
+    const keys = await this.inboxKeys(factoryId)
+    const collected: FactoryMessage[] = []
+    for (const key of keys) {
+      collected.push(
+        ...(await this.readMailbox(factoryId, key, {
+          unreadOnly: options.unreadOnly,
+          onMalformedLine: options.onMalformedLine,
+        })),
+      )
+    }
+    collected.sort((a, b) => a.ts - b.ts)
+    const limit = options.limit
+    if (limit !== undefined && Number.isFinite(limit) && limit >= 0 && collected.length > limit) {
+      return collected.slice(collected.length - limit)
+    }
+    return collected
+  }
+
+  /**
+   * Mark messages as `delivered` (the host inbox accepted them).
+   *
+   * @param ids explicit message ids, or the literal `'all'`.
+   * @returns how many messages actually changed state.
+   */
+  async markDelivered(
+    factoryId: string,
+    key: string,
+    ids: readonly string[] | 'all',
+    options: MailboxPatchOptions = {},
+  ): Promise<number> {
+    return await this.patchMailbox(
+      factoryId,
+      key,
+      ids,
+      (message, at) => (message.deliveredAt !== undefined ? undefined : { ...message, deliveredAt: at }),
+      options,
+    )
+  }
+
+  /**
+   * Mark messages as `read` (a model consumed them). A message that was never
+   * marked delivered is stamped with both timestamps: consumption implies
+   * delivery.
+   *
+   * @param ids explicit message ids, or the literal `'all'`.
+   * @returns how many messages actually changed state.
+   */
+  async markRead(
+    factoryId: string,
+    key: string,
+    ids: readonly string[] | 'all',
+    options: MailboxPatchOptions = {},
+  ): Promise<number> {
+    return await this.patchMailbox(
+      factoryId,
+      key,
+      ids,
+      (message, at) =>
+        message.readAt !== undefined
+          ? undefined
+          : { ...message, readAt: at, deliveredAt: message.deliveredAt ?? at },
+      options,
+    )
+  }
+
+  /* ------------------------------------------------------------- internals */
+
+  /** Read-modify-write one mailbox file, preserving unparsable lines verbatim. */
+  private async patchMailbox(
+    factoryId: string,
+    key: string,
+    ids: readonly string[] | 'all',
+    patch: (message: FactoryMessage, at: number) => FactoryMessage | undefined,
+    options: MailboxPatchOptions,
+  ): Promise<number> {
+    const id = this.assertSafeFactoryId(factoryId)
+    const file = this.mailboxFile(id, key)
+
+    const perform = async (): Promise<number> => {
+      let text: string
+      try {
+        text = await this.readText(file)
+      } catch (error) {
+        if (isNotFound(error)) return 0
+        throw new FactoryStoreError(`cannot read mailbox ${file}: ${describeError(error)}`)
+      }
+      const wanted = ids === 'all' ? undefined : new Set(ids)
+      const at = this.now()
+      const lines: string[] = []
+      let changed = 0
+      for (const entry of this.parseMailboxLines(file, text, options.onMalformedLine)) {
+        const message = entry.message
+        if (!message || (wanted !== undefined && !wanted.has(message.id))) {
+          lines.push(entry.raw)
+          continue
+        }
+        const patched = patch(message, at)
+        if (!patched) {
+          lines.push(entry.raw)
+          continue
+        }
+        lines.push(JSON.stringify(patched))
+        changed += 1
+      }
+      if (changed === 0) return 0
+      await this.writeText(file, `${lines.join('\n')}\n`)
+      return changed
+    }
+
+    return options.lock === true ? await withFactoryLock(this.lockKey(id), perform) : await perform()
+  }
+
+  /** Parse `.jsonl` text, reporting (and preserving) every line that cannot be used. */
+  private parseMailboxLines(file: string, text: string, handler?: MalformedLineHandler): MailboxLine[] {
+    const report = handler ?? this.malformedLineHandler
+    const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+    const raw = body.split(/\r?\n/)
+    const entries: MailboxLine[] = []
+    for (let index = 0; index < raw.length; index += 1) {
+      const line = raw[index]
+      // Blank lines (including the trailing newline of a healthy file) are not data.
+      if (line.trim() === '') continue
+      const lineNumber = index + 1
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(line)
+      } catch (error) {
+        this.reportMalformed(report, {
+          file,
+          line: lineNumber,
+          raw: truncate(line, 500),
+          error: describeError(error),
+        })
+        entries.push({ line: lineNumber, raw: line })
+        continue
+      }
+      if (!isFactoryMessage(parsed)) {
+        this.reportMalformed(report, {
+          file,
+          line: lineNumber,
+          raw: truncate(line, 500),
+          error: 'not a factory message record (needs string id/from/to/content and numeric ts)',
+        })
+        entries.push({ line: lineNumber, raw: line })
+        continue
+      }
+      entries.push({ line: lineNumber, raw: line, message: parsed })
+    }
+    return entries
+  }
+
+  private async writeArtifacts(factoryId: string, artifacts: readonly ArtifactRecord[], updatedAt: number): Promise<void> {
+    const envelope: ArtifactsEnvelope = { version: ARTIFACTS_VERSION, updatedAt, artifacts }
+    await this.writeJson(this.artifactsFile(factoryId), envelope)
+  }
+
+  /** Atomic JSON write: temp file in the same directory, rename, direct fallback. */
+  private async writeJson(file: string, value: unknown): Promise<ReplaceFileReport> {
+    return await this.writeText(file, `${JSON.stringify(value, null, 2)}\n`)
+  }
+
+  private async writeText(file: string, content: string): Promise<ReplaceFileReport> {
+    return await replaceFileAtomicOrDirect(temporaryPathFor(file), file, content, this.primitives, {
+      onRetry: (error, attempt) => {
+        this.reportWarning(
+          this.warningHandler,
+          'atomic-rename-retry',
+          `rename onto ${file} failed (attempt ${attempt}): ${describeError(error)}`,
+          error,
+        )
+      },
+      onFallback: (error) => {
+        this.reportWarning(
+          this.warningHandler,
+          'atomic-rename-fallback',
+          `falling back to a direct overwrite of ${file}: ${describeError(error)}`,
+          error,
+        )
+      },
+      onCleanupError: (error) => {
+        this.reportWarning(this.warningHandler, 'atomic-cleanup', `cannot remove temp file for ${file}: ${describeError(error)}`, error)
+      },
+    })
+  }
+
+  private async readText(file: string): Promise<string> {
+    const text = await this.primitives.readFile(file, { encoding: 'utf8' })
+    return typeof text === 'string' ? text : String(text)
+  }
+
+  /** True when anything exists at `target` (file or directory). */
+  private async pathExists(target: string): Promise<boolean> {
+    try {
+      await this.primitives.stat(target)
+      return true
+    } catch (error) {
+      if (isNotFound(error)) return false
+      throw new FactoryStoreError(`cannot stat ${target}: ${describeError(error)}`)
+    }
+  }
+
+  /** Canonical, traversal-free factory id — or a `FactoryPathError`. */
+  private assertSafeFactoryId(factoryId: string): string {
+    if (!isSafeFactoryId(factoryId)) {
+      throw new FactoryPathError(
+        `unsafe factory id ${JSON.stringify(factoryId)}: expected /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?$/`,
+      )
+    }
+    const sanitized = sanitizeKey(factoryId, { maxLength: this.maxKeyLength, fallbackPrefix: 'f' })
+    if (sanitized !== factoryId) {
+      throw new FactoryPathError(
+        `factory id ${JSON.stringify(factoryId)} is not canonical (sanitizeKey would produce ${JSON.stringify(sanitized)})`,
+      )
+    }
+    return sanitized
+  }
+
+  private reportWarning(handler: WarningHandler | undefined, code: string, message: string, error?: unknown): void {
+    if (!handler) return
+    try {
+      const warning: FactoryStoreWarning = error === undefined ? { code, message } : { code, message, error }
+      handler(warning)
+    } catch {
+      /* diagnostics must never break the store */
+    }
+  }
+
+  private reportMalformed(handler: MalformedLineHandler | undefined, info: MalformedLineInfo): void {
+    if (!handler) return
+    try {
+      handler(info)
+    } catch {
+      /* a broken reporter must not take the factory down */
+    }
+  }
+}
+
+/* --------------------------------------------------------------- helpers */
+
+/** Reject any path that does not stay strictly inside `base`. */
+function assertInside(base: string, target: string, what: string): void {
+  const relative = path.relative(base, target)
+  if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
+    throw new FactoryPathError(`${what} escapes ${base}: ${target}`)
+  }
+}
+
+function toMemberState(member: string | CreateFactoryMemberInput): MemberState {
+  if (typeof member === 'string') return { role: member, status: 'staged', tokens: 0 }
+  const state: MemberState = {
+    role: member.role,
+    status: member.status ?? 'staged',
+    tokens: 0,
+  }
+  if (member.currentStage !== undefined) state.currentStage = member.currentStage
+  if (member.sessionId !== undefined) state.sessionId = member.sessionId
+  if (member.provider !== undefined) state.provider = member.provider
+  if (member.model !== undefined) state.model = member.model
+  if (member.reasoningEffort !== undefined) state.reasoningEffort = member.reasoningEffort
+  return state
+}
+
+function toStageStateRec(stage: string | CreateFactoryStageInput): StageStateRec {
+  if (typeof stage === 'string') return { id: stage, status: 'pending', round: 0, attempts: 0 }
+  return {
+    id: stage.id,
+    status: stage.status ?? 'pending',
+    round: stage.round ?? 0,
+    attempts: stage.attempts ?? 0,
+  }
+}
+
+/** First non-empty line of the brief, clipped — the cockpit needs a short title. */
+function defaultName(brief: string): string {
+  const firstLine = brief.split(/\r?\n/).map((line) => line.trim()).find((line) => line !== '') ?? '未命名任务'
+  return truncate(firstLine, 80)
+}
+
+function truncate(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, max)}…`
+}
+
+function describeError(error: unknown): string {
+  if (error instanceof Error) {
+    const code = (error as { code?: unknown }).code
+    return typeof code === 'string' ? `${code}: ${error.message}` : error.message
+  }
+  return String(error)
+}
+
+function isNotFound(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null | undefined)?.code
+  return code === 'ENOENT' || code === 'ENOTDIR'
+}
+
+/** Parse `factory.json`, refusing anything that is not a factory record. */
+function parseFactoryState(text: string, file: string): FactoryState {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    throw new FactoryStateError(`${file} is not valid JSON: ${describeError(error)}`)
+  }
+  if (!isFactoryState(parsed)) {
+    throw new FactoryStateError(`${file} is not a valid factory record (missing id/name/brief/taskType/pipeline/captainSessionId/phase/members/stages/dod)`)
+  }
+  return parsed
+}
+
+/** Structural guard for a persisted factory record. */
+export function isFactoryState(value: unknown): value is FactoryState {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.id === 'string' &&
+    typeof record.name === 'string' &&
+    typeof record.brief === 'string' &&
+    typeof record.taskType === 'string' &&
+    typeof record.pipeline === 'string' &&
+    typeof record.captainSessionId === 'string' &&
+    typeof record.phase === 'string' &&
+    typeof record.securityTriggered === 'boolean' &&
+    Array.isArray(record.members) &&
+    Array.isArray(record.stages) &&
+    Array.isArray(record.dod) &&
+    typeof record.createdAt === 'number' &&
+    typeof record.updatedAt === 'number'
+  )
+}
+
+/** Structural guard for one artifact record. */
+export function isArtifactRecord(value: unknown): value is ArtifactRecord {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.path === 'string' &&
+    typeof record.by === 'string' &&
+    typeof record.stage === 'string' &&
+    typeof record.bytes === 'number' &&
+    typeof record.at === 'number'
+  )
+}
+
+/**
+ * Read `artifacts.json`, accepting both the versioned envelope and a bare array.
+ * Individual junk entries are skipped (and reported), never fatal.
+ */
+function parseArtifacts(text: string, file: string, onWarning?: WarningHandler): ArtifactRecord[] {
+  const warn = (message: string, error?: unknown): void => {
+    if (!onWarning) return
+    try {
+      onWarning(error === undefined ? { code: 'artifact-invalid', message } : { code: 'artifact-invalid', message, error })
+    } catch {
+      /* ignore */
+    }
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    warn(`${file} is not valid JSON: ${describeError(error)}`, error)
+    return []
+  }
+
+  let candidates: unknown[]
+  if (Array.isArray(parsed)) {
+    candidates = parsed
+  } else if (typeof parsed === 'object' && parsed !== null && Array.isArray((parsed as { artifacts?: unknown }).artifacts)) {
+    candidates = (parsed as { artifacts: unknown[] }).artifacts
+  } else {
+    warn(`${file} has no artifact array; treating it as empty`)
+    return []
+  }
+
+  const records: ArtifactRecord[] = []
+  for (const candidate of candidates) {
+    if (isArtifactRecord(candidate)) records.push(candidate)
+    else warn(`${file} contains an invalid artifact record; it was skipped`)
+  }
+  return records
+}
+
+function summarize(state: FactoryState, dir: string, archived: boolean): FactorySummary {
+  return {
+    id: state.id,
+    name: state.name,
+    phase: state.phase,
+    taskType: state.taskType,
+    pipeline: state.pipeline,
+    captainSessionId: state.captainSessionId,
+    securityTriggered: state.securityTriggered,
+    createdAt: state.createdAt,
+    updatedAt: state.updatedAt,
+    memberCount: state.members.length,
+    stageCount: state.stages.length,
+    stagesPassed: state.stages.filter((stage) => stage.status === 'passed').length,
+    dir,
+    archived,
+  }
+}
+
+/* -------------------------------------------------------------- re-exports */
+
+export { FactoryError, FactoryPathError, FactoryStateError, isSafeFactoryId, isSafeKey, sanitizeKey } from './state.js'
+export { nodeFilePrimitives, replaceFileAtomicOrDirect, temporaryPathFor } from './atomic.js'
+export type { FilePrimitives, ReplaceFileOptions, ReplaceFileReport } from './atomic.js'

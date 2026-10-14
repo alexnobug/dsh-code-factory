@@ -1,0 +1,31 @@
+# dsh-code-factory bundle patch: mounts the Code Factory plugin into the host
+# composition of a dsh profile.
+#
+# The plugin registers its `factory_*` tools into the shared `tools` registry,
+# one captain-protocol section into the global system prompt, and one HTTP
+# route plus a set of Web-client slots for the cockpit panel. Every session of
+# the profile can therefore drive the factory through natural language
+# ("用 code-factory 做 X") or the `/factory` slash command.
+#
+# Install: `dsh plugin --profile <name> add <this package>` (npm or a local path).
+- insert:
+    - id: code-factory
+      # Node-resolvable package name — must stay in sync with package.json `name`.
+      name: 'dsh-code-factory'
+      config:
+        # Factory state lives under `<session workspace>/<stateDir>/<factoryId>/`
+        # (factory.json + inbox/*.jsonl mailboxes + artifacts.json).
+        stateDir: .code-factory
+        # ctx.subagents provider used to spawn members ('spawn' or 'fork').
+        memberProvider: spawn
+        # NOTE: there is deliberately NO `memberMaxDepth` here.
+        # Passing `maxDepth: 0` to startContinuable makes EVERY member spawn throw
+        # SubagentDepthError (a captain at depth 0 produces children at depth 1,
+        # and the check is `childDepth > maxDepth`). It also does not inherit to
+        # the member's own delegations, so it cannot express "members may not
+        # spawn subagents" anyway. Depth 0 is enforced by denying every
+        # delegation-shaped tool in the member toolFilter instead.
+        # Roster cap; the mandatory triangle (pm + qa + one dev) is never trimmed.
+        maxMembers: 8
+        # Register the deterministic `/factory` activation surfaces.
+        slashCommand: true

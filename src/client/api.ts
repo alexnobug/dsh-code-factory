@@ -1,0 +1,716 @@
+/**
+ * Host data channel for the cockpit panel.
+ *
+ * The client half has no Remote for factory state (docs/API-CONTRACTS.md §2.6),
+ * so the panel polls the host's read-only HTTP projection:
+ *
+ *   GET <route>?id=<fid>       → one factory's full snapshot (explicit pick)
+ *   GET <route>?sessionId=<s>  → the factory owned by that session (§7.2)
+ *   GET <route>                → the cross-workspace factory **index** (§7.3)
+ *
+ * Design rules baked in here:
+ *
+ *   - **1 s interval, never overlapping.** The tick is skipped while a request
+ *     is still in flight, so a slow or wedged host can never build a queue.
+ *   - **Shape validation.** The payload is untrusted input: the top level is
+ *     checked before anything is accepted, and each array item is normalized
+ *     item by item. A malformed payload is reported as a link failure, not
+ *     rendered.
+ *   - **Last-known-good retention.** A host restart drops the route for a few
+ *     seconds. The previous snapshot stays on screen and the link reports
+ *     `stale` instead of blanking the panel.
+ *   - **The index is not a snapshot.** §7.3 gives the bare route five summary
+ *     fields per factory and no collections. It feeds the picker; it can never
+ *     supply the panel body, because promoting one of its rows would put an
+ *     unrelated workspace's project on screen.
+ *   - **No data yet is a state, not an error.** An empty index is `idle`, which
+ *     the cockpit renders as its waiting empty state.
+ *
+ * @module dsh-code-factory/client/api
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type {
+  ArtifactRecord,
+  DodState,
+  FactoryMessage,
+  FactoryPhase,
+  FactorySnapshot,
+  GateType,
+  MemberStatus,
+  MessageKind,
+  SnapshotMember,
+  SnapshotStage,
+  StageStatus,
+} from '../shared/types.js'
+
+/* ------------------------------------------------------------------ route */
+
+/** HTTP projection registered by the host half (`cordis.patch.yml` companion). */
+export const CODE_FACTORY_STATE_ROUTE = '/plugins/code-factory/state'
+
+/** Polling cadence. One second is the documented cockpit contract. */
+export const FACTORY_POLL_MS = 1000
+
+/** Query parameter carrying the selected factory id. */
+export const FACTORY_ID_PARAM = 'id'
+
+/** Query parameter carrying the session whose factory should be reported. */
+export const SESSION_ID_PARAM = 'sessionId'
+
+/**
+ * Build the projection URL for one polling scope (docs/API-CONTRACTS.md §7.1).
+ *
+ * The three shapes are deliberately exclusive, and the client never sends a
+ * filesystem path: workspace resolution belongs entirely to the host (§7.2).
+ *
+ * - `factoryId`  → `?id=<factoryId>`    one factory's snapshot
+ * - `sessionId`  → `?sessionId=<sid>`   the factory owned by that session
+ * - neither      → the bare route        the cross-workspace factory index
+ *
+ * @param route - projection route.
+ * @param factoryId - explicit factory selection, when one was made.
+ * @param sessionId - session scope, used by session-bound surfaces.
+ * @returns the request URL.
+ */
+export function factoryStateUrl(
+  route: string,
+  factoryId: string | undefined,
+  sessionId: string | undefined,
+): string {
+  if (factoryId !== undefined && factoryId !== '') return `${route}?${FACTORY_ID_PARAM}=${encodeURIComponent(factoryId)}`
+  if (sessionId !== undefined && sessionId !== '') return `${route}?${SESSION_ID_PARAM}=${encodeURIComponent(sessionId)}`
+  return route
+}
+
+/* -------------------------------------------------------------- vocabulary */
+
+const PHASES: readonly FactoryPhase[] = ['staged', 'running', 'halted', 'delivered', 'discarded']
+
+const MEMBER_STATUSES: readonly MemberStatus[] = [
+  'staged',
+  'idle',
+  'working',
+  'rework',
+  'blocked',
+  'done',
+  'error',
+  'removed',
+]
+
+const STAGE_STATUSES: readonly StageStatus[] = ['pending', 'active', 'gate', 'passed', 'rejected']
+
+const GATE_TYPES: readonly GateType[] = ['checklist', 'keyword', 'script', 'composite', 'dod']
+
+const MESSAGE_KINDS: readonly MessageKind[] = [
+  'dispatch',
+  'reject',
+  'handoff',
+  'report',
+  'blocked',
+  'approval',
+  'system',
+]
+
+/* ------------------------------------------------------------ link status */
+
+/**
+ * Transport state of the host channel, independent of whether a factory exists.
+ *
+ * - `idle` — reachable, host has no factory to report yet.
+ * - `connecting` — first request of this mount is in flight.
+ * - `live` — last request succeeded.
+ * - `stale` — last request failed but a snapshot is still on screen (host restart).
+ * - `error` — last request failed and there is nothing to show.
+ */
+export type FactoryLinkStatus = 'idle' | 'connecting' | 'live' | 'stale' | 'error'
+
+/** What the cockpit receives from {@link useFactoryState}. */
+export interface FactoryStateFeed {
+  readonly status: FactoryLinkStatus
+  /** Newest accepted snapshot; retained across host restarts. */
+  readonly snapshot: FactorySnapshot | undefined
+  /**
+   * False while {@link snapshot} is an index summary rather than a full
+   * snapshot. The summary's own fields (`id` / `name` / `taskType` / `phase` /
+   * `updatedAt`) are real and may be shown; its collections are normalization
+   * artifacts and must never be rendered as "currently empty". The hook upgrades
+   * to `?id=` on the next tick, so this is a one-tick state in practice.
+   */
+  readonly complete: boolean
+  /** Every factory the host reported, newest first (for the header picker). */
+  readonly factories: readonly FactorySnapshot[]
+  /** Epoch ms of the last successful read. */
+  readonly lastOkAt: number | undefined
+  /** Last transport/validation failure message, when the link is not live. */
+  readonly error: string | undefined
+  /** True while a request is in flight. */
+  readonly refreshing: boolean
+  /** Force an immediate re-read (the header refresh button). */
+  readonly reload: () => void
+}
+
+/** Options accepted by {@link useFactoryState}. */
+export interface UseFactoryStateOptions {
+  /**
+   * Explicit factory id (`?id=`). Takes precedence over {@link sessionId}, and
+   * is what the root-scoped cockpit sends once the user picks a factory.
+   */
+  readonly factoryId?: string | undefined
+  /**
+   * Session scope (`?sessionId=`), for surfaces mounted inside one session —
+   * the turn summary card. The host resolves the workspace itself
+   * (docs/API-CONTRACTS.md §7.2); the client never sends a path.
+   */
+  readonly sessionId?: string | undefined
+  /** Polling cadence override, for tests. */
+  readonly pollMs?: number | undefined
+  /** Route override, for tests or a relocated projection. */
+  readonly route?: string | undefined
+  /** Set false to stop polling (display-only panels that are hidden). */
+  readonly enabled?: boolean | undefined
+}
+
+/* -------------------------------------------------------------- validation */
+
+type Unknown = Record<string, unknown>
+
+function isRecord(value: unknown): value is Unknown {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined
+}
+
+function asNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function asArray(value: unknown): readonly unknown[] | undefined {
+  return Array.isArray(value) ? value : undefined
+}
+
+/**
+ * Accept a wire value that must be one of a fixed vocabulary.
+ *
+ * The lookup walks the allowed union, so no cast is needed to compare an
+ * incoming `string` against it and the result keeps the union's literal type.
+ *
+ * @param allowed - the closed vocabulary.
+ * @param value - untrusted wire value.
+ * @param fallback - value used when the wire value is absent or unknown.
+ * @returns a member of `allowed`.
+ */
+function oneOf<T extends string>(allowed: readonly T[], value: unknown, fallback: T): T {
+  if (typeof value !== 'string') return fallback
+  return allowed.find((candidate): candidate is T => candidate === value) ?? fallback
+}
+
+/**
+ * Narrow an untrusted wire value to one of a fixed vocabulary.
+ *
+ * @param allowed - the closed vocabulary.
+ * @param value - untrusted wire value.
+ * @returns the matching member, or `undefined` when the value is unknown.
+ */
+function knownOf<T extends string>(allowed: readonly T[], value: unknown): T | undefined {
+  if (typeof value !== 'string') return undefined
+  return allowed.find((candidate): candidate is T => candidate === value)
+}
+
+function normalizeMember(raw: unknown): SnapshotMember | undefined {
+  if (!isRecord(raw)) return undefined
+  const role = asString(raw.role)
+  if (!role) return undefined
+  const member: SnapshotMember = {
+    role,
+    title: asString(raw.title) ?? role,
+    codename: asString(raw.codename) ?? role.toUpperCase(),
+    color: asString(raw.color) ?? '',
+    duties: asString(raw.duties) ?? '',
+    tier: raw.tier === 'reasoner' ? 'reasoner' : 'chat',
+    status: oneOf(MEMBER_STATUSES, raw.status, 'staged'),
+    tokens: asNumber(raw.tokens) ?? 0,
+  }
+  return attachOptionals(member, raw)
+}
+
+/** Copy the optional fields without ever writing an explicit `undefined`. */
+function attachOptionals(member: SnapshotMember, raw: Unknown): SnapshotMember {
+  const currentStage = asString(raw.currentStage)
+  const sessionId = asString(raw.sessionId)
+  const spawnError = asString(raw.spawnError)
+  if (currentStage === undefined && sessionId === undefined && spawnError === undefined) return member
+  return {
+    ...member,
+    ...(currentStage === undefined ? {} : { currentStage }),
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(spawnError === undefined ? {} : { spawnError }),
+  }
+}
+
+function normalizeStage(raw: unknown): SnapshotStage | undefined {
+  if (!isRecord(raw)) return undefined
+  const id = asString(raw.id)
+  if (!id) return undefined
+  const failGoto = asString(raw.failGoto)
+  const stage: SnapshotStage = {
+    id,
+    name: asString(raw.name) ?? id,
+    status: oneOf(STAGE_STATUSES, raw.status, 'pending'),
+    round: asNumber(raw.round) ?? 0,
+    roles: (asArray(raw.roles) ?? []).filter((role): role is string => typeof role === 'string'),
+    parallel: raw.parallel === true,
+    humanApproval: raw.humanApproval === true,
+    gateType: oneOf(GATE_TYPES, raw.gateType, 'checklist'),
+  }
+  return failGoto === undefined ? stage : { ...stage, failGoto }
+}
+
+function normalizeDod(raw: unknown): DodState | undefined {
+  if (!isRecord(raw)) return undefined
+  const id = asNumber(raw.id)
+  if (id === undefined) return undefined
+  const evidence = asString(raw.evidence)
+  const item: DodState = {
+    id,
+    label: asString(raw.label) ?? String(id),
+    ok: raw.ok === true,
+  }
+  return evidence === undefined ? item : { ...item, evidence }
+}
+
+function normalizeArtifact(raw: unknown): ArtifactRecord | undefined {
+  if (!isRecord(raw)) return undefined
+  const path = asString(raw.path)
+  if (!path) return undefined
+  return {
+    path,
+    by: asString(raw.by) ?? '',
+    stage: asString(raw.stage) ?? '',
+    bytes: asNumber(raw.bytes) ?? 0,
+    at: asNumber(raw.at) ?? 0,
+  }
+}
+
+function normalizeMessage(raw: unknown): FactoryMessage | undefined {
+  if (!isRecord(raw)) return undefined
+  const id = asString(raw.id)
+  const ts = asNumber(raw.ts)
+  if (!id || ts === undefined) return undefined
+  const message: FactoryMessage = {
+    id,
+    from: asString(raw.from) ?? 'system',
+    to: asString(raw.to) ?? 'captain',
+    content: asString(raw.content) ?? '',
+    ts,
+  }
+  const kind = knownOf(MESSAGE_KINDS, raw.kind)
+  const stage = asString(raw.stage)
+  const round = asNumber(raw.round)
+  const deliveredAt = asNumber(raw.deliveredAt)
+  const readAt = asNumber(raw.readAt)
+  return {
+    ...message,
+    ...(kind === undefined ? {} : { kind }),
+    ...(stage === undefined ? {} : { stage }),
+    ...(round === undefined ? {} : { round }),
+    ...(deliveredAt === undefined ? {} : { deliveredAt }),
+    ...(readAt === undefined ? {} : { readAt }),
+  }
+}
+
+function normalizeList<T>(value: unknown, item: (raw: unknown) => T | undefined): readonly T[] {
+  const list = asArray(value)
+  if (!list) return []
+  const out: T[] = []
+  for (const raw of list) {
+    const normalized = item(raw)
+    if (normalized !== undefined) out.push(normalized)
+  }
+  return out
+}
+
+/**
+ * Validate one payload entry as a factory snapshot.
+ *
+ * Strict on identity and phase (`id`, `phase`), lenient on the collections:
+ * a single malformed member row must not blank the whole cockpit.
+ *
+ * @param value - decoded JSON value of unknown provenance.
+ * @returns the normalized snapshot, or `undefined` when the shape is wrong.
+ */
+export function normalizeSnapshot(value: unknown): FactorySnapshot | undefined {
+  if (!isRecord(value)) return undefined
+  const id = asString(value.id)
+  if (!id) return undefined
+  const phase = oneOf(PHASES, value.phase, 'staged')
+  const createdAt = asNumber(value.createdAt) ?? 0
+  const snapshot: FactorySnapshot = {
+    id,
+    name: asString(value.name) ?? id,
+    brief: asString(value.brief) ?? '',
+    taskType: asString(value.taskType) ?? '',
+    pipeline: asString(value.pipeline) ?? '',
+    phase,
+    securityTriggered: value.securityTriggered === true,
+    members: normalizeList(value.members, normalizeMember),
+    stages: normalizeList(value.stages, normalizeStage),
+    dod: normalizeList(value.dod, normalizeDod),
+    artifacts: normalizeList(value.artifacts, normalizeArtifact),
+    feed: normalizeList(value.feed, normalizeMessage),
+    createdAt,
+    updatedAt: asNumber(value.updatedAt) ?? createdAt,
+  }
+  const planReviewState = asString(value.planReviewState)
+  return planReviewState === 'awaiting_review' || planReviewState === 'awaiting_feedback'
+    ? { ...snapshot, planReviewState }
+    : snapshot
+}
+
+/**
+ * Collections a full `FactorySnapshot` always carries and an index summary
+ * never does.
+ *
+ * docs/API-CONTRACTS.md §7.3 pins the index shape to five fields
+ * (`id` / `name` / `taskType` / `phase` / `updatedAt`) precisely so a 1-second
+ * poll stays cheap. These two are the ones the cockpit cannot render without,
+ * so their absence is what separates "a factory with no members yet" from
+ * "a summary of a factory we have not read yet".
+ */
+const SNAPSHOT_MARKERS: readonly string[] = ['members', 'stages']
+
+/**
+ * Whether a payload entry is a full snapshot rather than an index summary.
+ *
+ * @param value - one decoded payload entry.
+ * @returns true when the entry carries the snapshot-only collections.
+ */
+export function isFullSnapshot(value: unknown): boolean {
+  return isRecord(value) && SNAPSHOT_MARKERS.every(key => Array.isArray(value[key]))
+}
+
+/** One normalized payload entry plus what its shape lets us render. */
+export interface FactoryEntry {
+  readonly snapshot: FactorySnapshot
+  /**
+   * False when the entry was an index summary: `id` / `name` / `taskType` /
+   * `phase` / `updatedAt` are real, every collection in {@link snapshot} is an
+   * artifact of normalization and must NOT be shown as "currently empty".
+   */
+  readonly complete: boolean
+}
+
+/** One decoded payload, normalized without erasing its summary/snapshot shape. */
+export interface NormalizedPayload {
+  readonly entries: readonly FactoryEntry[]
+  /** Just the snapshots, newest first — for the header's factory picker. */
+  readonly factories: readonly FactorySnapshot[]
+}
+
+/**
+ * Normalize a payload while keeping the summary/snapshot distinction.
+ *
+ * Accepts the shapes the host projection may legitimately use — a bare
+ * snapshot, `{ snapshot }`, or an index (`{ factories: [...] }` / a top-level
+ * array) — so the panel keeps working while the route's envelope settles.
+ *
+ * @param value - decoded JSON value of unknown provenance.
+ * @returns entries newest first, each flagged complete or summary.
+ */
+export function normalizePayload(value: unknown): NormalizedPayload {
+  const candidates: readonly unknown[] = Array.isArray(value)
+    ? value
+    : isRecord(value)
+      ? (asArray(value.factories) ?? asArray(value.items) ?? (value.snapshot !== undefined ? [value.snapshot] : [value]))
+      : []
+  const entries: FactoryEntry[] = []
+  for (const candidate of candidates) {
+    const snapshot = normalizeSnapshot(candidate)
+    if (snapshot) entries.push({ snapshot, complete: isFullSnapshot(candidate) })
+  }
+  entries.sort((left, right) => right.snapshot.updatedAt - left.snapshot.updatedAt)
+  return { entries, factories: entries.map(entry => entry.snapshot) }
+}
+
+/**
+ * Extract every factory a payload describes, shape information discarded.
+ *
+ * @param value - decoded JSON value of unknown provenance.
+ * @returns normalized snapshots, newest first.
+ */
+export function normalizeFactories(value: unknown): readonly FactorySnapshot[] {
+  return normalizePayload(value).factories
+}
+
+/** Newest first, by the timestamp the header shows for each factory. */
+function sortNewestFirst(list: readonly FactorySnapshot[]): readonly FactorySnapshot[] {
+  return [...list].sort((left, right) => (right.updatedAt || right.createdAt) - (left.updatedAt || left.createdAt))
+}
+
+/* ------------------------------------------------------------ poll scope */
+
+/** What one request asks the host for. */
+export interface PollTarget {
+  readonly factoryId: string | undefined
+  readonly sessionId: string | undefined
+}
+
+function isBlank(value: string | undefined): boolean {
+  return value === undefined || value === ''
+}
+
+/**
+ * Whether a target names a factory at all.
+ *
+ * Only a naming request may supply the panel's displayed factory. The bare route
+ * returns the **cross-workspace** index (§7.1), so displaying one of its rows
+ * would show an unrelated project's factory — the defect this rule removes.
+ *
+ * @param target - the scope a request used.
+ * @returns true when the request asked for one specific factory.
+ */
+export function namesFactory(target: PollTarget): boolean {
+  return !isBlank(target.factoryId) || !isBlank(target.sessionId)
+}
+
+/**
+ * The session the Conversation is currently showing.
+ *
+ * A root-scoped slot (`main`) has no session binding of its own, so the identity
+ * is read off the session list: the row the main view holds a reference to. This
+ * is the modern equivalent of the older `state.current` and the same derivation
+ * the reference plugin uses; `mainView` is contributed by
+ * `@deepseek-ai/dsh-client-ui-session`.
+ *
+ * It matters because the panel must speak for **this** session: the host turns
+ * `?sessionId=` into that session's workspace and factory (§7.2), which is the
+ * only way the client can get at its own project without ever sending a path.
+ *
+ * @param state - the session list snapshot.
+ * @returns the current session id, or `undefined` while none is selected.
+ */
+export function currentSessionId(state: SessionListState): SessionId | undefined {
+  return Object.values(state.byId).find(row => (row.retainedBy?.mainView ?? 0) > 0)?.id
+}
+
+/* ------------------------------------------------------------------- poll */
+
+function describeError(error: unknown): string {
+  if (error instanceof Error) return error.message || error.name
+  return String(error)
+}
+
+interface InternalState {
+  readonly status: FactoryLinkStatus
+  readonly snapshot: FactorySnapshot | undefined
+  /**
+   * False while {@link snapshot} came from an index summary. The header can
+   * still show its five real fields; the three columns cannot be rendered.
+   */
+  readonly complete: boolean
+  readonly factories: readonly FactorySnapshot[]
+  readonly lastOkAt: number | undefined
+  readonly error: string | undefined
+  readonly refreshing: boolean
+}
+
+const INITIAL: InternalState = {
+  status: 'connecting',
+  snapshot: undefined,
+  complete: false,
+  factories: [],
+  lastOkAt: undefined,
+  error: undefined,
+  refreshing: true,
+}
+
+/** What one successful read handed back, plus how it was asked for. */
+interface ReadResult {
+  readonly entries: readonly FactoryEntry[]
+  /** The bare-route index read: it owns the whole factory list, and none of it is displayable. */
+  readonly indexRead: boolean
+  /** True when the request named a factory (so its payload may be displayed). */
+  readonly named: boolean
+  /** The id this request named, when it named one. */
+  readonly requestedId: string | undefined
+}
+
+/**
+ * Union one snapshot read into the known factory list.
+ *
+ * A `?id=` read returns ONE factory, so replacing the list with it would drop
+ * every other entry and take the header's picker away right after the panel
+ * upgraded. Entries are keyed by id, with the fresh read winning.
+ */
+function mergeFactoryLists(
+  previous: readonly FactorySnapshot[],
+  incoming: readonly FactorySnapshot[],
+): readonly FactorySnapshot[] {
+  const byId = new Map(previous.map(factory => [factory.id, factory]))
+  for (const factory of incoming) byId.set(factory.id, factory)
+  return sortNewestFirst([...byId.values()])
+}
+
+/** Fold one successful read into the previous state, keeping identity when nothing moved. */
+function mergeSuccess(previous: InternalState, read: ReadResult, at: number): InternalState {
+  const factories = read.indexRead
+    ? sortNewestFirst(read.entries.map(entry => entry.snapshot))
+    : mergeFactoryLists(previous.factories, read.entries.map(entry => entry.snapshot))
+  // Keep showing the factory already on screen when it is still in the payload;
+  // otherwise take the newest the payload describes. An index read may not
+  // display anything: it describes every workspace, and this panel speaks for
+  // one session, so showing a row from it would be another project's factory.
+  const wanted = read.requestedId ?? previous.snapshot?.id
+  const chosen = read.named
+    ? ((wanted ? read.entries.find(entry => entry.snapshot.id === wanted) : undefined) ?? read.entries[0])
+    : undefined
+  const snapshot = chosen?.snapshot
+  const complete = chosen?.complete === true
+  const reset: InternalState = {
+    status: snapshot ? 'live' : 'idle',
+    snapshot,
+    complete,
+    factories,
+    lastOkAt: at,
+    error: undefined,
+    refreshing: false,
+  }
+  const unchanged =
+    previous.error === undefined &&
+    previous.refreshing === false &&
+    previous.status === reset.status &&
+    previous.complete === complete &&
+    previous.snapshot?.id === snapshot?.id &&
+    previous.snapshot?.updatedAt === snapshot?.updatedAt &&
+    previous.factories.length === factories.length
+  return unchanged ? previous : reset
+}
+
+/** Fold one failed read into the previous state: never drop a snapshot. */
+function mergeFailure(previous: InternalState, message: string): InternalState {
+  const status: FactoryLinkStatus = previous.snapshot ? 'stale' : 'error'
+  if (previous.status === status && previous.error === message && !previous.refreshing) return previous
+  return { ...previous, status, error: message, refreshing: false }
+}
+
+/** True for the abort we raise ourselves when the effect tears down. */
+function isAbort(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
+}
+
+/**
+ * Poll the host's factory projection.
+ *
+ * @param options - polling scope (factory id or session id), cadence, route, and enablement.
+ * @returns the current feed state plus a manual `reload`.
+ */
+export function useFactoryState(options: UseFactoryStateOptions = {}): FactoryStateFeed {
+  const { factoryId, sessionId, pollMs = FACTORY_POLL_MS, route = CODE_FACTORY_STATE_ROUTE, enabled = true } = options
+  const [state, setState] = useState<InternalState>(INITIAL)
+  const [nonce, setNonce] = useState(0)
+  const inFlight = useRef(false)
+  const alive = useRef(true)
+  const mounted = useRef(false)
+  const scope = useRef<PollTarget>({ factoryId, sessionId })
+  scope.current = { factoryId, sessionId }
+
+  const reload = useCallback(() => setNonce(value => value + 1), [])
+
+  useEffect(() => {
+    if (!enabled) return undefined
+    alive.current = true
+    let controller: AbortController | undefined
+
+    const read = async (): Promise<void> => {
+      // In-flight guard: a slow host must never accumulate queued requests.
+      if (inFlight.current) return
+      inFlight.current = true
+      controller = new AbortController()
+      const target = scope.current
+      // An explicit pick outranks the session scope; with neither, the bare
+      // route returns the index, which only ever feeds the picker.
+      const url = factoryStateUrl(route, target.factoryId, target.sessionId)
+      try {
+        const response = await fetch(url, {
+          method: 'GET',
+          cache: 'no-store',
+          credentials: 'same-origin',
+          headers: { accept: 'application/json' },
+          signal: controller.signal,
+        })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const payload = normalizePayload(await response.json())
+        if (!alive.current) return
+        setState(previous =>
+          mergeSuccess(
+            previous,
+            {
+              entries: payload.entries,
+              indexRead: !namesFactory(target),
+              named: namesFactory(target),
+              requestedId: target.factoryId,
+            },
+            Date.now(),
+          ),
+        )
+      } catch (error) {
+        if (!alive.current || isAbort(error)) return
+        setState(previous => mergeFailure(previous, describeError(error)))
+      } finally {
+        inFlight.current = false
+      }
+    }
+
+    void read()
+    const timer = window.setInterval(() => {
+      void read()
+    }, Math.max(200, pollMs))
+
+    return () => {
+      alive.current = false
+      window.clearInterval(timer)
+      controller?.abort()
+      inFlight.current = false
+    }
+  }, [enabled, pollMs, route, nonce])
+
+  useEffect(() => {
+    // The mount pass is already covered by the polling effect's first read; only
+    // an actual caller-driven scope switch needs to short-circuit the interval
+    // (the cockpit picking a factory, or the card binding to another session).
+    if (!mounted.current) {
+      mounted.current = true
+      return
+    }
+    setState(previous => ({
+      ...previous,
+      status: previous.snapshot ? 'live' : 'connecting',
+      refreshing: true,
+    }))
+    setNonce(value => value + 1)
+  }, [factoryId, sessionId])
+
+  return { ...state, reload }
+}
+
+/**
+ * A wall clock that ticks on its own schedule.
+ *
+ * The cockpit needs a live clock and elapsed time even while the poll result is
+ * unchanged, and the poll must stay free to keep its previous snapshot identity.
+ *
+ * @param intervalMs - tick period; 1000 by default.
+ * @returns the current epoch ms, refreshed every `intervalMs`.
+ */
+export function useNow(intervalMs = 1000): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), Math.max(200, intervalMs))
+    return () => window.clearInterval(timer)
+  }, [intervalMs])
+  return now
+}

@@ -1,0 +1,13 @@
+# 构建产物
+node_modules/
+lib/
+*.tsbuildinfo
+
+# 运行期状态（工厂把状态写在会话工作区，不在仓库里）
+.code-factory/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
