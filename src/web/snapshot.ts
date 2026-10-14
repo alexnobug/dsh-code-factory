@@ -25,6 +25,7 @@
  *    "ARTIFACTS · 工件登记表" registry, not a newest-first activity feed).
  *  - `feed`      — chronological, oldest first, keeping only the newest
  *    `feedLimit` messages.
+ *  - `alerts`    — most urgent first (see `deriveAlerts`); derived, never stored.
  *
  * No I/O, no clock, no randomness: every function here is a pure fold, which is
  * why it can be asserted against fixtures in `scripts/verify.mjs`.
@@ -45,6 +46,7 @@ import type {
 } from '../shared/types.js'
 import { getStage } from '../domain/pipeline.js'
 import { getRole } from '../domain/roles.js'
+import { deriveAlerts } from '../domain/alerts.js'
 
 /** Default size of the projected message feed. */
 export const DEFAULT_FEED_LIMIT = 50
@@ -116,6 +118,7 @@ export function buildFactorySnapshot(state: FactoryState, sources: SnapshotSourc
     ),
     artifacts: sortArtifacts(sources.artifacts ?? []),
     feed: takeNewestMessages(sources.feed ?? [], sources.feedLimit ?? DEFAULT_FEED_LIMIT),
+    alerts: deriveAlerts(state),
     createdAt: state.createdAt,
     updatedAt: state.updatedAt,
   }

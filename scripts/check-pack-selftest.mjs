@@ -16,7 +16,7 @@
 // the repository is touched.
 //
 // Run: `pnpm test:self:pack`
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
@@ -109,6 +109,43 @@ try {
   const f = run('F: ROLLBACK.md removed from files[]')
   expect(f.status === 1, 'an unpublished runbook exits 1')
   expect(f.out.includes('package/ROLLBACK.md'), 'the missing runbook is named')
+
+  // G. the source maps stop shipping while every emitted .js still points at them
+  //    (this was the shipped state until H11: a guaranteed devtools 404)
+  patch(FILE_TYPES, `${FILE_TYPES}    "!**/*.map",\n`)
+  const g = run('G: source maps excluded while .js still references them')
+  expect(g.status === 1, 'a dangling sourceMappingURL exits 1')
+  expect(g.out.includes('sourceMappingURL='), 'the dangling reference is quoted')
+  expect(g.out.includes('the tarball has no package/'), 'the missing map is named by its packed path')
+
+  // H. a shipped map that leaks the path of the machine that built it.
+  //    `files` is left pristine; the leak is injected into the BUILD OUTPUT for
+  //    the duration of one run and removed in `finally`. It has to be a real file
+  //    in lib/ because that is the only way to observe the real scanner.
+  writeFileSync(manifest, original)
+  const leakJs = join(repoRoot, 'lib', '__selftest_leak.js')
+  const leakMap = join(repoRoot, 'lib', '__selftest_leak.js.map')
+  const leakRef = '//# sourceMappingURL=__selftest_leak.js.map\n'
+  try {
+    writeFileSync(leakJs, `exports.__selftestLeak = true\n${leakRef}`)
+    writeFileSync(
+      leakMap,
+      JSON.stringify({
+        version: 3,
+        file: '__selftest_leak.js',
+        sources: [`D:${String.fromCharCode(92)}Users${String.fromCharCode(92)}someone${String.fromCharCode(92)}secret.ts`],
+        names: [],
+        mappings: '',
+      }),
+    )
+    const h = run('H: a shipped source map leaks the builder absolute path')
+    expect(h.status === 1, 'a leaking source map exits 1')
+    expect(h.out.includes('publishes a path from the build machine'), 'the leak is named')
+    expect(h.out.includes('__selftest_leak.js.map'), 'the offending map is named')
+  } finally {
+    rmSync(leakJs, { force: true })
+    rmSync(leakMap, { force: true })
+  }
 
   // D. nothing fires on the pristine manifest
   writeFileSync(manifest, original)

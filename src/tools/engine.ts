@@ -369,50 +369,55 @@ function planPath(call: ToolCallContext, factoryId: string): string {
 /* ----------------------------------------------------------- attempt ledger */
 
 /**
- * Process-local dispatch ledger, keyed by store root + factory id.
+ * The dispatch ledger, **carried by the durable record** (`state.dispatchAttempts`).
  *
- * `FactoryState` has no room for the attempt list (`runtime/scheduler` takes it as
- * input and `applyStageDispatch` never persists it), and the ledger is
- * deliberately an accelerator: after a harness restart it is empty and the
- * scheduler falls back to the durable rules (stage `gate`/`passed`, member
- * `working` + `currentStage`, blocked members) which all live in `factory.json`.
+ * It used to be a process-local `Map` keyed by store root + factory id, on the
+ * theory that it was only an accelerator. It was not: after a host restart the
+ * ledger was empty, so `planStageDispatch` saw `member.status === 'working'` with
+ * an executor it could not judge (`isLive` undefined) and answered `wait` until
+ * the 30-minute stale threshold elapsed — a factory could sit still for half an
+ * hour with nothing actually running (review finding M13).
+ *
+ * Storing it in `factory.json` costs one array rewrite per state save (capped by
+ * `LEDGER_LIMIT`) and buys three things:
+ *  - the recovery decision is available **immediately** after a cold start, from
+ *    the same read that produced the state;
+ *  - the ledger is covered by the same atomic write, the same cross-process lock
+ *    and the same backup/restore drill as everything else in the record;
+ *  - there is exactly one source of truth, so a stale in-memory copy cannot
+ *    contradict what is on disk.
  */
-const LEDGER = new Map<string, DispatchAttempt[]>()
 
-function ledgerKey(call: ToolCallContext, factoryId: string): string {
-  return `${call.store.root}\u0000${factoryId}`
-}
-
-/** The attempt list the scheduler should plan against. */
-export function ledgerFor(call: ToolCallContext, factoryId: string): readonly DispatchAttempt[] {
-  return LEDGER.get(ledgerKey(call, factoryId)) ?? []
+/** The attempt list the scheduler should plan against. Never `undefined`. */
+export function ledgerFor(state: FactoryState): readonly DispatchAttempt[] {
+  return state.dispatchAttempts ?? []
 }
 
 /** Records one applied dispatch so the scheduler will not repeat it. */
 function recordAttempt(
-  call: ToolCallContext,
-  factoryId: string,
+  state: FactoryState,
   attempt: Omit<DispatchAttempt, 'dispatchedAt'> & { readonly dispatchedAt?: number },
+  now: number,
 ): void {
-  const key = ledgerKey(call, factoryId)
-  const ledger = LEDGER.get(key) ?? []
-  ledger.push({ ...attempt, dispatchedAt: attempt.dispatchedAt ?? call.store.now() })
+  const ledger = state.dispatchAttempts ?? (state.dispatchAttempts = [])
+  ledger.push({ ...attempt, dispatchedAt: attempt.dispatchedAt ?? now })
+  // Oldest first: the scheduler only ever looks at the newest entry per
+  // (stage, role), so trimming from the front cannot change a decision, and it
+  // bounds the rewrite cost of every subsequent save.
   if (ledger.length > LEDGER_LIMIT) ledger.splice(0, ledger.length - LEDGER_LIMIT)
-  LEDGER.set(key, ledger)
 }
 
 /** Marks the attempts of one role (optionally one stage) as settled by a report. */
-function settleAttempts(call: ToolCallContext, factoryId: string, role: string, stageId?: string): number {
-  const ledger = LEDGER.get(ledgerKey(call, factoryId))
+function settleAttempts(state: FactoryState, role: string, stageId: string | undefined, now: number): number {
+  const ledger = state.dispatchAttempts
   if (ledger === undefined) return 0
-  const at = call.store.now()
   let settled = 0
   for (let index = ledger.length - 1; index >= 0; index -= 1) {
     const attempt = ledger[index]
     if (attempt === undefined || attempt.settledAt !== undefined) continue
     if (canonicalRoleId(attempt.role) !== canonicalRoleId(role)) continue
     if (stageId !== undefined && attempt.stageId !== stageId) continue
-    ledger[index] = { ...attempt, settledAt: at }
+    ledger[index] = { ...attempt, settledAt: now }
     settled += 1
   }
   return settled
@@ -420,10 +425,10 @@ function settleAttempts(call: ToolCallContext, factoryId: string, role: string, 
 
 /** Records every dispatch one applied plan actually delivered. */
 function recordPlanAttempts(
-  call: ToolCallContext,
-  factoryId: string,
+  state: FactoryState,
   plan: StageDispatchPlan,
   outcome: StageDispatchOutcome,
+  now: number,
 ): void {
   for (const decision of plan.dispatches) {
     if (!decision.consumesAttempt) continue
@@ -431,13 +436,17 @@ function recordPlanAttempts(
     // A failed dispatch never reached the member, so it is NOT an attempt: the
     // next dispatch must be free to retry it.
     if (applied === undefined) continue
-    recordAttempt(call, factoryId, {
-      stageId: decision.stageId,
-      round: plan.round,
-      role: canonicalRoleId(decision.role),
-      kind: decision.action === 'rework' ? 'rework' : 'initial',
-      ...(applied.sessionId === undefined ? {} : { sessionId: applied.sessionId }),
-    })
+    recordAttempt(
+      state,
+      {
+        stageId: decision.stageId,
+        round: plan.round,
+        role: canonicalRoleId(decision.role),
+        kind: decision.action === 'rework' ? 'rework' : 'initial',
+        ...(applied.sessionId === undefined ? {} : { sessionId: applied.sessionId }),
+      },
+      now,
+    )
   }
 }
 
@@ -1107,7 +1116,7 @@ export async function approveFactory(call: ToolCallContext, input: ApproveFactor
     const upstream = await upstreamArtifacts(call, factoryId)
     const plan = planStageDispatch({
       state,
-      attempts: ledgerFor(call, factoryId),
+      attempts: ledgerFor(state),
       now: call.store.now(),
       isLive: probes.isLive,
       isRunning: probes.isRunning,
@@ -1120,7 +1129,7 @@ export async function approveFactory(call: ToolCallContext, input: ApproveFactor
       now: () => call.store.now(),
       upstreamArtifacts: upstream,
     })
-    recordPlanAttempts(call, factoryId, plan, applied)
+    recordPlanAttempts(state, plan, applied, call.store.now())
     return { approvedNow: true as const, plan, applied, approvedAt: state.approvedAt }
   })
 
@@ -1253,7 +1262,7 @@ export async function dispatchFactory(call: ToolCallContext, input: DispatchFact
     const upstream = await upstreamArtifacts(call, factoryId)
     const plan = planStageDispatch({
       state: current,
-      attempts: ledgerFor(call, factoryId),
+      attempts: ledgerFor(state),
       now: call.store.now(),
       isLive: probes.isLive,
       isRunning: probes.isRunning,
@@ -1268,7 +1277,7 @@ export async function dispatchFactory(call: ToolCallContext, input: DispatchFact
       now: () => call.store.now(),
       upstreamArtifacts: upstream,
     })
-    recordPlanAttempts(call, factoryId, plan, applied)
+    recordPlanAttempts(state, plan, applied, call.store.now())
     return { plan, applied }
   })
 
@@ -1553,7 +1562,7 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
     const currentIndex = stageIndex(current.pipeline, def.id)
     stageRec.status = 'rejected'
     const rollback = rollbackFor(current, def, currentIndex >= 0 ? currentIndex : 0)
-    for (const role of def.roles) settleAttempts(call, factoryId, role, def.id)
+    for (const role of def.roles) settleAttempts(state, role, def.id, call.store.now())
 
     if (exhausted) {
       return { action: 'escalate', round: stageRec.round, rollback, woken: [], dodSummary, dodItems: dodItemRows }
@@ -1584,13 +1593,17 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
       })
       if (!send.ok) continue
       woken.push(role)
-      recordAttempt(call, factoryId, {
-        stageId: rollback.target,
-        round: stageRec.round,
-        role,
-        kind: 'rework',
-        sessionId: member.sessionId,
-      })
+      recordAttempt(
+        current,
+        {
+          stageId: rollback.target,
+          round: stageRec.round,
+          role,
+          kind: 'rework',
+          sessionId: member.sessionId,
+        },
+        call.store.now(),
+      )
     }
     return { action: 'reject', round: stageRec.round, rollback, woken, dodSummary, dodItems: dodItemRows }
   })
@@ -2160,7 +2173,7 @@ function explainStaleMembers(call: ToolCallContext, state: FactoryState): Execut
   }
   const inputs: SchedulerInputs = {
     state,
-    attempts: ledgerFor(call, state.id),
+    attempts: ledgerFor(state),
     now: call.store.now(),
     ...schedulerProbes(call.plugin),
   }
@@ -2917,7 +2930,7 @@ export async function reportFromMember(call: ToolCallContext, input: MemberRepor
       member.startedAt = member.startedAt ?? now
     }
     const role = canonicalRoleId(member.role)
-    const settled = settleAttempts(call, factoryId, role, stageId)
+    const settled = settleAttempts(state, role, stageId, call.store.now())
     return { role, memberStatus: member.status, settled }
   })
 
@@ -3085,7 +3098,7 @@ export async function blockFromMember(call: ToolCallContext, input: MemberBlockI
     member.status = 'blocked'
     member.currentStage = stageId
     const role = canonicalRoleId(member.role)
-    settleAttempts(call, factoryId, role, stageId)
+    settleAttempts(state, role, stageId, call.store.now())
     return role
   })
 

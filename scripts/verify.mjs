@@ -67,7 +67,7 @@
 import { strict as rawAssert } from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
@@ -1180,11 +1180,120 @@ try {
     assert.equal(complete.length, 2, 'a small feed lost messages')
     assert.deepEqual(quiet, [], 'a small feed reported a prune it did not do')
   })
+
+  /*
+   * M13 - the dispatch ledger must be durable, not process memory.
+   *
+   * It used to be a `Map` inside the tool layer. After a host restart the ledger
+   * was empty, so `planStageDispatch` saw `member.status === 'working'` with an
+   * executor it could not judge and answered `wait` until the 30-minute stale
+   * threshold elapsed - a factory could sit still for half an hour with nothing
+   * running. The ledger now lives in `factory.json`, so the assertions below are:
+   *   1. what the dispatch path records is readable by a brand new store (restart);
+   *   2. a junk entry is dropped AND reported (never silently, never fatally).
+   */
+  await checkAsync('E12 the dispatch ledger is durable: a fresh store reads what the dispatch path recorded', async () => {
+    const ledgerFactory = await store.create({
+      brief: FAMILY_BRIEFS.script_tool,
+      taskType: 'script_tool',
+      pipeline: D.assembleTeam(FAMILY_BRIEFS.script_tool, D.DEFAULT_MAX_MEMBERS).pipeline,
+      captainSessionId: 'session-verify-ledger',
+      securityTriggered: false,
+      members: D.assembleTeam(FAMILY_BRIEFS.script_tool, D.DEFAULT_MAX_MEMBERS).team,
+      stages: D.stageIds(D.assembleTeam(FAMILY_BRIEFS.script_tool, D.DEFAULT_MAX_MEMBERS).pipeline),
+    })
+    const attempt = {
+      stageId: ledgerFactory.stages[0].id,
+      round: 0,
+      role: ledgerFactory.members[0].role,
+      kind: 'initial',
+      sessionId: 'session-member-1',
+      dispatchedAt: 1_700_000_000_000,
+    }
+    await store.save({ ...ledgerFactory, dispatchAttempts: [attempt] })
+
+    // A brand new store, same root: exactly what the next host process sees.
+    const restarted = new S.FactoryStore({ workspace: tmpRoot, stateDir: '.code-factory' })
+    const reread = await restarted.loadOrThrow(ledgerFactory.id)
+    assert.deepEqual(reread.dispatchAttempts, [attempt], 'the ledger did not survive the restart')
+
+    // Settling is what stops a re-dispatch, so prove the settled form survives too.
+    await restarted.save({
+      ...reread,
+      dispatchAttempts: [{ ...attempt, settledAt: attempt.dispatchedAt + 60_000 }],
+    })
+    const settled = await new S.FactoryStore({ workspace: tmpRoot, stateDir: '.code-factory' }).loadOrThrow(ledgerFactory.id)
+    assert.equal(settled.dispatchAttempts?.[0]?.settledAt, attempt.dispatchedAt + 60_000)
+    const roundTripped = JSON.parse(readFileSync(join(store.root, ledgerFactory.id, 'factory.json'), 'utf8'))
+    assert.equal(Array.isArray(roundTripped.dispatchAttempts), true, 'dispatchAttempts is not in the persisted JSON')
+  })
+
+  await checkAsync('E13 a malformed dispatch ledger entry is dropped and reported, never fatal', async () => {
+    const junkFactory = await store.create({
+      brief: FAMILY_BRIEFS.script_tool,
+      taskType: 'script_tool',
+      pipeline: D.assembleTeam(FAMILY_BRIEFS.script_tool, D.DEFAULT_MAX_MEMBERS).pipeline,
+      captainSessionId: 'session-verify-junk',
+      securityTriggered: false,
+      members: D.assembleTeam(FAMILY_BRIEFS.script_tool, D.DEFAULT_MAX_MEMBERS).team,
+      stages: D.stageIds(D.assembleTeam(FAMILY_BRIEFS.script_tool, D.DEFAULT_MAX_MEMBERS).pipeline),
+    })
+    const file = join(store.root, junkFactory.id, 'factory.json')
+    const raw = JSON.parse(readFileSync(file, 'utf8'))
+    const good = {
+      stageId: junkFactory.stages[0].id,
+      round: 0,
+      role: junkFactory.members[0].role,
+      kind: 'initial',
+      dispatchedAt: 1_700_000_000_000,
+    }
+    raw.dispatchAttempts = [
+      good,
+      null,
+      'not an object',
+      { stageId: 42, round: 0, role: 'pm', kind: 'initial', dispatchedAt: 1 },
+      { stageId: junkFactory.stages[0].id, round: 0, role: 'pm', kind: 'sideways', dispatchedAt: 1 },
+    ]
+    writeFileSync(file, JSON.stringify(raw, null, 2), 'utf8')
+
+    const warnings = []
+    const reading = new S.FactoryStore({
+      workspace: tmpRoot,
+      stateDir: '.code-factory',
+      onWarning: (warning) => warnings.push(warning),
+    })
+    const loadedJunk = await reading.loadOrThrow(junkFactory.id)
+    assert.deepEqual(loadedJunk.dispatchAttempts, [good], 'only the well-formed entry should survive')
+    assert.equal(warnings.length, 1, `expected exactly one prune warning, saw ${warnings.length}`)
+    assert.equal(warnings[0].code, 'dispatch-ledger-pruned')
+    assert.match(warnings[0].message, /dropped 4 malformed dispatchAttempts entry\(ies\); 1 kept/)
+
+    // A non-array ledger is discarded wholesale, and said so - a factory that
+    // merely LOOKS like it never dispatched is worse than a loud failure.
+    raw.dispatchAttempts = { oops: true }
+    writeFileSync(file, JSON.stringify(raw, null, 2), 'utf8')
+    const second = []
+    const reading2 = new S.FactoryStore({
+      workspace: tmpRoot,
+      stateDir: '.code-factory',
+      onWarning: (warning) => second.push(warning),
+    })
+    const loadedBad = await reading2.loadOrThrow(junkFactory.id)
+    assert.equal(loadedBad.dispatchAttempts, undefined)
+    assert.equal(second.length, 1)
+    assert.equal(second[0].code, 'dispatch-ledger-invalid')
+    assert.match(second[0].message, /dispatchAttempts is not an array/)
+  })
 } finally {
   await rm(tmpRoot, { recursive: true, force: true })
 }
 
-check('E11 the temp workspace is cleaned up (no leftovers)', () => {
+/*
+ * Registered last on purpose: it asserts the cleanup that the `finally` above
+ * performs. The number follows declaration order (E12/E13 live inside the try),
+ * so this is E14.
+ */
+check('E14 the temp workspace is cleaned up (no leftovers)', () => {
   assert.equal(existsSync(tmpRoot), false, `temp workspace still on disk: ${tmpRoot}`)
 })
 
@@ -2701,6 +2810,205 @@ check('I13 no passing check is a no-op (every check contributed an assertion)', 
   )
 })
 
+/* ------------------------------------------------- J actionable alerts (H10) */
+
+/*
+ * Why this section exists
+ *
+ * An `escalate` gate verdict and an `await_approval` human-approval stop used to
+ * have **no consumer**: the only thing that ever read them was the model turn
+ * that produced them, so a factory could park for as long as nobody happened to
+ * open the panel, and a member that never acquired a session was visible only as
+ * a `spawnError` field that nothing rendered.
+ *
+ * The host exposes no notification API, so the fix is `src/domain/alerts.ts`: a
+ * list derived from the durable record on every read, impossible to dismiss, and
+ * rendered as a banner. This section pins the derivation, because an alerting
+ * channel that silently stops alerting is worse than none - the reader learns to
+ * trust a quiet board.
+ *
+ * `deriveAlerts` is pure, so everything here is synchronous and offline.
+ */
+
+section('J actionable alerts derived from the record')
+
+const alertRoot = await mkdtemp(join(tmpdir(), 'code-factory-alerts-'))
+let alertBase
+let alertPersisted = ''
+try {
+  const alertStore = new S.FactoryStore({ workspace: alertRoot, stateDir: '.code-factory' })
+  const decision = D.assembleTeam(FAMILY_BRIEFS.web_fullstack, D.DEFAULT_MAX_MEMBERS)
+  alertBase = await alertStore.create({
+    brief: FAMILY_BRIEFS.web_fullstack,
+    taskType: decision.taskType,
+    pipeline: decision.pipeline,
+    captainSessionId: 'session-verify-alerts',
+    securityTriggered: decision.securityTriggered,
+    members: decision.team,
+    stages: D.stageIds(decision.pipeline),
+  })
+  alertPersisted = readFileSync(join(alertStore.root, alertBase.id, 'factory.json'), 'utf8')
+} finally {
+  await rm(alertRoot, { recursive: true, force: true })
+}
+
+/** The fixture with a top-level patch applied. */
+const alertState = (patch) => ({ ...alertBase, ...patch })
+/** The fixture with one stage patched by id. */
+const alertStage = (state, stageId, patch) => ({
+  ...state,
+  stages: state.stages.map((stage) => (stage.id === stageId ? { ...stage, ...patch } : stage)),
+})
+/** The fixture with one member patched by role. */
+const alertMember = (state, role, patch) => ({
+  ...state,
+  members: state.members.map((member) => (member.role === role ? { ...member, ...patch } : member)),
+})
+const idsOf = (alerts) => alerts.map((alert) => alert.id)
+
+check('J0 the fixture offers both a human-approval stage and a plain one (J6 must not be vacuous)', () => {
+  const human = alertBase.stages.filter((stage) => D.getStage(alertBase.pipeline, stage.id)?.humanApproval === true)
+  const plain = alertBase.stages.filter((stage) => D.getStage(alertBase.pipeline, stage.id)?.humanApproval !== true)
+  assert.equal(human.length >= 1, true, 'the fullstack template has no humanApproval stage: J6 would prove nothing')
+  assert.equal(plain.length >= 1, true, 'every fullstack stage needs human approval: J6 has no contrast')
+  assert.equal(alertBase.phase, 'staged', 'the fixture must start staged')
+  assert.equal(alertBase.members.length > 0, true, 'the fixture has no members')
+})
+
+check('J1 a terminal factory is silent (an alert nobody can act on trains the reader to ignore the banner)', () => {
+  assert.deepEqual(D.deriveAlerts(alertState({ phase: 'delivered' })), [])
+  assert.deepEqual(D.deriveAlerts(alertState({ phase: 'discarded' })), [])
+})
+
+check('J2 a halted factory is an action alert, and it says how to get out', () => {
+  const alerts = D.deriveAlerts(alertState({ phase: 'halted' }))
+  const halted = alerts.find((alert) => alert.kind === 'halted')
+  assert.ok(halted, `no halted alert: ${JSON.stringify(idsOf(alerts))}`)
+  assert.equal(halted.severity, 'action', 'a halt waits for a person, so it is an action, not attention')
+  assert.match(halted.next ?? '', /factory_resume/, 'the alert must name the way out')
+})
+
+check('J3 a staged factory is waiting on the USER, and the alert names the one move that helps', () => {
+  const alerts = D.deriveAlerts(alertBase)
+  assert.equal(alerts.length, 1, `a fresh staged factory should raise exactly one alert, saw ${JSON.stringify(idsOf(alerts))}`)
+  const staged = alerts[0]
+  assert.equal(staged.kind, 'awaiting-plan-review')
+  assert.equal(staged.severity, 'action')
+  assert.match(staged.next ?? '', /factory_approve/)
+  assert.match(staged.id, /^awaiting-plan-review:/, 'the id must encode the plan-review state so a state change re-keys it')
+})
+
+check('J4 an exhausted round is the loudest thing on the board (it is the escalate condition)', () => {
+  const target = alertBase.stages[0].id
+  const maxRounds = D.getStage(alertBase.pipeline, target)?.maxRounds
+  assert.equal(typeof maxRounds, 'number', 'the first stage must declare maxRounds for this check to mean anything')
+  const state = alertStage(alertState({ phase: 'running' }), target, { round: maxRounds, status: 'gate' })
+  const alerts = D.deriveAlerts(state)
+  const exhausted = alerts.find((alert) => alert.kind === 'rounds-exhausted')
+  assert.ok(exhausted, `no rounds-exhausted alert: ${JSON.stringify(idsOf(alerts))}`)
+  assert.equal(exhausted.severity, 'action')
+  assert.equal(exhausted.stage, target)
+  assert.match(exhausted.detail, new RegExp(`${maxRounds}/${maxRounds}`))
+  // A passed stage at the same round is history, not an escalation.
+  const passed = alertStage(state, target, { status: 'passed' })
+  assert.equal(D.deriveAlerts(passed).some((alert) => alert.kind === 'rounds-exhausted'), false)
+})
+
+check('J5 a rejected stage carries the gate own detail, not a paraphrase', () => {
+  const target = alertBase.stages[0].id
+  const detail = 'TEST_REPORT.md 未列出 pytest 退出码；SEC_PASS 缺失。'
+  const state = alertStage(alertState({ phase: 'running' }), target, {
+    status: 'rejected',
+    lastGate: { type: 'script', detail, at: 1_700_000_000_000 },
+  })
+  const rejected = D.deriveAlerts(state).find((alert) => alert.kind === 'stage-rejected')
+  assert.ok(rejected, 'a rejected stage must alert')
+  assert.equal(rejected.severity, 'action')
+  assert.equal(rejected.detail, `门禁（script）打回：${detail}`, 'the gate wording must survive verbatim')
+  assert.match(rejected.next ?? '', /findings/)
+})
+
+check('J6 a human-approval stop is an action; a plain gate is only attention', () => {
+  const human = alertBase.stages.find((stage) => D.getStage(alertBase.pipeline, stage.id)?.humanApproval === true).id
+  const plain = alertBase.stages.find((stage) => D.getStage(alertBase.pipeline, stage.id)?.humanApproval !== true).id
+
+  const parked = alertStage(alertState({ phase: 'running' }), human, { status: 'gate' })
+  const approval = D.deriveAlerts(parked).find((alert) => alert.stage === human)
+  assert.ok(approval, 'a parked humanApproval stage must alert')
+  assert.equal(approval.severity, 'action', 'a human approval stop waits for a person')
+  assert.match(approval.title, /人工审批点/)
+  assert.match(approval.next ?? '', /humanConfirm/)
+
+  const gated = alertStage(alertState({ phase: 'running' }), plain, { status: 'gate' })
+  const pending = D.deriveAlerts(gated).find((alert) => alert.stage === plain)
+  assert.ok(pending, 'a parked plain stage must still be visible')
+  assert.equal(pending.severity, 'attention', 'the captain agent, not the user, unblocks a plain gate')
+  assert.equal(pending.kind, 'awaiting-approval')
+})
+
+check('J7 a member that never started, and a member that reported BLOCKED, are both reported', () => {
+  const role = alertBase.members[0].role
+  const other = alertBase.members[1]?.role ?? role
+
+  const errored = D.deriveAlerts(
+    alertMember(alertState({ phase: 'running' }), role, { spawnError: 'subagent "x" is unavailable' }),
+  ).find((alert) => alert.kind === 'member-error')
+  assert.ok(errored, 'a spawnError must be loud: it is the only trace of a member that never existed')
+  assert.equal(errored.severity, 'action')
+  assert.equal(errored.role, role)
+  assert.equal(errored.detail, 'subagent "x" is unavailable', 'the raw error must be shown, not summarised')
+
+  const blocked = D.deriveAlerts(
+    alertMember(alertState({ phase: 'running' }), other, { status: 'blocked', currentStage: alertBase.stages[0].id }),
+  ).find((alert) => alert.kind === 'member-blocked')
+  assert.ok(blocked, 'a BLOCKED member must be loud: the scheduler will not hand it work again')
+  assert.equal(blocked.role, other)
+  assert.match(blocked.detail, new RegExp(alertBase.stages[0].id))
+
+  // A member with a spawn error is reported once, not twice.
+  const both = D.deriveAlerts(
+    alertMember(alertState({ phase: 'running' }), role, { status: 'blocked', spawnError: 'boom' }),
+  )
+  assert.equal(both.filter((alert) => alert.role === role).length, 1, 'a member must not be double-reported')
+})
+
+check('J8 ordering: every action precedes every attention, it is stable, and the ids are unique', () => {
+  const human = alertBase.stages.find((stage) => D.getStage(alertBase.pipeline, stage.id)?.humanApproval === true).id
+  const plain = alertBase.stages.find((stage) => D.getStage(alertBase.pipeline, stage.id)?.humanApproval !== true).id
+  let state = alertStage(alertState({ phase: 'running' }), human, { status: 'gate' })
+  state = alertStage(state, plain, { status: 'gate' })
+  state = alertMember(state, alertBase.members[0].role, { status: 'blocked' })
+
+  const alerts = D.deriveAlerts(state)
+  assert.equal(alerts.some((alert) => alert.severity === 'attention'), true, 'the fixture must contain an attention alert')
+  assert.equal(alerts.some((alert) => alert.severity === 'action'), true, 'the fixture must contain an action alert')
+  const firstAttention = alerts.findIndex((alert) => alert.severity === 'attention')
+  const lastAction = alerts.map((alert) => alert.severity).lastIndexOf('action')
+  assert.equal(lastAction < firstAttention, true, `actions are not grouped first: ${JSON.stringify(alerts.map((a) => a.severity))}`)
+  assert.equal(alerts[0].severity, 'action', 'taking [0] must yield the most urgent item')
+
+  const ids = idsOf(alerts)
+  assert.equal(new Set(ids).size, ids.length, `alert ids are not unique: ${JSON.stringify(ids)}`)
+  assert.deepEqual(D.deriveAlerts(state), alerts, 'deriveAlerts is not deterministic')
+  assert.deepEqual(Object.keys(alerts[0]).includes('severity'), true, 'severity is the sort key and must be present')
+})
+
+check('J9 alerts are DERIVED, never stored (no `alerts` key ever reaches factory.json)', () => {
+  const parsed = JSON.parse(alertPersisted)
+  assert.equal('alerts' in parsed, false, 'alerts must not be persisted: a stored copy can fall out of sync')
+  assert.equal('alerts' in alertBase, false, 'the in-memory record must not carry alerts either')
+  const shaped = D.deriveAlerts(alertBase)[0]
+  assert.deepEqual(
+    Object.keys(shaped),
+    ['id', 'kind', 'severity', 'title', 'detail', 'next'],
+    'every alert must carry the same six fields: the renderer reads all of them',
+  )
+  assert.equal(typeof shaped.title, 'string', 'the title is what the banner shows')
+  assert.equal(shaped.title.length > 0, true)
+  assert.equal(shaped.detail.length > 0, true)
+  assert.equal(shaped.next.length > 0, true)
+})
+
 /* ---------------------------------------------------------- census report */
 
 /**
@@ -2734,6 +3042,7 @@ if (stats.failed === 0) {
   line(`SUCCESS: ${stats.passed}/${stats.ran} checks passed - L1 offline verification green`)
   line('sections: A routing | B pipeline | C gates | D DoD | E store | F lock detach & serialisation')
   line('          G harness self-check | H stranded recovery & executor verdict | I planner decisions & fake-host model')
+  line('          J actionable alerts derived from the record')
   line(`subject: ${rel(LIBS[0][1])} + ${rel(LIBS[1][1])} + ${rel(LIBS[2][1])} + ${rel(LIBS[3][1])}`)
   process.exit(0)
 }

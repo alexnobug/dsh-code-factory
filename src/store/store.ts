@@ -60,6 +60,7 @@ import path from 'node:path'
 
 import type {
   ArtifactRecord,
+  DispatchAttempt,
   FactoryMessage,
   FactoryPhase,
   FactoryState,
@@ -735,7 +736,7 @@ export class FactoryStore {
       if (isNotFound(error)) return undefined
       throw new FactoryStateError(`cannot read ${file}: ${describeError(error)}`)
     }
-    return parseFactoryState(text, file)
+    return parseFactoryState(text, file, this.warningHandler)
   }
 
   /** Like {@link load} but throws when the factory is missing. */
@@ -830,7 +831,7 @@ export class FactoryStore {
         continue
       }
       try {
-        const state = parseFactoryState(text, file)
+        const state = parseFactoryState(text, file, warn)
         summaries.push(summarize(state, archived ? this.archiveDir(name) : this.factoryDir(name), archived))
       } catch (error) {
         // One corrupt factory must not hide the rest of the list.
@@ -1586,7 +1587,7 @@ function isNotFound(error: unknown): boolean {
 }
 
 /** Parse `factory.json`, refusing anything that is not a factory record. */
-function parseFactoryState(text: string, file: string): FactoryState {
+function parseFactoryState(text: string, file: string, onWarning?: WarningHandler): FactoryState {
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
@@ -1596,7 +1597,71 @@ function parseFactoryState(text: string, file: string): FactoryState {
   if (!isFactoryState(parsed)) {
     throw new FactoryStateError(`${file} is not a valid factory record (missing id/name/brief/taskType/pipeline/captainSessionId/phase/members/stages/dod)`)
   }
-  return parsed
+  return normalizeDispatchAttempts(parsed, file, onWarning)
+}
+
+/**
+ * Drop malformed entries from the durable dispatch ledger (review finding M13).
+ *
+ * The ledger now lives inside `factory.json`, which makes it part of every
+ * hand-edit, every restored backup and every truncated file. A junk entry must
+ * never reach the scheduler: it dereferences `attempt.settledAt` on the newest
+ * entry per (stage, role), so one non-object would take the whole dispatch path
+ * down. Malformed entries are therefore removed **and reported** — dropping them
+ * silently would make a corrupted ledger look like a factory that never dispatched.
+ */
+function normalizeDispatchAttempts(state: FactoryState, file: string, onWarning?: WarningHandler): FactoryState {
+  const raw = state.dispatchAttempts
+  if (raw === undefined) return state
+  if (!Array.isArray(raw)) {
+    reportParseWarning(onWarning, 'dispatch-ledger-invalid', `${file}: dispatchAttempts is not an array - the dispatch ledger was discarded`)
+    const { dispatchAttempts: _dropped, ...rest } = state
+    return rest
+  }
+  const kept: DispatchAttempt[] = []
+  let dropped = 0
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null) {
+      dropped += 1
+      continue
+    }
+    const record = item as unknown as Record<string, unknown>
+    const { stageId, round, role, dispatchedAt, kind, sessionId, settledAt } = record
+    if (
+      typeof stageId !== 'string' ||
+      typeof round !== 'number' ||
+      typeof role !== 'string' ||
+      typeof dispatchedAt !== 'number' ||
+      (kind !== 'initial' && kind !== 'rework')
+    ) {
+      dropped += 1
+      continue
+    }
+    kept.push({
+      stageId,
+      round,
+      role,
+      dispatchedAt,
+      kind,
+      ...(typeof sessionId === 'string' ? { sessionId } : {}),
+      ...(typeof settledAt === 'number' ? { settledAt } : {}),
+    })
+  }
+  if (dropped === 0 && kept.length === raw.length) return state
+  if (dropped > 0) {
+    reportParseWarning(onWarning, 'dispatch-ledger-pruned', `${file}: dropped ${dropped} malformed dispatchAttempts entry(ies); ${kept.length} kept`)
+  }
+  return { ...state, dispatchAttempts: kept }
+}
+
+/** Fire-and-forget warning used by the file parsers (never throws into a read). */
+function reportParseWarning(onWarning: WarningHandler | undefined, code: string, message: string): void {
+  if (onWarning === undefined) return
+  try {
+    onWarning({ code, message })
+  } catch {
+    /* a broken warning sink must never fail a read */
+  }
 }
 
 /** Structural guard for a persisted factory record. */

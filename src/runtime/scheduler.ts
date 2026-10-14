@@ -92,7 +92,15 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { FactoryState, MemberState, MemberStatus, RoleDef, StageDef, StageStateRec } from '../shared/types.js'
+import type {
+  DispatchAttempt,
+  FactoryState,
+  MemberState,
+  MemberStatus,
+  RoleDef,
+  StageDef,
+  StageStateRec,
+} from '../shared/types.js'
 import { getPipeline, getStage, isFinalStage, resolveStageRoles } from '../domain/pipeline.js'
 import type { StageStaffing } from '../domain/pipeline.js'
 import { canonicalRoleId, getRole, roleTitle } from '../domain/roles.js'
@@ -107,18 +115,12 @@ import { dispatchToMember, findMember, memberLiveness, spawnMember } from './mem
 /** What the scheduler decided to do for one role of one stage. */
 export type DispatchAction = 'spawn' | 'wake' | 'rework' | 'wait' | 'skip' | 'escalate'
 
-/** One recorded dispatch: what was sent, to whom, and whether it came back. */
-export interface DispatchAttempt {
-  readonly stageId: string
-  /** Round the dispatch belonged to (0 = first attempt at that stage). */
-  readonly round: number
-  readonly role: string
-  readonly sessionId?: string
-  readonly dispatchedAt: number
-  /** Set once the member reported back (or the attempt was superseded). */
-  readonly settledAt?: number
-  readonly kind: 'initial' | 'rework'
-}
+/**
+ * One recorded dispatch. Re-exported from the shared contract because it is now
+ * part of the durable `FactoryState` (`dispatchAttempts`), so the store, the tool
+ * layer and this planner must agree on exactly one definition.
+ */
+export type { DispatchAttempt } from '../shared/types.js'
 
 /** Everything the pure planner reads. */
 export interface SchedulerInputs {

@@ -210,6 +210,29 @@ export interface StageStateRec {
   lastGate?: GateResult
 }
 
+/**
+ * One recorded dispatch: what was handed out, to whom, and whether it came back.
+ *
+ * Lives in the **shared** contract rather than in `runtime/scheduler` because it
+ * is now part of the durable record (`FactoryState.dispatchAttempts`). It used to
+ * be a process-local `Map` in the tool layer, which meant a host restart erased
+ * every open attempt; the scheduler then saw `member.status === 'working'` with an
+ * executor it could not judge and answered `wait` for up to the 30-minute stale
+ * threshold (review finding M13). Persisting it makes the recovery decision
+ * available immediately after a cold start.
+ */
+export interface DispatchAttempt {
+  readonly stageId: string
+  /** Round the dispatch belonged to (0 = first attempt at that stage). */
+  readonly round: number
+  readonly role: string
+  readonly sessionId?: string
+  readonly dispatchedAt: number
+  /** Set once the member reported back (or the attempt was superseded). */
+  readonly settledAt?: number
+  readonly kind: 'initial' | 'rework'
+}
+
 /** One mailbox message. */
 export interface FactoryMessage {
   readonly id: string
@@ -268,6 +291,14 @@ export interface FactoryState {
   members: MemberState[]
   stages: StageStateRec[]
   dod: DodState[]
+  /**
+   * The dispatch ledger: every hand-out the captain has applied, newest last.
+   *
+   * Optional so a `factory.json` written before this field existed still loads;
+   * `FactoryStore` normalises a missing value to `[]`. Capped by the tool layer
+   * (`LEDGER_LIMIT`) because the array is rewritten on every state save.
+   */
+  dispatchAttempts?: DispatchAttempt[]
   createdAt: number
   updatedAt: number
   deliveryPath?: string
@@ -303,6 +334,87 @@ export interface SnapshotStage {
   readonly gateType: GateType
 }
 
+/* ---------------------------------------------------------------- alerts */
+
+/**
+ * Why the cockpit is asking a human (or the captain agent) to act.
+ *
+ * Every kind is **derived from the durable record**, so the alert list is a pure
+ * function of `factory.json` plus the pipeline template. That is deliberate:
+ * an alert cannot be dismissed into a false green, and it survives a reload, a
+ * cold restart, and a lost in-process notification.
+ */
+export type AlertKind =
+  | 'awaiting-plan-review'
+  | 'awaiting-approval'
+  | 'rounds-exhausted'
+  | 'stage-rejected'
+  | 'member-blocked'
+  | 'member-error'
+  | 'halted'
+
+/** How loudly the panel should say it. `action` means "nothing moves without you". */
+export type AlertSeverity = 'action' | 'attention'
+
+/**
+ * Runtime whitelists for the alert unions, kept **next to the union** so the
+ * browser half imports them instead of hand-copying a second list.
+ *
+ * `src/client/api.ts` used to re-declare every server enum by hand; a drift there
+ * was invisible because the parser falls back to a default instead of throwing
+ * (review finding H8). New enums must not repeat that mistake.
+ */
+export const ALERT_KINDS = [
+  'awaiting-plan-review',
+  'awaiting-approval',
+  'rounds-exhausted',
+  'stage-rejected',
+  'member-blocked',
+  'member-error',
+  'halted',
+] as const satisfies readonly AlertKind[]
+
+/** Runtime whitelist for {@link AlertSeverity}. See {@link ALERT_KINDS}. */
+export const ALERT_SEVERITIES = ['action', 'attention'] as const satisfies readonly AlertSeverity[]
+
+/**
+ * Compile-time proof that the whitelists above are **exhaustive**.
+ *
+ * `satisfies` only rejects values that are not in the union; it happily accepts a
+ * list that is *missing* one. `Exclude<…>` resolving to something other than
+ * `never` fails the constraint here, so adding a kind to the union without adding
+ * it to the list is a build error rather than a silent fallback at runtime.
+ */
+type AssertNever<T extends never> = T
+type _AlertKindsAreExhaustive = AssertNever<Exclude<AlertKind, (typeof ALERT_KINDS)[number]>>
+type _AlertSeveritiesAreExhaustive = AssertNever<Exclude<AlertSeverity, (typeof ALERT_SEVERITIES)[number]>>
+
+/**
+ * One reason this factory is not green, with the single step that clears it.
+ *
+ * The panel renders these verbatim; the captain reads the same list from the
+ * tool surface, so there is exactly one definition of "needs attention".
+ */
+export interface SnapshotAlert {
+  /**
+   * Stable across polls for the same underlying condition, so a renderer can
+   * dedupe (and the server can log only the first occurrence of each).
+   */
+  readonly id: string
+  readonly kind: AlertKind
+  readonly severity: AlertSeverity
+  /** Chinese one-liner, rendered verbatim. */
+  readonly title: string
+  /** The concrete evidence: round numbers, role ids, the raw error text. */
+  readonly detail: string
+  /** The one thing that clears this alert. */
+  readonly next: string
+  /** Stage this alert is about, when it is about a stage. */
+  readonly stage?: string
+  /** Role this alert is about, when it is about a member. */
+  readonly role?: string
+}
+
 /** Everything the cockpit panel needs for one factory, in one payload. */
 export interface FactorySnapshot {
   readonly id: string
@@ -318,6 +430,14 @@ export interface FactorySnapshot {
   readonly dod: readonly DodState[]
   readonly artifacts: readonly ArtifactRecord[]
   readonly feed: readonly FactoryMessage[]
+  /**
+   * Everything blocking this factory, most urgent first. Empty means green.
+   *
+   * This is the panel's only "someone must act" channel: the host exposes no
+   * notification API (`docs/limitations.md` §10), so a banner that cannot be
+   * missed is the notification.
+   */
+  readonly alerts: readonly SnapshotAlert[]
   readonly createdAt: number
   readonly updatedAt: number
 }

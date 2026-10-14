@@ -1,0 +1,127 @@
+# CI for dsh-code-factory — the offline gate suite, run automatically.
+#
+# WHY `build` MUST PRECEDE THE GATES
+# ----------------------------------
+# `lib/` is a build product: it is listed in `.gitignore` and is deliberately
+# absent from the git tree (and from `files` in package.json, where it is
+# re-added as a pack input). A fresh clone therefore has no `lib/`, and the
+# gates below are written to *not* forgive that:
+#   - `scripts/verify.mjs` and `scripts/check-docs.mjs` hard-fail (exit 2) when
+#     the subject under test is stale or missing, rather than silently checking
+#     an older bundle;
+#   - `scripts/check-pack.mjs` runs a real `npm pack`, which fires `prepack`
+#     (`pnpm run build`) and then compares the tarball against the checkout byte
+#     for byte;
+#   - `scripts/doctor.mjs` asserts `lib/index.js` and `lib/client.js` exist and
+#     that the latter's first line registers on `window.__ModuleLoader__`.
+# So `pnpm build` is not an optional warm-up — it is the input those gates
+# measure. Removing it makes the whole suite fail, not skip.
+#
+# WHY THIS JOB IS WINDOWS-ONLY
+# ----------------------------
+# This is a Windows-only green claim, and it is stated as such on purpose: the
+# suite's assertions have OS-dependent branches, so passing here proves the
+# Windows half of each branch and nothing about the other half.
+#   - Atomic write + durability (`src/store/atomic.ts`): `rename()` over an
+#     existing file throws `EPERM`/`EACCES` when the target is held open on
+#     Windows, and Windows has no portable directory fsync — `dirSynced` is
+#     expected to be `false` and is reported, not treated as an error
+#     (`atomic.ts:62-63`, `atomic.ts:136-152`). The degraded-overwrite fallback
+#     exists to absorb exactly that `EPERM` (`atomic.ts:300`).
+#   - Cross-process lock liveness (`src/store/file-lock.ts:138-148`): uses
+#     `process.kill(pid, 0)`, where `ESRCH` means "gone" and `EPERM` means
+#     "alive but not ours". `scripts/verify.mjs` section F spawns real OS
+#     processes to assert this.
+#   - Command surfaces branch on `process.platform !== 'win32'`
+#     (`src/runtime/commands.ts:243`, `commands.ts:467`) and the E2E runbook
+#     assumes Git Bash on Windows (`docs/E2E-ACCEPTANCE.md`).
+# A Linux job would ADDITIONALLY have to prove, on Linux: that the POSIX branch
+# of each of those checks actually runs and passes — i.e. that `rename()` takes
+# the atomic path instead of the degraded `EPERM` fallback, that directory fsync
+# is available and `dirSynced` comes back `true` where the platform supports it,
+# and that `isProcessAlive` still classifies a live foreign process correctly
+# under Linux credentials (where a permission failure surfaces as `ESRCH`
+# rather than `EPERM`). Until such a job exists, do not read this workflow as
+# cross-platform coverage, and do not add a Linux matrix row without it.
+#
+# `continue-on-error` is used nowhere in this file: no gate here is advisory.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A superseded push has nothing to say about HEAD; supersede it, but never
+# cancel a run that is already on `main`.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  gates:
+    name: gates (node ${{ matrix.node }}, windows-latest)
+    runs-on: windows-latest
+    # Generous but bounded: a cold pnpm store plus tsc x2, tsdown, the verify
+    # suite (real cross-process spawns) and a real `npm pack` takes minutes, not
+    # hours. A run that hits this ceiling is hung, not slow.
+    timeout-minutes: 30
+
+    strategy:
+      # One Node version failing must not hide the other's result.
+      fail-fast: false
+      matrix:
+        node: ['22.x', '24.x']
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # package.json declares no `packageManager` field, so the version is
+      # pinned here instead: pnpm 10 wrote the committed `pnpm-lock.yaml`
+      # (lockfileVersion 9.0) and must be the one to consume it.
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.32.1
+
+      - name: Set up Node ${{ matrix.node }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+
+      # --frozen-lockfile on purpose: a dependency change that was not committed
+      # is a failure here, not something CI silently resolves.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      # Must precede every gate below — see the header. Also required by
+      # `check:pack`, whose real `npm pack` re-runs `prepack` (`pnpm run build`).
+      - name: Build
+        run: pnpm build
+
+      - name: Verify (offline gate suite)
+        run: pnpm verify
+
+      - name: Check docs (strict)
+        run: pnpm check:docs:strict
+
+      - name: Doc-gate self-test (mutation-proved)
+        run: pnpm test:self
+
+      - name: Packaging-gate self-test (mutation-proved)
+        run: pnpm test:self:pack
+
+      - name: Installation doctor
+        run: pnpm doctor:install
+
+      # Runs `npm pack` against a checkout-built `lib/`, so it re-proves the
+      # release invariants and the byte-for-byte tarball/checkout comparison.
+      - name: Pack gate (real npm pack)
+        run: pnpm check:pack

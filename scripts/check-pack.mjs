@@ -75,6 +75,10 @@ const SCRIPTS_IGNORED = /^(1|true)$/i.test(process.env.npm_config_ignore_scripts
 const failures = []
 const notes = []
 const fail = (id, problem, fix) => failures.push({ id, problem, fix })
+/** A non-fatal observation: printed in the report, never changes the exit code. */
+const note = (text) => notes.push(text)
+/** One-line rendering of a thrown value (Error, string, anything). */
+const describeError = (error) => (error instanceof Error ? error.message : String(error))
 
 /* ------------------------------------------------------------------ packing */
 
@@ -146,8 +150,7 @@ const REQUIRED = [
 
 /** Paths that must NEVER ship, each with the reason a reviewer needs. */
 const FORBIDDEN = [
-  [/^package\/lib\/client\//, 'lib/client/** is the tsc intermediate the bundler READS; it is not a published entry'],
-  [/\.map$/, 'source maps are excluded by `files`; shipping them would break the `!**/*.map` contract'],
+  [/^package\/lib\/client\//, 'lib/client/** is the tsc intermediate the bundler READS; it is not a published entry (this also keeps its .map files out)'],
   [
     /^package\/scripts\/(?!doctor\.mjs$)(?!profile-backup\.mjs$)/,
     'only scripts/doctor.mjs and scripts/profile-backup.mjs ship (a `bin` entry and the rollback tool an operator needs on a machine with no checkout); every other script is dev-only — verify/check-docs read src/, docs/ and the checkout layout that a profile install does not have',
@@ -225,6 +228,64 @@ if (missingLib.length > 0) {
 }
 if (extraLib.length > 0) {
   fail('lib completeness', `${extraLib.length} module(s) are packed but not on disk: ${extraLib.slice(0, 6).join(', ')}`, 'the tarball is stale - delete lib/ and rebuild')
+}
+
+/* 4b. every sourceMap reference in a shipped .js resolves INSIDE the tarball, and
+ *     no shipped .map leaks a path from the machine that built it (H11).
+ *
+ * Why this is a gate and not a convention: every emitted .js ends with
+ * `//# sourceMappingURL=<name>.map`. When `files` excluded maps, all of those
+ * references were a guaranteed 404 in devtools - a defect nobody sees until they
+ * are debugging the installed plugin, which is exactly when it must work. The
+ * two halves of the fix are "ship the map" and "make sure shipping it did not
+ * publish the builder's home directory", so both are asserted here. */
+const SOURCE_MAP_REFERENCE = /\/\/# sourceMappingURL=([^\s'"]+)/
+const ABSOLUTE_PATH = /(?:[A-Za-z]:[\\/]|\\\\[A-Za-z0-9_.-]+[\\/]|\/(?:Users|home|mnt|opt|var)\/)/
+let mapReferences = 0
+for (const entry of packed) {
+  if (!entry.endsWith('.js')) continue
+  const text = readFileSync(join(dir, entry), 'utf8')
+  const reference = SOURCE_MAP_REFERENCE.exec(text)
+  if (reference === null) continue // inline maps and map-less builds are fine
+  const target = reference[1]
+  if (/^(?:data:|https?:)/.test(target)) continue // an inline or remote map is not a missing file
+  mapReferences += 1
+  const resolved = posix.normalize(posix.join(posix.dirname(entry), target))
+  if (!packedSet.has(resolved)) {
+    fail(
+      entry,
+      `ends with \`sourceMappingURL=${target}\` but the tarball has no ${resolved}`,
+      'either ship the map (it must not be in a FORBIDDEN path) or stop emitting the reference',
+    )
+  } else if (!existsSync(join(repoRoot, resolved.slice('package/'.length)))) {
+    fail(resolved, 'is packed as a source map but is not in the checkout', 'delete lib/ and rebuild')
+  }
+}
+if (mapReferences === 0) {
+  note('no shipped .js declares a source map: devtools will show the bundle, not the TypeScript')
+}
+
+let scannedMaps = 0
+for (const entry of packed) {
+  if (!entry.endsWith('.map')) continue
+  scannedMaps += 1
+  let parsed
+  try {
+    parsed = JSON.parse(readFileSync(join(dir, entry), 'utf8'))
+  } catch (error) {
+    fail(entry, `is not valid JSON: ${describeError(error)}`, 'delete lib/ and rebuild')
+    continue
+  }
+  const leaking = []
+  for (const source of Array.isArray(parsed.sources) ? parsed.sources : []) {
+    if (typeof source === 'string' && ABSOLUTE_PATH.test(source)) leaking.push(`sources: ${source}`)
+  }
+  for (const key of ['sourceRoot', 'file']) {
+    if (typeof parsed[key] === 'string' && ABSOLUTE_PATH.test(parsed[key])) leaking.push(`${key}: ${parsed[key]}`)
+  }
+  if (leaking.length > 0) {
+    fail(entry, `publishes a path from the build machine: ${leaking.slice(0, 3).join('; ')}`, 'make the bundler emit relative sources, or drop the map')
+  }
 }
 
 /* 5. the tarball IS the tree, byte for byte */

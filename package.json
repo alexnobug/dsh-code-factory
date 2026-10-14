@@ -25,7 +25,6 @@
   "files": [
     "lib",
     "!lib/client/**",
-    "!**/*.map",
     "cordis.patch.yml",
     "compatibility.json",
     "README.md",

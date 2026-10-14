@@ -167,6 +167,9 @@
 | 会话事件只是"UI 加速通道"：会话不可写时必须降级，**磁盘才是真相源** | [API-CONTRACTS.md](API-CONTRACTS.md) §1.7；`src/store/**` |
 | 工厂是**归档而非删除**（`archive/<id>/`），误删可从归档找回 | `src/store/store.ts`（archive/remove 行为由 `scripts/verify.mjs` 的 E 区覆盖） |
 | 模型自述不算证据：门禁与 DoD 只认真实文件与真实退出码 | `src/domain/gates.ts` / `src/domain/dod.ts`；[roles-and-pipelines.md](roles-and-pipelines.md) §5.7 |
+| **告警的天花板是"面板 + 宿主警告日志"：宿主没有通知类 API** | 已用 `cordis_inspect_list` + Inspect 查询核实：host Service 目录里**没有** notification / toast / 桌面通知 / 外发 webhook 服务（最接近的 `webhookRuntime` 只处理**入站**投递）。因此 `escalate` / `await_approval` / 成员 `spawnError` 的主动告警只能落在两处：面板顶部告警条（`SnapshotAlert`，`src/domain/alerts.ts` 纯派生）与 `console.warn`。**没有**桌面通知、邮件或对外 webhook —— 不要把它当成"已具备通知能力" |
+| source map **随包发布**（此后不再有必然 404） | `files` 收录 `lib/**/*.map`；`scripts/check-pack.mjs` 第 4b 段强制两件事：每个已发布 `.js` 里的 `sourceMappingURL` 必须能在 tarball 内解析，且任何 `.map` 的 `sources`/`sourceRoot`/`file` 不得出现构建机绝对路径。代价是 tarball 约 +105 KB |
+| 冷重启后**不再有 30 分钟停滞**：派发账本落盘 | `FactoryState.dispatchAttempts`（`src/shared/types.ts`）随 `factory.json` 持久化；`src/runtime/scheduler.ts` 从状态读账本，不再用进程内 `Map` |
 
 ---
 

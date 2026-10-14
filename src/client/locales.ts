@@ -67,6 +67,12 @@ export const zh = {
   'header.scope.index': '全部工作区索引',
   'header.scope.hint': '面板当前请求的是：本会话的工厂（?sessionId=）／你手动选定的工厂（?id=）／跨工作区索引（索引只用于下拉列表，不会当快照显示）',
 
+  /* --------------------------------------------------------------- alerts */
+  'alert.badge': '⚠ {count}',
+  'alert.badgeTitle': '最要紧的一条：{title} → {next}',
+  'alert.aria': '需要人工处理的事项',
+  'alert.more': '还有 {count} 条',
+
   /* --------------------------------------------------------------- roster */
   'roster.title': '团队编制 ROSTER',
   'roster.active': '{active}/{total} 活跃',
@@ -248,6 +254,11 @@ export const en: Record<CodeFactoryLocaleKey, string> = {
   'header.scope.picked': 'manual pick',
   'header.scope.index': 'all workspaces (index)',
   'header.scope.hint': 'What the panel is requesting: this session\'s factory (?sessionId=) / the factory you picked (?id=) / the cross-workspace index (the index only feeds the picker and is never shown as a snapshot)',
+
+  'alert.badge': '⚠ {count}',
+  'alert.badgeTitle': 'Most urgent: {title} → {next}',
+  'alert.aria': 'Items needing a human',
+  'alert.more': '{count} more',
 
   'roster.title': 'TEAM ROSTER',
   'roster.active': '{active}/{total} active',

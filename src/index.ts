@@ -320,9 +320,12 @@ function isWebServerKey(name: string): boolean {
  *     profile can provide the carrier *after* this plugin. The `internal/service`
  *     notification retries the mount, so that profile can never silently lose the
  *     panel (the reference plugin guards the same race);
- *  3. **no carrier ever** — nothing is mounted, nothing is thrown, and no warning
- *     is printed: one `debug` line records why the panel is absent. Activation and
- *     all 15 tools are unaffected.
+ *  3. **no carrier ever** — nothing is mounted and nothing is thrown, but the
+ *     absence is now reported at `warn` with the consequence spelled out.
+ *     It used to be one `debug` line, which meant the user saw a panel stuck on
+ *     「等待第一条工厂事件」 while the real cause — no `webServer` in this
+ *     composition — was invisible at the default log level. Activation and all
+ *     15 tools are unaffected either way; only the panel is.
  *
  * @param ctx - the plugin context.
  * @param stateDir - the resolved state directory leaf handed to the route.
@@ -364,8 +367,10 @@ function mountWebSurface(ctx: Context, stateDir: string): void {
   })
 
   try {
-    ctx.logger.debug(
-      '[code-factory] 本 composition 没有 webServer/httpServer：跳过驾驶舱状态路由（插件已激活，工具面不受影响）',
+    ctx.logger.warn(
+      '[code-factory] 本 composition 没有 webServer/httpServer：驾驶舱面板不会出现'
+        + '（插件已激活，15 个工具与 mailbox 全部正常，只是没有可视化面板）。'
+        + '需要面板就用 web profile 启动；`dsh plugin --profile web ls` 可确认该 profile 是否装了本插件。',
     )
   } catch {
     /* logging must never break activation */

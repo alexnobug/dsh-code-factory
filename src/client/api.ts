@@ -32,7 +32,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import {
+  ALERT_KINDS,
+  ALERT_SEVERITIES,
+} from '../shared/types.js'
 import type {
+  AlertKind,
+  AlertSeverity,
   ArtifactRecord,
   DodState,
   FactoryMessage,
@@ -41,6 +47,7 @@ import type {
   GateType,
   MemberStatus,
   MessageKind,
+  SnapshotAlert,
   SnapshotMember,
   SnapshotStage,
   StageStatus,
@@ -323,6 +330,39 @@ function normalizeMessage(raw: unknown): FactoryMessage | undefined {
   }
 }
 
+/**
+ * Validate one payload entry as an alert.
+ *
+ * An alert with an unknown `kind` or `severity` is dropped rather than coerced:
+ * a banner that says nothing useful is worse than no banner, and the whitelists
+ * come from `src/shared/types.ts` so they cannot drift from the server.
+ *
+ * @param raw - decoded JSON value of unknown provenance.
+ * @returns the normalized alert, or `undefined` when the shape is wrong.
+ */
+function normalizeAlert(raw: unknown): SnapshotAlert | undefined {
+  if (!isRecord(raw)) return undefined
+  const id = asString(raw.id)
+  const title = asString(raw.title)
+  const detail = asString(raw.detail)
+  const next = asString(raw.next)
+  const kind = knownOf<AlertKind>(ALERT_KINDS, raw.kind)
+  const severity = knownOf<AlertSeverity>(ALERT_SEVERITIES, raw.severity)
+  if (!id || !title || kind === undefined || severity === undefined) return undefined
+  const stage = asString(raw.stage)
+  const role = asString(raw.role)
+  return {
+    id,
+    kind,
+    severity,
+    title,
+    detail: detail ?? '',
+    next: next ?? '',
+    ...(stage === undefined ? {} : { stage }),
+    ...(role === undefined ? {} : { role }),
+  }
+}
+
 function normalizeList<T>(value: unknown, item: (raw: unknown) => T | undefined): readonly T[] {
   const list = asArray(value)
   if (!list) return []
@@ -362,6 +402,7 @@ export function normalizeSnapshot(value: unknown): FactorySnapshot | undefined {
     dod: normalizeList(value.dod, normalizeDod),
     artifacts: normalizeList(value.artifacts, normalizeArtifact),
     feed: normalizeList(value.feed, normalizeMessage),
+    alerts: normalizeList(value.alerts, normalizeAlert),
     createdAt,
     updatedAt: asNumber(value.updatedAt) ?? createdAt,
   }

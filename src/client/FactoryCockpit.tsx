@@ -25,11 +25,12 @@ import type { CSSProperties, ReactNode } from 'react'
 // Type-only: the framework's props-composition helpers. Erased at build time,
 // so `@deepseek-ai/dsh-client-ui-slots` never enters the bundle's require list.
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type { FactorySnapshot, MemberStatus, MessageKind, SnapshotMember, SnapshotStage } from '../shared/types.js'
+import type { FactorySnapshot, MemberStatus, MessageKind, SnapshotAlert, SnapshotMember, SnapshotStage } from '../shared/types.js'
 import type { FactoryStateFeed, PollTarget } from './api.js'
 import { currentSessionId, useFactoryState, useNow } from './api.js'
 import type { CodeFactoryTranslate } from './locales.js'
 import {
+  ALERT_SEVERITY_COLOR,
   FEED_KIND_COLOR,
   LINK_COLOR,
   MEMBER_STATUS_COLOR,
@@ -412,6 +413,58 @@ function PipelineConnector({ previous }: { readonly previous: SnapshotStage }): 
   )
 }
 
+/* ----------------------------------------------------------------- alerts */
+
+/**
+ * How many alert rows the strip shows before the rest collapse into a count.
+ *
+ * Three is the most that fits above the columns without pushing the pipeline
+ * they are about out of the panel; the remainder is counted rather than dropped,
+ * so "more than three" stays visible.
+ */
+const ALERT_LIMIT = 3
+
+/**
+ * The panel's one "a human is needed" surface: the snapshot's alerts, most
+ * urgent first, as a strip spanning the full width above the three columns.
+ *
+ * The host exposes no notification API, so this strip *is* the notification:
+ * severity drives the colour, the clearing step is prefixed with an arrow, and
+ * the whole thing is `null` — not an empty box — when the factory is green.
+ *
+ * @param props - translation seat and the alerts to render, already ordered.
+ * @returns the strip, or `null` when there is nothing to raise.
+ */
+function AlertStrip({
+  t,
+  alerts,
+}: {
+  readonly t: CodeFactoryTranslate
+  readonly alerts: readonly SnapshotAlert[]
+}): ReactNode {
+  if (alerts.length === 0) return null
+  const shown = alerts.slice(0, ALERT_LIMIT)
+  const hidden = alerts.length - shown.length
+  return (
+    <div className="cf-alerts" role="alert" aria-label={t('alert.aria')}>
+      {shown.map(alert => {
+        const color = ALERT_SEVERITY_COLOR[alert.severity]
+        // One chip: the stage the alert is about, or the role when it names none.
+        const chip = alert.stage ?? alert.role
+        return (
+          <div key={alert.id} className="cf-alert" style={{ color, borderColor: wash(color, 40), background: wash(color, 12) }}>
+            <span className="cf-alert-title">{alert.title}</span>
+            {alert.detail ? <span className="cf-alert-detail cf-mono">{alert.detail}</span> : null}
+            {alert.next ? <span className="cf-alert-next">{`→ ${alert.next}`}</span> : null}
+            {chip ? <span className="cf-alert-chip cf-mono">{chip}</span> : null}
+          </div>
+        )
+      })}
+      {hidden > 0 ? <div className="cf-alert-more cf-mono">{t('alert.more', { count: hidden })}</div> : null}
+    </div>
+  )
+}
+
 /* ------------------------------------------------------------- panel body */
 
 /** Props of {@link FactoryCockpitBody}: pure data in, markup out. */
@@ -436,8 +489,9 @@ export interface FactoryCockpitBodyProps {
  * against a fixture without a host (offline verification, story-style specs).
  *
  * @param props - translation seat, snapshot, clock, and its completeness.
- * @returns the ROSTER / PIPELINE + WORK OUTPUT / detail-tabs grid, or the
- *   "waiting for the full snapshot" notice while only a summary is known.
+ * @returns the alert strip (when the snapshot carries any) above the ROSTER /
+ *   PIPELINE + WORK OUTPUT / detail-tabs grid, or the "waiting for the full
+ *   snapshot" notice while only a summary is known.
  */
 export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpitBodyProps): ReactNode {
   const stats = aggregate(snapshot, now)
@@ -473,7 +527,10 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
   const progressColor = snapshot.phase === 'delivered' ? TOKEN.success : TOKEN.brand
   const liveWork = selected ? PULSING_MEMBER_STATUS[selected.status] : false
 
-  return (
+  // The three columns are hoisted into a local so the alert strip can be their
+  // preceding sibling — a full-width flex child of `.cf-root`, not a fourth grid
+  // item — without reindenting the grid itself.
+  const columns = (
     <div className="cf-body">
       {/* ------------------------------------------------------------ left */}
       <aside className="cf-col cf-left" aria-label={t('aria.roster')}>
@@ -764,6 +821,16 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
       </aside>
     </div>
   )
+
+  return (
+    <>
+      {/* Above the columns and full width: the panel's only channel for telling
+          someone that the pipeline is waiting on them. `AlertStrip` renders
+          nothing at all when the snapshot carries no alerts. */}
+      <AlertStrip t={t} alerts={snapshot.alerts} />
+      {columns}
+    </>
+  )
 }
 
 /* ----------------------------------------------------------------- header */
@@ -829,6 +896,13 @@ export function FactoryCockpitHeader({
   const phaseColor = snapshot ? PHASE_COLOR[snapshot.phase] : TOKEN.idle
   const linkColor = LINK_COLOR[feed.status]
   const progress = stats?.overall ?? 0
+  // What is blocking the pipeline, against everything waiting on a human. The
+  // badge counts the blocking ones when there are any — that is the number that
+  // means "nothing moves without you" — and the total otherwise.
+  const alerts: readonly SnapshotAlert[] = snapshot?.alerts ?? []
+  const actions = alerts.filter(alert => alert.severity === 'action').length
+  const alertColor = actions > 0 ? TOKEN.error : TOKEN.warn
+  const firstAlert = alerts[0]
   return (
     <header className="cf-header">
       <div className="cf-brand">
@@ -848,6 +922,19 @@ export function FactoryCockpitHeader({
         <Led color={linkColor} pulse={feed.status === 'connecting' || feed.status === 'stale'} />
         {t(`header.link.${feed.status}`)}
       </span>
+
+      {/* Same shape as the phase badge next door — the severity token, a 40%
+          wash of it for the border — plus a 12% wash of it as a background, so
+          it reads as the loudest chip in the row. Absent when nothing is owed. */}
+      {firstAlert ? (
+        <span
+          className="cf-badge cf-mono"
+          style={{ color: alertColor, borderColor: wash(alertColor, 40), background: wash(alertColor, 12) }}
+          title={t('alert.badgeTitle', { title: firstAlert.title, next: firstAlert.next })}
+        >
+          {t('alert.badge', { count: actions > 0 ? actions : alerts.length })}
+        </span>
+      ) : null}
 
       <span
         className="cf-chip cf-mono"

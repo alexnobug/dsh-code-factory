@@ -20,7 +20,7 @@
  * @module dsh-code-factory/client/styles
  */
 
-import type { FactoryPhase, MemberStatus, MessageKind, StageStatus } from '../shared/types.js'
+import type { AlertSeverity, FactoryPhase, MemberStatus, MessageKind, StageStatus } from '../shared/types.js'
 import type { FactoryLinkStatus } from './api.js'
 
 /* ---------------------------------------------------------------- tokens */
@@ -111,6 +111,12 @@ export const LINK_COLOR: Readonly<Record<FactoryLinkStatus, string>> = {
   live: TOKEN.success,
   stale: TOKEN.warn,
   error: TOKEN.error,
+}
+
+/** Alert severity → semantic token: `action` is the danger colour, `attention` the warning colour. */
+export const ALERT_SEVERITY_COLOR: Readonly<Record<AlertSeverity, string>> = {
+  action: TOKEN.error,
+  attention: TOKEN.warn,
 }
 
 /* -------------------------------------------------- role classification */
@@ -238,6 +244,24 @@ export const FACTORY_CSS = `
   color:${TOKEN.brand};font-size:10px;letter-spacing:.08em;
 }
 .cf-linkish:hover{text-decoration:underline}
+
+/* ---------------------------------------------------------------- alerts */
+.cf-alerts{
+  flex:none;display:flex;flex-direction:column;gap:4px;
+  padding:7px 14px;border-bottom:1px solid ${TOKEN.borderL1};background:${TOKEN.bgLayer1};
+}
+.cf-alert{
+  display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;
+  padding:4px 8px;border-radius:4px;border:1px solid;border-left-width:3px;
+}
+.cf-alert-title{font-size:11px;font-weight:700}
+.cf-alert-detail{font-size:10px;color:${TOKEN.labelSecondary}}
+.cf-alert-next{font-size:10px;color:${TOKEN.labelPrimary}}
+.cf-alert-chip{
+  display:inline-flex;align-items:center;gap:4px;padding:1px 5px;border-radius:3px;
+  border:1px solid ${TOKEN.borderL2};font-size:9px;white-space:nowrap;color:${TOKEN.labelSecondary};
+}
+.cf-alert-more{font-size:9px;color:${TOKEN.labelSecondary}}
 
 /* ------------------------------------------------------------------ body */
 .cf-body{

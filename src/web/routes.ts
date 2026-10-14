@@ -314,13 +314,50 @@ export function registerFactoryStateRoute(ctx: Context, options: FactoryStateRou
     }
   }
 
+  /**
+   * Alert ids already announced, so a one-second poll cannot spam the host log.
+   *
+   * An id is *removed* again once it stops alerting, so a condition that clears
+   * and comes back is announced again — the log stays a faithful record of "this
+   * factory needed attention", not "this factory needed attention once".
+   */
+  const announcedAlerts = new Set<string>()
+
+  /**
+   * Surface every actionable alert in the host log, exactly once per occurrence.
+   *
+   * Why here: the host exposes no notification API (`docs/limitations.md` §10),
+   * so `console.warn` — which the host captures — is the only channel that works
+   * even when nobody has the panel open. The panel banner reads the same list.
+   *
+   * @param snapshot - the payload the client is about to receive.
+   */
+  function reportNewAlerts(snapshot: FactorySnapshot): void {
+    const live = new Set<string>()
+    for (const alert of snapshot.alerts) {
+      if (alert.severity !== 'action') continue
+      live.add(alert.id)
+      if (announcedAlerts.has(alert.id)) continue
+      announcedAlerts.add(alert.id)
+      console.warn(
+        `[code-factory] 需要处理 · ${snapshot.name}（${snapshot.id}）· ${alert.title}`
+          + ` — ${alert.detail} → ${alert.next}`,
+      )
+    }
+    for (const id of [...announcedAlerts]) {
+      if (!live.has(id)) announcedAlerts.delete(id)
+    }
+  }
+
   /** Full snapshot for an existing record, including its side files. */
   const snapshotOf = async (store: FactoryStore, state: FactoryState): Promise<FactorySnapshot> => {
     const [artifacts, feed] = await Promise.all([
       store.listArtifacts(state.id),
       store.readAllMessages(state.id, { limit: feedLimit }),
     ])
-    return buildFactorySnapshot(state, { artifacts, feed, feedLimit })
+    const snapshot = buildFactorySnapshot(state, { artifacts, feed, feedLimit })
+    reportNewAlerts(snapshot)
+    return snapshot
   }
 
   /** `?id=` — the exact factory, searched across every known workspace. */
