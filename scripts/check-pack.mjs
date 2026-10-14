@@ -246,14 +246,69 @@ for (const field of ['name', 'version', 'main', 'types', 'exports', 'files', 'ds
   const b = JSON.stringify(packedPkg[field] ?? null)
   if (a !== b) fail('package.json', `\`${field}\` changed while packing`, 'do not let npm rewrite the release contract')
 }
-if (pkg.version === '0.1.0') {
-  notes.push('version is still the unreleased 0.1.0 - bump it before publishing, then tag the commit the tarball was built from')
-}
-
-/* --------------------------------------------------------------------- report */
+/* 7. the artifact must trace to a commit (B6) */
 
 const size = statSync(tarball).size
 const digest = sha256(tarball)
+
+const noteRel = posix.join('release-notes', `${pkg.version}.md`)
+const notePath = join(repoRoot, noteRel)
+
+/** Run git and return trimmed stdout, or null when git is unavailable/fails. */
+const gitOrNull = (...argv) => {
+  try {
+    return execFileSync('git', argv, {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+  } catch {
+    return null
+  }
+}
+
+const head = gitOrNull('rev-parse', 'HEAD')
+const exactTag = gitOrNull('describe', '--tags', '--exact-match', 'HEAD')
+
+if (!existsSync(notePath)) {
+  notes.push(
+    `no ${noteRel}: ${pkg.name}@${pkg.version} is not a release yet. To release it, write ${noteRel} recording the sha256 printed below, commit it, then \`git tag v${pkg.version}\`.`,
+  )
+} else {
+  const noteText = readFileSync(notePath, 'utf8')
+  const declaredSha = /\bsha256\b[^0-9a-f]{0,24}([0-9a-f]{64})/i.exec(noteText)
+  if (declaredSha === null) {
+    fail(noteRel, 'does not record the artifact sha256', `add \`sha256 ${digest}\` to ${noteRel}`)
+  } else if (declaredSha[1].toLowerCase() !== digest) {
+    fail(
+      noteRel,
+      `records sha256 ${declaredSha[1].slice(0, 12)}... but this tree packs to ${digest.slice(0, 12)}...`,
+      `the note describes a different artifact - update ${noteRel} to the sha256 printed below and re-tag v${pkg.version}, or bump the version`,
+    )
+  }
+  if (exactTag === null) {
+    notes.push(
+      `HEAD (${head?.slice(0, 12) ?? 'unknown'}) is not tagged: \`git tag v${pkg.version}\` the commit that carries ${noteRel}, so the artifact traces to a commit`,
+    )
+  } else if (exactTag !== `v${pkg.version}`) {
+    fail(
+      'git tag',
+      `HEAD is tagged ${exactTag} but package.json declares ${pkg.version}`,
+      `tag the release commit \`v${pkg.version}\`, or set package.json's version to match the tag`,
+    )
+  } else {
+    const declaredCommit = /\bcommit\b[^0-9a-f]{0,24}([0-9a-f]{7,40})/i.exec(noteText)
+    if (declaredCommit !== null && head !== null && !head.startsWith(declaredCommit[1])) {
+      fail(
+        noteRel,
+        `records commit ${declaredCommit[1]} but HEAD is ${head.slice(0, 12)}`,
+        'the note points at a different commit - correct it, or move the tag to that commit',
+      )
+    }
+  }
+}
+
+/* --------------------------------------------------------------------- report */
 
 line('check-pack: release artifact gate')
 if (SCRIPTS_IGNORED) {

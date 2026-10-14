@@ -412,6 +412,9 @@ const checks = [
       }
       const problems = []
       if (compat.name !== pkg.name) problems.push(`name "${compat.name}" != "${pkg.name}"`)
+      if (compat.version !== pkg.version) {
+        problems.push(`version "${compat.version}" != package.json "${pkg.version}" - bump both together`)
+      }
       if (!compat.dsh?.target) problems.push('no dsh.target')
       if (!compat.packages || Object.keys(compat.packages).length === 0) problems.push('no packages listed')
       const ok = problems.length === 0

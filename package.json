@@ -1,6 +1,6 @@
 {
   "name": "dsh-code-factory",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Code Factory for DeepSeek Harness: an opinionated software-team pipeline (role registry / task router / stage gates / DoD) driving durable sub-agent members, with a full-width cockpit panel in the Web GUI",
   "license": "MIT",
   "author": "alex_bug",
