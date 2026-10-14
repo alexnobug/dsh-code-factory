@@ -480,8 +480,8 @@ node scripts/check-docs.mjs
 - `DOD_ITEMS.length === 7`，其中恰好 1 条 `securityOnly`。
 
 > 上面的不变量**已经进了仓库里的离线验证**：`node scripts/verify.mjs`（等价于 `pnpm verify`）以
-> 编译产物 `lib/domain` + `lib/store` + `lib/runtime` 为被测对象，跑 102 项检查 —— A 区路由组队、B 区流水线完整性
+> 编译产物 `lib/domain` + `lib/store` + `lib/runtime` 为被测对象，跑 103 项检查 —— A 区路由组队、B 区流水线完整性
 > （`failGoto` 回退、角色已注册、每阶段 `maxRounds`、门禁参数、阶段 staffing）、C 区门禁判定、
 > D 区 DoD 七条、E 区 store 往返、F 区锁解除与串行化、G 区 harness 自检、H 区 stranded attempt 恢复
-> 与执行者三态判据、I 区 planner 决策一致性（含随包发布的假宿主模型）。本次实测 **102/102 绿、exit 0**；
+> 与执行者三态判据、I 区 planner 决策一致性（含随包发布的假宿主模型）。本次实测 **103/103 绿、exit 0**；
 > 本文档的表格一致性由仓库里的 `node scripts/check-docs.mjs` 核对（逐字段比对 + 所有文档数字对照工具实测）。

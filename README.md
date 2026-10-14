@@ -69,7 +69,7 @@ carries the default config below.
 pnpm install
 pnpm typecheck      # tsc -p tsconfig.json --noEmit  &&  tsc -p tsconfig.client.json --noEmit
 pnpm build          # host: tsc → lib/   client: tsc → lib/client/ → tsdown → lib/client.js
-pnpm verify         # L1 offline self-check: scripts/verify.mjs (102 checks, 10 sections)
+pnpm verify         # L1 offline self-check: scripts/verify.mjs (103 checks, 11 sections)
 pnpm run doctor:install   # installation doctor: scripts/doctor.mjs (9 checks)
 ```
 
@@ -81,7 +81,7 @@ Measured on this refresh (re-run the commands to re-check):
 
 | Command | Result | Notes |
 |---|---|---|
-| `node scripts/verify.mjs` | ✅ exit 0 — 102/102 green (A–J: routing / pipeline / gates / DoD / store / lock / harness / stranded recovery / planner decisions / actionable alerts) | Subject under test is the compiled `lib/domain` + `lib/store`; offline, no host, no network |
+| `node scripts/verify.mjs` | ✅ exit 0 — 103/103 green (A–J: routing / pipeline / gates / DoD / store / lock / harness / stranded recovery / planner decisions / actionable alerts) | Subject under test is the compiled `lib/domain` + `lib/store`; offline, no host, no network |
 | `pnpm run drill:engine` | ✅ exit 0 — `SUCCESS: engine drill — 16/16 stages passed` | Drives every advertised tool handler through the real exported functions in throwaway workspaces; **fails if a stage calls nothing**, if fewer than twelve distinct handlers ran, or if fewer than sixty assertions were evaluated |
 | `pnpm run drill:gates` | ✅ exit 0 — `SUCCESS: gates drill — 9/9 stages passed` | Real child processes and a real temporary git repository; proves a true exit code reaches the verdict and that the runner never invents one |
 | `pnpm run smoke:load` | ✅ exit 0 — `SUCCESS: load smoke — 6/6 stages passed` | Mounts this repository into a **throwaway `DSH_HOME`** through the real plugin manager and asserts every factory tool name appears in the host's live tool registry. Then packs the real `.tgz` and installs **that** into a second throwaway profile, asserting it materialises as a copy rather than a link back into this checkout. `~/.dsh` is read, never written |
@@ -161,7 +161,7 @@ src/
   prompt/           captain protocol + member brief                (landed, wired at order 118)
   web/              HTTP status route + snapshot projection        (landed; skipped without a webServer)
   client/           cockpit panel (browser half)                   (landed → lib/client.js)
-scripts/            verify.mjs (L1 offline, 102 checks) · doctor.mjs (9 install checks) · check-docs.mjs (doc numbers)
+scripts/            verify.mjs (L1 offline, 103 checks) · doctor.mjs (9 install checks) · check-docs.mjs (doc numbers)
 docs/               API contract, role/pipeline spec, architecture, E2E acceptance
 ```
 
@@ -190,11 +190,11 @@ docs/               API contract, role/pipeline spec, architecture, E2E acceptan
   stack assumptions (and are never model-chosen), and custom session events must never be written.
 - **`src/domain/` is bundled into the browser half**, so nothing host-side may leak into it.
 - **Status (as of this refresh, t29).** Everything is landed and wired: the domain layer
-  (`src/domain/`, 8 modules / 3154 lines), the store (`src/store/`, 5 modules / 3673 lines), the member
+  (`src/domain/`, 8 modules / 3154 lines), the store (`src/store/`, 5 modules / 3714 lines), the member
   runtime (`src/runtime/`) and gate runner, the tool surface + host entry (`src/tools/` + `src/index.ts`,
   15 `factory_*` tools), the prompt section (`src/prompt/`, 3 modules, wired at order 118), the HTTP state
   route (`src/web/`, 2 modules), the cockpit client (`src/client/`, 5 modules → `lib/client.js`) and the
-  `/factory` command. Verification: `pnpm build` exit 0, `node scripts/verify.mjs` 102/102, `pnpm run
+  `/factory` command. Verification: `pnpm build` exit 0, `node scripts/verify.mjs` 103/103, `pnpm run
   doctor:install` 9/9, `node scripts/check-docs.mjs` (every number in these docs). Multi-process
   coordination is now enforced too: every state mutation takes a lock file under `<root>/.locks/`, so a
   second host on the same workspace waits (and is told who it is waiting for) instead of silently

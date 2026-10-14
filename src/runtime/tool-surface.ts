@@ -48,6 +48,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
 
+import { logLine } from '../tools/context.js'
+import { describeError } from './compat.js'
+
 /* ------------------------------------------------------------------ names */
 
 /**
@@ -196,9 +199,12 @@ export function probeToolSurface(ctx: Context, agent?: Agent): ToolSurfaceProbe 
     try {
       const names = runtime.view.call(runtime, scope)?.restrictableNames
       restrictable = names instanceof Set ? (names as ReadonlySet<string>) : undefined
-    } catch {
+    } catch (error) {
       // A composition that reshaped `view` must not break spawning: fall back to
-      // the per-name `tools.get()` check below.
+      // the per-name `tools.get()` check below. Reported because, with the view
+      // gone, names that are restrictable but not `get`-able are silently dropped
+      // from the member's surface — indistinguishable from "no view here".
+      logLine(ctx, 'warn', `tools.view probe failed; falling back to per-name tools.get(): ${describeError(error)}`)
       restrictable = undefined
     }
   }
@@ -208,12 +214,20 @@ export function probeToolSurface(ctx: Context, agent?: Agent): ToolSurfaceProbe 
   // "really registered". A name that fails this check is dropped from the
   // filter instead of being forwarded to `tools.restrict()`, which rejects an
   // unknown name with a hard error that would abort the spawn.
+  let getFailureReported = false
   const isRegistered = (name: string): boolean => {
     if (restrictable?.has(name) === true) return true
     if (typeof runtime?.get !== 'function') return false
     try {
       return runtime.get.call(runtime, name) !== undefined
-    } catch {
+    } catch (error) {
+      // `false` means "not registered" and the name is dropped from the filter.
+      // A throwing `get` reaches the same answer for a different reason, so say
+      // which one it was — once per probe, not once per candidate name.
+      if (!getFailureReported) {
+        getFailureReported = true
+        logLine(ctx, 'warn', `tools.get("${name}") threw; treating the name as unregistered: ${describeError(error)}`)
+      }
       return false
     }
   }

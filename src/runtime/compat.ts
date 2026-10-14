@@ -40,6 +40,8 @@ import type { SubagentCatalogEntry, SubagentProvider } from '@deepseek-ai/dsh-su
 import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
 
+import { logLine } from '../tools/context.js'
+
 /* ---------------------------------------------------------- message source */
 
 /**
@@ -268,12 +270,17 @@ export interface MemberChildRow {
  * @param runtime - `ctx.subagents`.
  * @param parentSessionId - the captain's session id.
  * @param signal - optional cancellation.
+ * @param onReadError - optional sink for *why* the catalog could not be read.
+ *   The `undefined` return already tells the caller "unreadable" (it becomes
+ *   `catalogReadable: false`); without this sink the reason is lost, which is the
+ *   difference between "the harness has no catalog" and "reading it threw".
  * @returns the rows, or `undefined` when the catalog could not be read at all.
  */
 export async function listMemberChildren(
   runtime: Context['subagents'],
   parentSessionId: string,
   signal?: AbortSignal,
+  onReadError?: (detail: string) => void,
 ): Promise<readonly MemberChildRow[] | undefined> {
   if (typeof runtime.listChildren !== 'function') return undefined
   try {
@@ -288,7 +295,8 @@ export async function listMemberChildren(
         createdAt: typeof entry.createdAt === 'number' ? entry.createdAt : undefined,
       }
     })
-  } catch {
+  } catch (error) {
+    onReadError?.(`subagent catalog read failed for session ${parentSessionId}: ${describeError(error)}`)
     return undefined
   }
 }
@@ -412,6 +420,13 @@ export interface MemberDelegationGuardOptions {
   readonly memberDepth?: number
   /** Optional observer for a refused delegation (feed / session event). */
   readonly onRefused?: (info: { readonly parentDepth: number; readonly call: string }) => void
+  /**
+   * Optional observer for a delegation call whose parent depth could not be read.
+   * The guard still stands down (that is the only safe answer), but a depth probe
+   * that throws is precisely the call the depth budget exists to bound, so it is
+   * reported instead of vanishing.
+   */
+  readonly onProbeError?: (info: { readonly call: string; readonly reason: string }) => void
 }
 
 /** One guarded runtime method. */
@@ -474,7 +489,11 @@ export function installMemberDelegationGuard(
       if (parent !== undefined && parent !== null) {
         try {
           depth = delegationDepthOf(parent as Agent)
-        } catch {
+        } catch (error) {
+          // Unreadable depth means "cannot prove this call is inside the factory",
+          // so the guard lets it through — but that is exactly the delegation the
+          // depth budget exists to bound, and it must not disappear without trace.
+          options.onProbeError?.({ call: key, reason: describeError(error) })
           depth = undefined
         }
       }
@@ -535,7 +554,11 @@ export function lookupProvider(ctx: Context, name: string): SubagentProvider | u
   if (runtime === undefined || runtime === null || typeof runtime.getProvider !== 'function') return undefined
   try {
     return runtime.getProvider(name)
-  } catch {
+  } catch (error) {
+    // `undefined` says "no such provider" to every caller — and `provider-guard`
+    // turns that into the refusal message "没有名叫 … 的 provider / 当前已注册:
+    // （无）", which would be asserting something the registry refused to answer.
+    logLine(ctx, 'warn', `subagent provider lookup failed for "${name}": ${describeError(error)}`)
     return undefined
   }
 }
@@ -551,7 +574,10 @@ export function listProviderNames(ctx: Context): readonly string[] {
   if (runtime === undefined || runtime === null || typeof runtime.list !== 'function') return []
   try {
     return runtime.list()
-  } catch {
+  } catch (error) {
+    // An empty list reaches the captain as "当前已注册: （无）" — a claim about the
+    // composition. A registry that threw did not make that claim.
+    logLine(ctx, 'warn', `listing subagent providers failed: ${describeError(error)}`)
     return []
   }
 }

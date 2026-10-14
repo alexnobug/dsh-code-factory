@@ -169,8 +169,12 @@
 | 工厂是**归档而非删除**（`archive/<id>/`），误删可从归档找回 | `src/store/store.ts`（archive/remove 行为由 `scripts/verify.mjs` 的 E 区覆盖） |
 | 模型自述不算证据：门禁与 DoD 只认真实文件与真实退出码 | `src/domain/gates.ts` / `src/domain/dod.ts`；[roles-and-pipelines.md](roles-and-pipelines.md) §5.7 |
 | **告警的天花板是"面板 + 宿主警告日志"：宿主没有通知类 API** | 已用 `cordis_inspect_list` + Inspect 查询核实：host Service 目录里**没有** notification / toast / 桌面通知 / 外发 webhook 服务（最接近的 `webhookRuntime` 只处理**入站**投递）。因此 `escalate` / `await_approval` / 成员 `spawnError` 的主动告警只能落在两处：面板顶部告警条（`SnapshotAlert`，`src/domain/alerts.ts` 纯派生）与 `console.warn`。**没有**桌面通知、邮件或对外 webhook —— 不要把它当成"已具备通知能力" |
+| **插件不写自己的日志文件**：`ctx.logger.*` 落到哪里由宿主决定，插件读不回来 —— 所以「事后取证」不靠日志，靠**结构化状态本身** | 一个工厂的全部可复核记录都在它的状态目录里，且都是真实文件、可直接 grep：`.agent-teams/<id>/factory.json`（`feed` 最近消息、`dispatchAttempts` 派发账本、每阶段的 `lastGate` 判定与 `notes`、`dod` 各项结果）、`inbox/<role>.jsonl`（每次派发 / 打回 / 回报的原文）、`artifacts.json`（阶段交接工件）、`archive/<id>/`（归档而非删除）。这与「磁盘才是真相源」是同一条设计：**再写一份文本日志只会多出一个会跟状态分叉的真相源**。面板降级的原因走 `console.warn`（`src/web/routes.ts`），不写盘 |
 | source map **随包发布**（此后不再有必然 404） | `files` 收录 `lib/**/*.map`；`scripts/check-pack.mjs` 第 4b 段强制两件事：每个已发布 `.js` 里的 `sourceMappingURL` 必须能在 tarball 内解析，且任何 `.map` 的 `sources`/`sourceRoot`/`file` 不得出现构建机绝对路径。代价是 tarball 约 +105 KB |
 | 冷重启后**不再有 30 分钟停滞**：派发账本落盘 | `FactoryState.dispatchAttempts`（`src/shared/types.ts`）随 `factory.json` 持久化；`src/runtime/scheduler.ts` 从状态读账本，不再用进程内 `Map` |
+| 类型严格度是**量过的取舍**，不是漏配：`noUncheckedIndexedAccess` **已开启**（实测 8 处错误，全部修掉）；`exactOptionalPropertyTypes` 仍关闭（实测 19 处错误） | `tsconfig.json:17-18`；复核命令 `npx tsc -p tsconfig.json --noEmit --noUncheckedIndexedAccess`（0 错误）与 `--exactOptionalPropertyTypes`（19 错误） |
+| 安装态**可以自检**：包内有一个独立的诊断入口，不需要开发树 | `package.json` 的 `bin`（`dsh-code-factory-doctor` → `scripts/doctor.mjs`）与 `files`（`scripts/doctor.mjs`、`scripts/profile-backup.mjs`）；`scripts/check-pack.mjs` 的 `REQUIRED` 强制它必须在 tarball 里。开发侧工具（`verify.mjs` / `check-docs.mjs`）**不随包发布**，这是有意的 |
+| 中英混用有一条**成文规则**（doc-comment 英文、面向用户/LLM 的串中文；服务端不得产出可直接展示的界面文案），并且写明了这条线**哪一半靠类型系统守、哪一半只能靠评审** | [conventions.md](conventions.md) §1–§2；面板侧键集一致性由 `CodeFactoryLocaleKey` 类型保证，不需要额外脚本 |
 
 ---
 

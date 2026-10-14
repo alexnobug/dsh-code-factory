@@ -21,15 +21,36 @@ pnpm build          # tsc x2 + tsdown + check-bundle
 ## 1. 门禁必须全绿
 
 ```bash
-pnpm verify         # 离线 L1 一致性（67 项）
-pnpm doctor:install # 安装自检（9 项）
-pnpm check:docs     # 文档与代码/工具一致（86 条规则）
-pnpm test:self      # 门禁自身的变异测试（check-docs）
-pnpm test:self:pack # 门禁自身的变异测试（check-pack）
+pnpm release:check
 ```
+
+**一条命令，全部离线门禁。** 这里**故意不再抄一遍**它包含哪些步骤、每步有几项断言 ——
+抄一遍就会过期一次，而这份文档此前正是这么烂掉的（它曾经写着「verify 67 项」）。唯一真源是
+`package.json` 的 `release:check`，而 `pnpm run check:ci` 会强制它和
+`.github/workflows/ci.yml` 的步骤**逐条对齐**：链条里多一步、少一步，或者顺序不一致，
+`check:ci` 立刻变红。每一步各自有几项断言，看它自己的输出。
 
 任何一条红都不要往下走。`test:self*` 是**对门禁本身**的测试：它故意把规则改坏，
 要求门禁确实变红 —— 一个不会红的门禁不算门禁。
+
+```bash
+pnpm doctor:install # 安装自检：插件是否真的能被宿主认出
+```
+
+### 1.1 有一条门禁**故意不在** `release:check` 里
+
+`pnpm smoke:load` 要求 PATH 上有 `dsh`：它真的把插件装进一个临时 profile 再卸掉，
+观察 39 个工具的注册面。CI runner 上没有 `dsh`，所以它进不了 `release:check`
+（`check:ci` 会立刻判链条不一致）。
+
+**发布时在拥有宿主的机器上跑这条**——它就是 `release:check` 后面接上冒烟：
+
+```bash
+pnpm release:publish   # = release:check && smoke:load
+```
+
+把它的结果当作发布的一部分来对待：它是唯一一条真正回答「装得上吗」的检查，
+`doctor` 回答的是「装上的那一份对不对」。
 
 ## 2. 同步版本号
 
@@ -77,7 +98,7 @@ record this in the release note: dsh-code-factory-<version>.tgz sha256 <64 位�
 git add -A
 git commit -m "release: v<version>"
 git tag v<version>
-pnpm release:check   # build + verify + doctor + check:docs + check:pack
+pnpm release:check   # 见 §1
 ```
 
 **标签打在承载发布说明的那个提交上** —— 这是「产物 → 提交」这条链的最后一环，

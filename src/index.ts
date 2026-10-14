@@ -218,6 +218,15 @@ export function apply(ctx: Context, config: Config): void {
             /* diagnostics must never break dispatch */
           }
         },
+        onProbeError: (info) => {
+          try {
+            ctx.logger.warn(
+              `[code-factory] 成员委派深度探测失败（via ${info.call}），本次不作拦截仅记录: ${info.reason}`,
+            )
+          } catch {
+            /* diagnostics must never break dispatch */
+          }
+        },
       }),
     'code-factory: member delegation guard',
   )

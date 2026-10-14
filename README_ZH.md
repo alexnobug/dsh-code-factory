@@ -62,7 +62,7 @@ bundle patch 见 [cordis.patch.yml](cordis.patch.yml)：它把插件挂为 `dsh-
 pnpm install
 pnpm typecheck      # tsc -p tsconfig.json --noEmit  &&  tsc -p tsconfig.client.json --noEmit
 pnpm build          # host：tsc → lib/    client：tsc → lib/client/ → tsdown → lib/client.js
-pnpm verify         # L1 离线自检：scripts/verify.mjs（102 项检查，10 个分区）
+pnpm verify         # L1 离线自检：scripts/verify.mjs（103 项检查，11 个分区）
 pnpm run doctor:install   # 安装自检：scripts/doctor.mjs（9 项检查）
 ```
 
@@ -74,7 +74,7 @@ pnpm run doctor:install   # 安装自检：scripts/doctor.mjs（9 项检查）
 
 | 命令 | 本次实测 | 说明 |
 |---|---|---|
-| `node scripts/verify.mjs` | ✅ exit 0，102/102 绿（A–J：路由 / 流水线 / 门禁 / DoD / store / lock / harness / stranded 恢复 / planner 决策 / 可执行告警） | 被测对象是编译产物 `lib/domain` + `lib/store`；离线、无 host、无网络 |
+| `node scripts/verify.mjs` | ✅ exit 0，103/103 绿（A–J：路由 / 流水线 / 门禁 / DoD / store / lock / harness / stranded 恢复 / planner 决策 / 可执行告警） | 被测对象是编译产物 `lib/domain` + `lib/store`；离线、无 host、无网络 |
 | `pnpm run drill:engine` | ✅ exit 0 — `SUCCESS: engine drill — 16/16 stages passed` | 在一次性工作区里通过真实导出函数驱动每一个已公布的工具处理器；**某个阶段一个处理器都没调到就判失败**，少于十二个不同处理器或少于六十条断言同样判失败 |
 | `pnpm run drill:gates` | ✅ exit 0 — `SUCCESS: gates drill — 9/9 stages passed` | 真实子进程 + 真实临时 git 仓库；证明真实退出码会走到判决，且 runner 绝不自己发明判决 |
 | `pnpm run smoke:load` | ✅ exit 0 — `SUCCESS: load smoke — 6/6 stages passed` | 在**一次性 `DSH_HOME`** 里通过真实插件管理器把本仓库装进去，并断言每个工厂工具名都出现在宿主**活的**工具注册表里；随后 `npm pack` 出真正的 `.tgz`，把**那个产物**装进第二个一次性 profile，断言它是实体化拷贝而不是指回本仓库的链接；`~/.dsh` 只读不写 |
@@ -152,7 +152,7 @@ src/
   prompt/           队长协议段落 + 成员简报渲染                     （已落地，order 118 已接线）
   web/              HTTP 状态路由 + 快照投影                       （已落地；无 webServer 时不注册）
   client/           驾驶舱面板（浏览器半部）                        （已落地 → lib/client.js）
-scripts/            verify.mjs（L1 离线，102 项检查）· doctor.mjs（9 项安装自检）· check-docs.mjs（文档数字）
+scripts/            verify.mjs（L1 离线，103 项检查）· doctor.mjs（9 项安装自检）· check-docs.mjs（文档数字）
 docs/               API 契约、角色与流水线规格、架构说明、E2E 验收规程
 ```
 
@@ -177,10 +177,10 @@ docs/               API 契约、角色与流水线规格、架构说明、E2E �
   （且绝不接受模型指定）、以及**禁止写自定义会话事件**。
 - **`src/domain/` 会被打进浏览器产物**：领域层不允许有任何 host 侧依赖。
 - **当前状态（截至本次刷新 t29）**：**全部已落地并接线** —— 领域层（`src/domain/`，8 模块 / 3154 行）、
-  持久层（`src/store/`，5 模块 / 3673 行）、成员运行时与门禁执行器（`src/runtime/`）、工具面 + 宿主入口
+  持久层（`src/store/`，5 模块 / 3714 行）、成员运行时与门禁执行器（`src/runtime/`）、工具面 + 宿主入口
   （`src/tools/` + `src/index.ts`，15 个 `factory_*` 工具）、提示词段落（`src/prompt/`，3 模块，order 118 已接线）、
   HTTP 状态路由（`src/web/`，2 模块）、驾驶舱客户端（`src/client/`，5 模块 → `lib/client.js`）、`/factory` 命令
-  （`src/command.ts`）。验证：`pnpm build` exit 0、`node scripts/verify.mjs` 102/102、`pnpm run doctor:install` 9/9、
+  （`src/command.ts`）。验证：`pnpm build` exit 0、`node scripts/verify.mjs` 103/103、`pnpm run doctor:install` 9/9、
   `node scripts/check-docs.mjs`（这些文档里的每个数字）。**多进程协调也已落地**：每次状态修改都会在
   `<root>/.locks/` 下取一个锁文件，第二个宿主在同一工作区上会等待（并能看到自己在等谁），而不是静默覆盖。
   操作者手册已落地：[docs/usage.md](docs/usage.md)（两阶段协议 / 15 个工具 / 状态模型 / 五类门禁 / 打回循环 /

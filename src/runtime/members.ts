@@ -50,6 +50,7 @@ import { renderMemberBrief, renderStageDispatch } from '../prompt/member-brief.j
 import type { MemberDispatchFocus } from '../prompt/member-brief.js'
 import { runDetachedFromFactoryLocks } from '../store/lock.js'
 import { transitionMember } from '../store/state.js'
+import { logLine } from '../tools/context.js'
 import {
   asSessionId,
   deliverToMember,
@@ -232,7 +233,13 @@ function lookupAgent(ctx: Context, sessionId: string): Agent | undefined {
   if (agents === undefined || typeof agents.get !== 'function') return undefined
   try {
     return agents.get.call(agents, sessionId)
-  } catch {
+  } catch (error) {
+    // A registry that throws is not the same fact as "this session is gone".
+    // `memberLiveness` maps `undefined` to `{ live: false, status: 'ready' }`, so
+    // a silent swallow here would let the planner call a resident member cold (or
+    // strand a live one) while claiming it knows. Report it, keep the documented
+    // absent fallback: the caller must not gain a new failure mode.
+    logLine(ctx, 'warn', `agent registry lookup failed for session ${sessionId}: ${describeError(error)}`)
     return undefined
   }
 }
@@ -576,7 +583,9 @@ export async function reconcileMembers(
   readonly missingFromCatalog: readonly string[]
   readonly orphanRows: readonly string[]
 }> {
-  const rows = await listMemberChildren(ctx.subagents, parentSessionId, signal)
+  const rows = await listMemberChildren(ctx.subagents, parentSessionId, signal, (detail) => {
+    logLine(ctx, 'warn', detail)
+  })
   const recorded = state.members
     .map((member) => member.sessionId)
     .filter((id): id is string => typeof id === 'string' && id.length > 0)

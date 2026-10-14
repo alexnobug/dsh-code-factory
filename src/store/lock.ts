@@ -51,12 +51,16 @@ import { FactoryError } from './state.js'
 export class FactoryLockReentryError extends FactoryError {
   /** The key that was requested twice. */
   readonly key: string
+  /** Human-readable identity of the subject, when the caller knew it. */
+  readonly subject: string | undefined
 
-  constructor(key: string) {
+  constructor(key: string, subject?: string) {
     super('lock_reentry', `withFactoryLock("${key}") was called from inside a task that already holds it; ` +
-      'nesting the same key deadlocks — restructure the call or drop the inner lock')
+      'nesting the same key deadlocks — restructure the call or drop the inner lock' +
+      (subject === undefined ? '' : `\n  subject: ${subject}`))
     this.name = 'FactoryLockReentryError'
     this.key = key
+    this.subject = subject
   }
 }
 
@@ -68,17 +72,21 @@ export class FactoryLockTimeoutError extends FactoryError {
   readonly timeoutMs: number
   /** How many tasks were queued or running under `key` when we gave up. */
   readonly queueDepth: number
+  /** Human-readable identity of the subject, when the caller knew it. */
+  readonly subject: string | undefined
 
-  constructor(key: string, timeoutMs: number, queueDepth: number) {
+  constructor(key: string, timeoutMs: number, queueDepth: number, subject?: string) {
     super(
       'lock_timeout',
       `withFactoryLock("${key}") did not acquire the lock within ${timeoutMs}ms ` +
-        `(${queueDepth} task(s) were queued or running under it); the caller's task was dropped without running`,
+        `(${queueDepth} task(s) were queued or running under it); the caller's task was dropped without running` +
+        (subject === undefined ? '' : `\n  subject: ${subject}`),
     )
     this.name = 'FactoryLockTimeoutError'
     this.key = key
     this.timeoutMs = timeoutMs
     this.queueDepth = queueDepth
+    this.subject = subject
   }
 }
 
@@ -139,6 +147,17 @@ export interface FactoryLockOptions {
    * lock was acquired is ignored: it guards acquisition, not execution.
    */
   readonly timeoutMs?: number
+  /**
+   * Human-readable identity of whatever `key` stands for, woven into every error
+   * this lock raises (`工厂 9f3ac2d1`).
+   *
+   * The lock layer is deliberately generic — it only ever sees a key — so it
+   * cannot name the subject itself, and a maintainer reading
+   * `withFactoryLock("factory:9f3ac2d1")` had to decode a machine key to learn
+   * *which* factory stalled. Callers that know the subject pass it here; callers
+   * that do not get the key alone, which is still better than a guess.
+   */
+  readonly subject?: string
 }
 
 /** Normalise a lock key. Empty keys are rejected loudly (they would be shared state). */
@@ -213,7 +232,7 @@ export function withFactoryLock<T>(
   const normalized = normalizeFactoryLockKey(key)
 
   if (held.getStore()?.has(normalized) === true) {
-    return Promise.reject(new FactoryLockReentryError(normalized))
+    return Promise.reject(new FactoryLockReentryError(normalized, options.subject))
   }
 
   let entry = queues.get(normalized)
@@ -267,7 +286,7 @@ export function withFactoryLock<T>(
       // that is still going to complete.
       if (ownsLock) return
       abandoned = true
-      reject(new FactoryLockTimeoutError(normalized, timeoutMs, depthOnArrival))
+      reject(new FactoryLockTimeoutError(normalized, timeoutMs, depthOnArrival, options.subject))
     }, timeoutMs)
     // Never keep the host process alive just for a lock watchdog.
     ;(timer as unknown as { unref?: () => void }).unref?.()

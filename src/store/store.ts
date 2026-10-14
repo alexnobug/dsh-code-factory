@@ -653,7 +653,14 @@ export class FactoryStore {
           ...(this.fileLockOptions ?? {}),
           ...(options.onFileLockWait === undefined ? {} : { onWait: options.onFileLockWait }),
         }),
-      options.lockOptions ?? {},
+      {
+        ...(options.lockOptions ?? {}),
+        // `withLock` is the one frame that knows both the machine key and what it
+        // stands for, so it is the one frame that can answer the reviewer's
+        // "锁错误只带 key，不带人类可读的工厂身份" complaint (S2). An explicitly
+        // supplied `subject` still wins — a caller that knows more says more.
+        subject: options.lockOptions?.subject ?? `工厂 ${id}`,
+      },
     )
   }
 
@@ -1251,8 +1258,18 @@ export class FactoryStore {
       } catch (error) {
         // An inbox we cannot stat is kept (0 sorts last but is never dropped for
         // being unreadable) — losing messages to a permissions error would be
-        // exactly the silent failure this bound exists to avoid.
-        if (!isNotFound(error)) stamped.push({ key, mtimeMs: Number.POSITIVE_INFINITY })
+        // exactly the silent failure this bound exists to avoid. The failure is
+        // also reported, so "this inbox is unreadable" cannot be mistaken for
+        // "this inbox is empty" by whoever reads the store's warnings.
+        if (!isNotFound(error)) {
+          this.reportWarning(
+            onWarning ?? this.warningHandler,
+            'mailbox-unreadable',
+            `factory ${factoryId} inbox ${key} cannot be stat'ed: ${describeError(error)}`,
+            error,
+          )
+          stamped.push({ key, mtimeMs: Number.POSITIVE_INFINITY })
+        }
         continue
       }
       stamped.push({ key, mtimeMs })
@@ -1373,8 +1390,7 @@ export class FactoryStore {
     const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
     const raw = body.split(/\r?\n/)
     const entries: MailboxLine[] = []
-    for (let index = 0; index < raw.length; index += 1) {
-      const line = raw[index]
+    for (const [index, line] of raw.entries()) {
       // Blank lines (including the trailing newline of a healthy file) are not data.
       if (line.trim() === '') continue
       const lineNumber = index + 1
@@ -1588,8 +1604,14 @@ export class FactoryStore {
     const sizes = lines.map((line) => Buffer.byteLength(line, 'utf8') + 1)
     let total = sizes.reduce((sum, size) => sum + size, 0)
     let start = 0
-    while (total > MAILBOX_ARCHIVE_MAX_BYTES && start < lines.length - 1) {
-      total -= sizes[start]
+    // Drop whole lines from the front until the archive fits, keeping at least the
+    // newest line. Iterating `sizes` directly (rather than indexing it by `start`)
+    // keeps this branch-free under `noUncheckedIndexedAccess`: there is no slot the
+    // compiler has to take on trust.
+    for (const size of sizes) {
+      if (total <= MAILBOX_ARCHIVE_MAX_BYTES) break
+      if (start + 1 >= lines.length) break
+      total -= size
       start += 1
     }
     await this.writeText(archive, `${lines.slice(start).join('\n')}\n`)

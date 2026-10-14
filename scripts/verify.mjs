@@ -393,9 +393,16 @@ check('A1 the 12-job canonical registry self-audits clean', () => {
   const audit = D.validateRoleRegistry()
   assert.deepEqual(audit.errors, [], 'validateRoleRegistry reported errors')
   assert.equal(audit.ok, true)
-  assert.equal(D.CANONICAL_ROLE_COUNT, 12)
-  assert.equal(D.ROLE_IDS.length, 12, 'canonical roster is not 12 jobs')
-  assert.equal(new Set(D.ROLE_IDS).size, 12, 'duplicate canonical role id')
+  // M16: `assert.equal(D.CANONICAL_ROLE_COUNT, 12)` used to sit here. That is a
+  // tautology — the constant and this expectation get edited together, so the
+  // assertion cannot fail while the registry is wrong. The registry IS the truth;
+  // what verify owes is that the hand-written count agrees with it (the audit
+  // above enforces the same thing, and `ROLES.length` is the array in question).
+  // The *documented* number 12 lives on the documentation side instead:
+  // `check-docs` locks `roles count` in the README/spec headers and mirrors the
+  // 12×8 role table cell by cell against `lib/domain/roles.js`.
+  assert.equal(D.CANONICAL_ROLE_COUNT, D.ROLE_IDS.length, 'the exported count disagrees with the registry')
+  assert.equal(new Set(D.ROLE_IDS).size, D.ROLE_IDS.length, 'duplicate canonical role id')
   assert.equal(D.ROLE_IDS.filter((id) => D.isDevRoleId(id)).length > 0, true)
 })
 
@@ -655,7 +662,10 @@ check('B1 all five templates self-audit clean', () => {
   const audit = D.validateAllPipelines()
   assert.deepEqual(audit.errors, [], 'validateAllPipelines reported errors')
   assert.equal(audit.ok, true)
-  assert.equal(D.PIPELINE_IDS.length >= 5, true, 'fewer than five pipeline templates')
+  // M17 — `>= 5` would have stayed green with four templates deleted. 5 is the
+  // documented contract: both READMEs and the spec header say "5 pipelines", and
+  // check-docs locks all three occurrences against lib/domain/pipeline.js.
+  assert.equal(D.PIPELINE_IDS.length, 5, `the registry holds ${D.PIPELINE_IDS.length} pipelines; the docs declare 5`)
   for (const id of D.PIPELINE_IDS) {
     assert.equal(audit.byPipeline[id]?.ok, true, `${id} is not ok`)
     assert.equal(D.hasPipeline(id), true)
@@ -663,9 +673,12 @@ check('B1 all five templates self-audit clean', () => {
 })
 
 check('B2 fullstack is the prototype 10-stage order, verbatim', () => {
-  assert.equal(D.PROTOTYPE_STAGE_ORDER.length >= 10, true, 'prototype order must list >= 10 stages')
+  // M17 — 10 is the documented prototype order, not a floor to clear.
+  assert.equal(D.PROTOTYPE_STAGE_ORDER.length, 10, `the prototype order lists ${D.PROTOTYPE_STAGE_ORDER.length} stages; the reference has 10`)
   assert.deepEqual(D.stageIds('fullstack'), [...D.PROTOTYPE_STAGE_ORDER])
-  assert.equal(D.getPipeline('fullstack').length >= 10, true, 'fullstack template is short')
+  // M17 — fullstack IS the prototype order (B3 proves the same stages in the same
+  // order), so a floor of 10 would accept an eleventh stage appearing unnoticed.
+  assert.equal(D.getPipeline('fullstack').length, 10, `fullstack has ${D.getPipeline('fullstack').length} stages; the prototype has 10`)
   for (const [index, stageId] of D.PROTOTYPE_STAGE_ORDER.entries()) {
     assert.equal(D.stageIndex('fullstack', stageId), index, `${stageId} moved to the wrong position`)
   }
@@ -695,15 +708,26 @@ check('B4 every failGoto targets an existing, strictly earlier stage of the same
   let edges = 0
   for (const id of D.PIPELINE_IDS) {
     const stages = D.getPipeline(id)
+    let perTemplate = 0
     for (const [index, stage] of stages.entries()) {
       if (stage.failGoto === undefined) continue
       edges += 1
+      perTemplate += 1
       const target = D.stageIndex(id, stage.failGoto)
       assert.equal(target >= 0, true, `${id}/${stage.id}: failGoto ${stage.failGoto} does not exist`)
       assert.equal(target < index, true, `${id}/${stage.id}: failGoto must be a back-edge`)
     }
+    // M17 — `edges >= 3` was satisfied by three back-edges anywhere in the whole
+    // registry, so a template that lost every one of its own still passed. The
+    // real contract is per template: a template whose gates can never send work
+    // backwards has no rework loop, and the loop is the entire point of failGoto.
+    assert.equal(
+      perTemplate >= 1,
+      true,
+      `${id}: no stage can fail back to an earlier one — the template has no rework loop`,
+    )
   }
-  assert.equal(edges >= 3, true, 'the gate-failure back-edges disappeared')
+  line(`  ${edges} failGoto back-edge(s) across ${D.PIPELINE_IDS.length} templates`)
 })
 
 check('B5 gate definitions inside the templates are structurally valid', () => {
@@ -1022,8 +1046,14 @@ check('D1 the seven DoD items are defined and self-audit clean', () => {
   const audit = D.validateDodItems()
   assert.deepEqual(audit.errors, [], 'validateDodItems reported errors')
   assert.equal(audit.ok, true)
-  assert.equal(D.DOD_ITEMS.length >= 7, true, 'fewer than 7 DoD items')
-  assert.equal(D.DOD_TOTAL, 7)
+  // M17 — 7 is the documented contract: the spec header says "7 DoD", the README
+  // prose repeats it, and check-docs mirrors the 7-row DoD table cell by cell
+  // against lib/domain/dod.js. A floor of 7 would let an eighth item slip in here
+  // unnoticed while the doc rules kept passing.
+  assert.equal(D.DOD_ITEMS.length, 7, `the registry holds ${D.DOD_ITEMS.length} DoD items; the docs declare 7`)
+  // `DOD_TOTAL === 7` asserted the same literal a second time. The honest form is
+  // the relationship: the hand-written total must agree with the item list.
+  assert.equal(D.DOD_TOTAL, D.DOD_ITEMS.length, 'DOD_TOTAL disagrees with the item list')
   assert.deepEqual(D.DOD_ITEMS.map((item) => item.id), [1, 2, 3, 4, 5, 6, 7])
   assert.equal(new Set(D.DOD_ITEMS.map((item) => item.id)).size, D.DOD_ITEMS.length)
   for (const item of D.DOD_ITEMS) {
@@ -2827,6 +2857,66 @@ await checkAsync('F13 the acquisition watchdog is on by default and can be opted
   assert.equal(thrown.key, key)
   assert.equal(thrown.timeoutMs, 25)
   assert.ok(typeof thrown.queueDepth === 'number' && thrown.queueDepth >= 1, 'the error did not report the queue depth')
+
+  // S2: a lock error used to name only the machine key, so a maintainer reading
+  // `withFactoryLock("factory:9f3ac2d1")` had to decode it to learn WHICH factory
+  // stalled. `subject` is how a caller that knows the identity says so; the lock
+  // layer stays generic, so a caller that does not know still gets the key alone.
+  assert.equal(thrown.subject, undefined, 'a caller that supplied no subject must not get an invented one')
+  assert.ok(
+    !String(thrown.message).includes('subject:'),
+    `no subject was supplied, so the message must not grow one: ${String(thrown.message)}`,
+  )
+
+  let selfDescribing
+  const heldAgain = L.withFactoryLock(key, async () => {
+    await LOCK_SLEEP(250)
+  }, { timeoutMs: 0 })
+  try {
+    await L.withFactoryLock(key, async () => 'should never run', {
+      timeoutMs: 25,
+      subject: '工厂 watchdog-subject',
+    })
+  } catch (error) {
+    selfDescribing = error
+  }
+  await heldAgain
+  assert.ok(
+    selfDescribing instanceof L.FactoryLockTimeoutError,
+    `expected a timeout, got ${String(selfDescribing)}`,
+  )
+  assert.equal(selfDescribing.subject, '工厂 watchdog-subject')
+  assert.ok(
+    String(selfDescribing.message).includes('subject: 工厂 watchdog-subject'),
+    `the message must carry the human identity: ${String(selfDescribing.message)}`,
+  )
+  assert.ok(
+    String(selfDescribing.message).includes(key),
+    'the machine key must survive; the subject is an addition, not a replacement',
+  )
+
+  // ...and the wiring has to be live. `Store.withLock` is the caller that knows
+  // both the key and the factory, so it is the caller whose errors this fix was
+  // for; a `subject` that no production caller ever passes would be dead code.
+  let fromStore
+  const storeHeld = store.withLock(created.id, async () => {
+    await LOCK_SLEEP(250)
+  }, { lockOptions: { timeoutMs: 0 } })
+  try {
+    await store.withLock(created.id, async () => 'should never run', { lockOptions: { timeoutMs: 25 } })
+  } catch (error) {
+    fromStore = error
+  }
+  await storeHeld
+  assert.ok(
+    fromStore instanceof L.FactoryLockTimeoutError,
+    `expected a lock timeout through Store.withLock, got ${String(fromStore)}`,
+  )
+  assert.equal(fromStore.subject, `工厂 ${created.id}`, 'Store.withLock must name the factory it could not lock')
+  assert.ok(
+    String(fromStore.message).includes(`subject: 工厂 ${created.id}`),
+    `the store's lock error must be readable without decoding the key: ${String(fromStore.message)}`,
+  )
 })
 
 await checkAsync('F14 an abandoned task is dropped, not merely un-awaited', async () => {
@@ -3551,18 +3641,58 @@ check('I2 a parked stage rewrites its dispatch as wait and keeps parkedFrom', ()
   assert.equal(beDev.parkedFrom, 'wake', 'the suppressed intent must be preserved')
   assert.equal(beDev.consumesAttempt, false, 'a parked decision consumes no attempt')
   assert.match(beDev.reason ?? '', /factory_gate/, 'the reason must name the unblock action')
-  assert.match(beDev.reason ?? '', /被抑制的原判定「wake」/, 'the reason must quote the suppressed judgement')
-  assert.match(beDev.reason ?? '', /唤醒它开始本阶段/, 'the original reason must stay visible')
+  // M15 — this check asserts BEHAVIOUR. It used to also match the Chinese copy of
+  // the reason, the summary and the notes, which made a harmless reword (zero
+  // behaviour change) turn several behavioural checks red, while a behaviour
+  // regression that kept the wording stayed green. Structure is asserted here;
+  // the wording is pinned exactly once, in I2b.
+  assert.equal(
+    beDev.reason.includes(String(beDev.parkedFrom)),
+    true,
+    'the reason must quote the action it suppressed, whatever the wording',
+  )
   assert.equal(plan.escalate, false, 'a parked stage is not an escalation')
   assert.equal(plan.notes.some((note) => note.includes('factory_gate')), true, 'the plan notes must point at factory_gate')
   assert.equal(
+    plan.notes.some((note) => note.includes(String(beDev.parkedFrom)) && note.includes(beDev.action)),
+    true,
+    `a note must record ${beDev.parkedFrom}→${beDev.action}: ${JSON.stringify(plan.notes)}`,
+  )
+  assert.equal(
+    typeof plan.summary === 'string' && plan.summary.includes(beDev.action),
+    true,
+    `the summary must name the downgraded action (${beDev.action}): ${JSON.stringify(plan.summary)}`,
+  )
+  assert.equal(plan.reconcile.length, 0, 'nothing to reconcile (the member is live)')
+})
+
+/**
+ * M15 — the human wording of the park-downgrade lives here, and only here.
+ *
+ * Everything a reader sees about this downgrade is a composed Chinese sentence.
+ * Pinning it in the behavioural check (I2) coupled "did the planner behave" to
+ * "did anyone reword the sentence"; pinning it nowhere let the prose rot. So: I2
+ * asserts structure, this check asserts text, and a deliberate copy edit is
+ * expected to break THIS check and nothing else.
+ */
+check('I2b the park-downgrade wording is pinned exactly once (copy-edit snapshot)', () => {
+  const state = implementBaseline()
+  hPatchStage(state, 'implement', {
+    status: 'gate',
+    attempts: 1,
+    lastGate: { type: 'keyword', ok: true, detail: 'REVIEW.md 结论: APPROVED', at: I_NOW - 1000 },
+  })
+  const plan = R.planStageDispatch({ state, now: I_NOW, attempts: [], stageId: 'implement', ...I_LIVE_RUNNING })
+  const beDev = plan.decisions.find((decision) => decision.role === 'be_dev') ?? {}
+  assert.match(beDev.reason ?? '', /被抑制的原判定「wake」/, 'the reason wording moved — update this snapshot deliberately')
+  assert.match(beDev.reason ?? '', /唤醒它开始本阶段/, 'the surviving original reason moved')
+  assert.equal(
     plan.notes.some((note) => note.includes('decision 语义已对齐') && note.includes('wake→wait')),
     true,
-    `the plan notes must record the downgrade: ${JSON.stringify(plan.notes)}`,
+    `the downgrade note wording moved: ${JSON.stringify(plan.notes)}`,
   )
-  assert.match(plan.summary ?? '', /等待门禁裁决/, 'the summary must state the gate state')
-  assert.match(plan.summary ?? '', /降级为 wait/, 'the summary must state the downgrade')
-  assert.equal(plan.reconcile.length, 0, 'nothing to reconcile (the member is live)')
+  assert.match(plan.summary ?? '', /等待门禁裁决/, 'the summary wording moved')
+  assert.match(plan.summary ?? '', /降级为 wait/, 'the summary wording moved')
 })
 
 check('I3 the t23 observation verbatim: the stage tools-dev measured no longer reads wake', () => {
@@ -3637,7 +3767,11 @@ check('I6 breadth: every stage of every template parks with consistent decisions
       checked += 1
     }
   }
-  assert.equal(checked >= 40, true, `only ${checked} parked stage plans were checked — the sweep is not covering the templates`)
+  // M17 — `>= 40` would have stayed green if a template lost three stages. The
+  // sweep visits every stage of every template, so `checked` IS the repo's stage
+  // total: both READMEs and the spec header document "43 stages", and check-docs
+  // locks all three occurrences against lib/domain/pipeline.js.
+  assert.equal(checked, 43, `swept ${checked} parked stage plans; the five templates declare 43 stages`)
   line(`  swept ${checked} parked stage plans across ${D.PIPELINE_IDS.length} templates`)
 })
 
@@ -3998,6 +4132,13 @@ check('J9 alerts are DERIVED, never stored (no `alerts` key ever reaches factory
 
 /* ------------------------------------------------- K member.tokens is REAL */
 
+// M22 — this banner used to be the only thing separating the token checks from
+// section J, so `section()` was never called and every K verdict was counted
+// under J while the summary line claimed a K that did not exist. A label the
+// harness never emits is a label nobody can trust; declaring the section makes
+// the census, the section list and the summary agree with the code.
+section('K the member token reading is real (sessionQuery → member.tokens)')
+
 /*
  * Why this section exists
  *
@@ -4178,17 +4319,44 @@ if (process.argv.includes('--census')) {
 
 /* ------------------------------------------------------------------ summary */
 
+/**
+ * M21 — "all green" is only an anchor if you can name the tree it describes.
+ * The review's complaint was that the passing run belonged to an uncommitted
+ * working tree, so there was no green commit to bisect towards. So print the
+ * commit, and when the tree is dirty say so out loud: a green run on
+ * `abc1234 (DIRTY)` is a strictly weaker claim than a green run on `abc1234`,
+ * and the reader deserves to know which one they are holding.
+ */
+function describeTree() {
+  const git = (args) => {
+    const result = spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8' })
+    if (result.error !== undefined || result.status !== 0) return undefined
+    return String(result.stdout ?? '').trim()
+  }
+  const head = git(['rev-parse', '--short', 'HEAD'])
+  if (head === undefined || head === '') {
+    return 'commit: unknown — no git here, so this run cannot be tied to a revision'
+  }
+  const status = git(['status', '--porcelain'])
+  if (status === undefined) return `commit: ${head} (working-tree state unknown)`
+  return status === ''
+    ? `commit: ${head} (clean)`
+    : `commit: ${head} (DIRTY — this run describes the working tree, not the commit)`
+}
+
 line(`\n${'-'.repeat(66)}`)
 if (stats.failed === 0) {
   line(`SUCCESS: ${stats.passed}/${stats.ran} checks passed - L1 offline verification green`)
   line('sections: A routing | B pipeline | C gates | D DoD | E store | F lock detach & serialisation')
   line('          G harness self-check | H stranded recovery & executor verdict | I planner decisions & fake-host model')
-  line('          J actionable alerts derived from the record')
+  line('          J actionable alerts derived from the record | K the member token reading is real')
   line(`subject: ${rel(LIBS[0][1])} + ${rel(LIBS[1][1])} + ${rel(LIBS[2][1])} + ${rel(LIBS[3][1])}`)
+  line(describeTree())
   process.exit(0)
 }
 
 line(`FAILURE: ${stats.failed}/${stats.ran} checks failed`)
+line(describeTree())
 for (const failure of failures) {
   line(`  - [${failure.section}] ${failure.name}`)
   line(`      ${oneLine(failure.error && failure.error.message)}`)

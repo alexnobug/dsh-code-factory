@@ -82,7 +82,7 @@
  * @module dsh-code-factory/scripts/check-docs
  */
 
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { join, relative } from 'node:path'
@@ -160,6 +160,7 @@ const DOCS = {
   roles: 'docs/roles-and-pipelines.md',
   e2e: 'docs/E2E-ACCEPTANCE.md',
   limitations: 'docs/limitations.md',
+  conventions: 'docs/conventions.md',
 }
 /**
  * Documents another member may still be writing. They are deliberately kept out
@@ -191,10 +192,23 @@ function loadDoc(path) {
 }
 const loaded = new Map(SCANNED.map((p) => [p, loadDoc(p)]))
 
-function fail(rule, doc, index, message) {
+/**
+ * Repairable failures, as exact character spans.
+ *
+ * M20: a numeric drift this script can *prove* is a drift — because it measured
+ * the real value itself — is a drift the script can also write back. Each entry
+ * carries `start`/`end` offsets taken from a `d`-flagged clone of the rule's own
+ * regex, so `--update` never has to guess which occurrence on the line was meant.
+ * That guess is exactly what an ad-hoc "replace the first standalone number on
+ * this line" script gets wrong, and this repo has already paid for it once.
+ */
+const repairs = []
+
+function fail(rule, doc, index, message, repair) {
   checks.failed += 1
   const where = doc ? `${doc.path}:${doc.lineOf(index)}` : rule
   failures.push(`  ✗ [${rule}] ${where}\n      ${message}`)
+  if (repair !== undefined && doc) repairs.push({ rule, path: doc.path, ...repair })
 }
 
 function pass(label) {
@@ -746,16 +760,24 @@ const CLAIMS = [
 let missingClaims = 0
 for (const rule of CLAIMS) {
   let seen = 0
+  // `d` gives every capture group a [start, end) span in the source text, which is
+  // what turns "update the number" from a guess into an exact edit. Adding the
+  // flag is safe: it only populates `match.indices`.
+  const indexed = new RegExp(rule.re.source, rule.re.flags.includes('d') ? rule.re.flags : `${rule.re.flags}d`)
   for (const file of rule.files) {
     const doc = loaded.get(file)
-    for (const match of doc.text.matchAll(rule.re)) {
+    for (const match of doc.text.matchAll(indexed)) {
       seen += 1
       // Only the *numeric* capture groups are values; a pattern may carry a
       // leading label capture (e.g. which directory it matched) for branching.
-      const captured = match.slice(1).filter((group) => group !== undefined && /^\d+$/.test(group))
+      // Keep the original group index so `match.indices` stays addressable.
+      const captured = []
+      match.slice(1).forEach((group, at) => {
+        if (group !== undefined && /^\d+$/.test(group)) captured.push({ value: group, at: at + 1 })
+      })
       const expected = rule.expect(match)
       const group = typeof rule.group === 'function' ? rule.group(match) : rule.group
-      captured.forEach((value, i) => {
+      captured.forEach(({ value, at }, i) => {
         const want = String(expected[i] ?? expected[0])
         if (value !== want) {
           if (group && withinChurnWindow(group)) {
@@ -765,7 +787,14 @@ for (const rule of CLAIMS) {
                 `${SRC_GROUPS[group][0]} 在观测窗口内有写入，按并发编辑瞬态放过（--concurrent 已显式开启）`,
             )
           } else {
-            fail(rule.id, doc, match.index, `写着 ${value}，实际是 ${want}`)
+            const span = match.indices?.[at]
+            fail(
+              rule.id,
+              doc,
+              match.index,
+              `写着 ${value}，实际是 ${want}`,
+              span ? { start: span[0], end: span[1], from: value, to: want } : undefined,
+            )
           }
         }
       })
@@ -1027,7 +1056,9 @@ const ticked = (s) => [...s.matchAll(/`([^`]+)`/g)].map((m) => m[1])
     ['index+command', /`src\/index\.ts` \+ `src\/command\.ts`[^\n]*?(\d+) 模块 (\d+) 行/],
   ]
   for (const [group, re] of CLAIM_GROUPS) {
-    const matches = [...doc.text.matchAll(new RegExp(re.source, 'g'))]
+    // `d` again: the two numbers in "N 模块 M 行" are adjacent on the same line, so
+    // a positional guess would happily rewrite the wrong one.
+    const matches = [...doc.text.matchAll(new RegExp(re.source, 'gd'))]
     if (matches.length === 0) {
       fail(`module inventory ${group}`, doc, 0, '找不到「N 模块 M 行」声明')
       continue
@@ -1035,13 +1066,35 @@ const ticked = (s) => [...s.matchAll(/`([^`]+)`/g)].map((m) => m[1])
     const measured = MODULES[group]
     let churned = false
     for (const match of matches) {
+      const modulesSpan = match.indices?.[1]
+      const linesSpan = match.indices?.[2]
       if (Number(match[1]) !== measured.modules) {
         if (withinChurnWindow(group)) churned = true
-        else fail(`module inventory ${group}.modules`, doc, match.index, `写着 ${match[1]}，实际 ${measured.modules}`)
+        else {
+          fail(
+            `module inventory ${group}.modules`,
+            doc,
+            match.index,
+            `写着 ${match[1]}，实际 ${measured.modules}`,
+            modulesSpan
+              ? { start: modulesSpan[0], end: modulesSpan[1], from: match[1], to: String(measured.modules) }
+              : undefined,
+          )
+        }
       }
       if (Number(match[2]) !== measured.lines) {
         if (withinChurnWindow(group)) churned = true
-        else fail(`module inventory ${group}.lines`, doc, match.index, `写着 ${match[2]}，实际 ${measured.lines}`)
+        else {
+          fail(
+            `module inventory ${group}.lines`,
+            doc,
+            match.index,
+            `写着 ${match[2]}，实际 ${measured.lines}`,
+            linesSpan
+              ? { start: linesSpan[0], end: linesSpan[1], from: match[2], to: String(measured.lines) }
+              : undefined,
+          )
+        }
       }
     }
     if (churned) {
@@ -1239,6 +1292,65 @@ function matchesAClaim(text, index) {
     }
   }
   return false
+}
+
+/* ------------------------------------------------------------- --update */
+
+/**
+ * M20 — write the measured numbers back instead of asking a human to retype them
+ * in three files.
+ *
+ * The contract is deliberately narrow, and the narrowness is the point:
+ *
+ *  - It repairs only what it can prove. A `repair` exists only where the script
+ *    itself measured the true value and knows the exact character span of the
+ *    wrong one. Structural findings (a deleted claim, a renamed heading, a table
+ *    cell it cannot locate) carry no repair and simply stay red.
+ *  - It never prints a verdict. `--update` evaluates nothing; it writes, then
+ *    re-runs the whole script in a FRESH process so the exit code comes from a
+ *    real read of the files on disk. If the write did not fix things, the second
+ *    pass still fails — which is the honest outcome, and the reason this is safe
+ *    to run in a loop.
+ *  - It applies edits back-to-front per file, so an earlier offset is never
+ *    invalidated by a later write, and it refuses an overlapping or mismatched
+ *    span rather than corrupting the line.
+ */
+if (process.argv.includes('--update')) {
+  const args = process.argv.slice(2).filter((arg) => arg !== '--update')
+  if (repairs.length === 0) {
+    console.log('\ncheck-docs --update: 没有可自动回写的数字。')
+  } else {
+    const byFile = new Map()
+    for (const repair of repairs) {
+      if (!byFile.has(repair.path)) byFile.set(repair.path, [])
+      byFile.get(repair.path).push(repair)
+    }
+    let written = 0
+    for (const [path, list] of byFile) {
+      const doc = loaded.get(path)
+      let text = doc.text
+      let ceiling = Number.POSITIVE_INFINITY
+      for (const repair of [...list].sort((a, b) => b.start - a.start)) {
+        const current = text.slice(repair.start, repair.end)
+        if (repair.end > ceiling) {
+          console.log(`  ! ${path}: 跳过重叠回写 [${repair.rule}] ${repair.from} → ${repair.to}`)
+          continue
+        }
+        if (current !== repair.from) {
+          console.log(`  ! ${path}: 跳过对不上的回写 [${repair.rule}] 期望「${repair.from}」，读到「${current}」`)
+          continue
+        }
+        text = `${text.slice(0, repair.start)}${repair.to}${text.slice(repair.end)}`
+        ceiling = repair.start
+        written += 1
+        console.log(`  · ${path}: ${repair.from} → ${repair.to}  [${repair.rule}]`)
+      }
+      writeFileSync(join(repoRoot, path), text, 'utf8')
+    }
+    console.log(`\ncheck-docs --update: 回写 ${written}/${repairs.length} 处数字，重新核对……\n`)
+  }
+  const again = spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...args], { stdio: 'inherit' })
+  process.exit(again.status ?? 1)
 }
 
 /* ------------------------------------------------------------- reporting */

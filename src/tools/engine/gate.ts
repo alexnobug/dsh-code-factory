@@ -538,7 +538,20 @@ async function registerGateArtifacts(
   for (const relative of gateArtifacts(def)) {
     try {
       await call.store.primitives.stat(call.store.workspacePath(relative))
-    } catch {
+    } catch (error) {
+      // A declared artifact that is not on disk yet is the normal case (ENOENT):
+      // registering only what exists is the intent of this function. Every other
+      // stat failure (EACCES, EBUSY, a directory that raced us) is NOT evidence of
+      // absence — staying silent there would drop an artifact that is really
+      // there. Same shape as the gate runner's artifact reader.
+      const code = (error as { readonly code?: unknown } | null)?.code
+      if (code !== 'ENOENT') {
+        logLine(
+          call.plugin,
+          'warn',
+          `工件 ${relative} 无法 stat（${typeof code === 'string' ? code : '未知错误'}）: ${jsonText(String(error))}`,
+        )
+      }
       continue
     }
     try {
