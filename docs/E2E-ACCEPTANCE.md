@@ -86,23 +86,48 @@
 
 目的：在**不碰 desktop、不重启用户 GUI** 的前提下把"能不能加载"验一遍。
 
-`web` 是随 DSH 附带的另一个 profile（`dsh --profile web --dump-config` **可以**跑通，实测 1208 行），
-且 CLI 可以直接以指定端口启动它（实测 `dsh web --help` 提供 `--host` / `--port` / `--no-open`）：
+#### 2.0.1 自动化预演（先跑这个——它不碰你的家目录）
 
 ```powershell
-# 1) 把插件装进隔离 profile（把 <name> 换成 web 或你自己新建的 scratch profile）
-dsh plugin --profile web add D:\DSH-Desktop\code-factory\dsh-code-factory
-# 2) 只读校验组合树：必须出现 code-factory 行，且 name 为 dsh-code-factory
-dsh --profile web --dump-config | Select-String -Pattern 'code-factory' -Context 2,2
-# 3) 用另一个端口起一个独立 GUI（不会影响 19387）
-dsh --profile web --port 8099 --no-open
+cd D:\DSH-Desktop\code-factory\dsh-code-factory
+pnpm run smoke:load
 ```
 
-- 预演也要先备份（`web` profile 同样是用户环境的组成部分）：把下面的 `desktop` 换成 `web` 即可。
+`scripts/load-smoke.mjs` 把 §2.0.2 的手工流程自动化，并且在**一次性 `DSH_HOME`** 里做：
+用 CLI 从 `headless` 模板实体化一个临时 profile → 用真实插件管理器把本仓库以 `link:` 装进去 →
+以真实 Cordis 加载器启动一次 → 断言每个 `factory_*` 工具**真的出现在活的工具注册表里**
+（名字从 `src/runtime/tool-surface.ts` 读，不是手抄的）。它全程离线，`~/.dsh` 只读不写，
+临时目录在 `finally` 里清理，并且自带"插件缺失时必须变红"的注入证据。
+
+它**不能**替代 §2.0.2：这条证明的是"插件装得上、工具注册得到"，面板渲染与真实工作区
+仍然要靠手工那一遍。
+
+#### 2.0.2 手工预演（确实要碰 profile 时按这个来）
+
+**不要直接对 `web` 或 `desktop` 动手**——它们是用户环境的一部分，装进去会留下真实的
+`node_modules/`、`cordis.yml` 与插件登记。先实体化一个一次性 profile：
+
+```powershell
+# 1) 从模板建一个一次性 profile（只创建，不启动）
+dsh --profile factory-dryrun --from-default-profile web
+# 2) 把插件装进那个一次性 profile
+dsh plugin --profile factory-dryrun add D:\DSH-Desktop\code-factory\dsh-code-factory
+# 3) 只读校验组合树：必须出现 code-factory 行，且 name 为 dsh-code-factory
+dsh --profile factory-dryrun --dump-config | Select-String -Pattern 'code-factory' -Context 2,2
+# 4) 用另一个端口起一个独立 GUI（不影响 19387）
+dsh --profile factory-dryrun --port 8099 --no-open
+# 5) 验收完把它删掉，不要留着
+```
+
+- 预演也要先备份（一次性 profile 同样是用户环境的组成部分）：把下面的 `desktop` 换成
+  `factory-dryrun` 即可。
 - 预演能覆盖：装载、工具注册、staged 规划、斜杠命令、成员唤醒、门禁、DoD、状态路由、面板渲染。
 - 预演**不能**覆盖：desktop 特有的其它插件共存冲突、用户实际工作区、以及"应用独占管理器"的安装路径差异。
-- UNCONFIRMED：`dsh rescue --from-default-profile web`（`dsh --help` 的示例）是否支持"只创建不启动"；
-  若支持，它比复用 `web` profile 更干净。请先 `dsh rescue --from-default-profile web` 观察行为再决定。
+- **已确认**（原先这里是 UNCONFIRMED）：`dsh --profile <新名> --from-default-profile <模板名>`
+  就是"只创建不启动"，上面第 1 步可以直接照抄；§2.0.1 的自动化预演也依赖这一点。
+  可用模板：`acp` / `headless` / `sdk` / `sdk-minimal` / `web`——本插件需要 `subagents`，
+  而 `sdk-minimal` 太薄（会停在下发 `service: subagents`），所以要手工预演就用 `web`，
+  自动化预演固定用 `headless`。
 
 ### 2.1 备份（逐条可复制）
 

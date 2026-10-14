@@ -83,8 +83,9 @@
     "backup:verify": "node scripts/profile-backup.mjs verify",
     "backup:drill": "node scripts/profile-backup.mjs drill",
     "release:check": "pnpm run typecheck && pnpm run build && pnpm run verify && pnpm run drill:engine && pnpm run drill:gates && pnpm run check:docs:strict && pnpm run test:self && pnpm run test:self:pack && pnpm run doctor:install && pnpm run backup:drill && pnpm run check:pack",
+    "release:publish": "pnpm run release:check && pnpm run smoke:load",
     "prepack": "pnpm run build",
-    "prepublishOnly": "pnpm run release:check"
+    "prepublishOnly": "pnpm run release:publish"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.2",

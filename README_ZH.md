@@ -75,6 +75,9 @@ pnpm run doctor:install   # 安装自检：scripts/doctor.mjs（9 项检查）
 | 命令 | 本次实测 | 说明 |
 |---|---|---|
 | `node scripts/verify.mjs` | ✅ exit 0，94/94 绿（A–J：路由 / 流水线 / 门禁 / DoD / store / lock / harness / stranded 恢复 / planner 决策 / 可执行告警） | 被测对象是编译产物 `lib/domain` + `lib/store`；离线、无 host、无网络 |
+| `pnpm run drill:engine` | ✅ exit 0 — `SUCCESS: engine drill — 15/15 stages passed` | 在一次性工作区里通过真实导出函数驱动每一个已公布的工具处理器；**某个阶段一个处理器都没调到就判失败**，少于十二个不同处理器或少于六十条断言同样判失败 |
+| `pnpm run drill:gates` | ✅ exit 0 — `SUCCESS: gates drill — 9/9 stages passed` | 真实子进程 + 真实临时 git 仓库；证明真实退出码会走到判决，且 runner 绝不自己发明判决 |
+| `pnpm run smoke:load` | ✅ exit 0 — `SUCCESS: load smoke — 5/5 stages passed` | 在**一次性 `DSH_HOME`** 里通过真实插件管理器把本仓库装进去，并断言每个工厂工具名都出现在宿主**活的**工具注册表里；`~/.dsh` 只读不写 |
 | `pnpm run doctor:install` | ✅ exit 0，9/9 | 安装面全绿：node 版本 / `lib/index.js` / `lib/client.js` / closure-factory 注册 / bundle patch / 名称一致 / `compatibility.json` / 17 个 peer 包版本 / 运行时装的是哪一份副本 |
 | `pnpm build` | ✅ exit 0（`tsc` host → `tsc` client → `tsdown`） | 会重建 `lib/`（host 产物）与 `lib/client.js`（closure-factory 包） |
 | `node scripts/check-docs.mjs` | ✅ exit 0，文档数字与代码/工具一致 | 防止上表数字再次漂移（见下） |

@@ -82,6 +82,9 @@ Measured on this refresh (re-run the commands to re-check):
 | Command | Result | Notes |
 |---|---|---|
 | `node scripts/verify.mjs` | ✅ exit 0 — 94/94 green (A–J: routing / pipeline / gates / DoD / store / lock / harness / stranded recovery / planner decisions / actionable alerts) | Subject under test is the compiled `lib/domain` + `lib/store`; offline, no host, no network |
+| `pnpm run drill:engine` | ✅ exit 0 — `SUCCESS: engine drill — 15/15 stages passed` | Drives every advertised tool handler through the real exported functions in throwaway workspaces; **fails if a stage calls nothing**, if fewer than twelve distinct handlers ran, or if fewer than sixty assertions were evaluated |
+| `pnpm run drill:gates` | ✅ exit 0 — `SUCCESS: gates drill — 9/9 stages passed` | Real child processes and a real temporary git repository; proves a true exit code reaches the verdict and that the runner never invents one |
+| `pnpm run smoke:load` | ✅ exit 0 — `SUCCESS: load smoke — 5/5 stages passed` | Mounts this repository into a **throwaway `DSH_HOME`** through the real plugin manager and asserts every factory tool name appears in the host's live tool registry. `~/.dsh` is read, never written |
 | `pnpm run doctor:install` | ✅ exit 0 — 9/9 | Installation face: node engine, `lib/index.js`, `lib/client.js`, closure-factory registration, bundle patch, name match, `compatibility.json`, 17/17 peer packages, and one identifiable copy of this plugin across every installed profile |
 | `pnpm build` | ✅ exit 0 — `tsc` host → `tsc` client → `tsdown` | Rebuilds `lib/` (host output) and `lib/client.js` (closure-factory bundle) |
 | `node scripts/check-docs.mjs` | ✅ exit 0 — every documented number matches its source | Guards the numbers above from drifting again (see below) |

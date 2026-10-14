@@ -203,8 +203,8 @@ function pass(label) {
 
 /* ------------------------------------------------------ section 0: tools */
 
-function runNode(script) {
-  const result = spawnSync(process.execPath, [script], { cwd: repoRoot, encoding: 'utf8' })
+function runNode(script, args = []) {
+  const result = spawnSync(process.execPath, [script, ...args], { cwd: repoRoot, encoding: 'utf8' })
   return { status: result.status ?? -1, out: `${result.stdout ?? ''}${result.stderr ?? ''}` }
 }
 
@@ -256,6 +256,29 @@ if (!verifyMatch || !doctorMatch) {
   process.exit(2)
 }
 
+/*
+ * The two offline drills are separate programs on purpose (see
+ * `.github/workflows/ci.yml`), and that is exactly why the README quoted their
+ * ratios as prose: no gate observed them. A ratio nobody derives is a ratio that
+ * drifts the way `43/43` once did while every table said `64/64`. So the doc gate
+ * runs them too and derives the numbers the README prints.
+ *
+ * `scripts/load-smoke.mjs` is deliberately NOT run here: it needs `dsh` on PATH,
+ * which a CI runner does not have, so its ratio stays a stated exception.
+ */
+const engineDrillRun = runNode('scripts/engine-drill.mjs', ['--quiet'])
+const gatesDrillRun = runNode('scripts/gates-drill.mjs', ['--quiet'])
+
+const engineDrill = /SUCCESS: engine drill — (\d+)\/(\d+) stages passed/.exec(engineDrillRun.out)
+const gatesDrill = /SUCCESS: gates drill — (\d+)\/(\d+) stages passed/.exec(gatesDrillRun.out)
+
+if (!engineDrill || !gatesDrill) {
+  console.error('check-docs: could not parse the drill summaries (exit 2)')
+  console.error(`  engine exit=${engineDrillRun.status}\n${engineDrillRun.out.slice(-800)}`)
+  console.error(`  gates exit=${gatesDrillRun.status}\n${gatesDrillRun.out.slice(-800)}`)
+  process.exit(2)
+}
+
 /** The single source of truth every claim below is compared against. */
 const V = {
   verifyChecks: Number(verifyMatch[1]),
@@ -266,6 +289,10 @@ const V = {
   doctorPass: Number(doctorMatch[2]),
   doctorChecks: Number(doctorMatch[3]),
   doctorExit: doctorRun.status,
+  engineDrillPass: Number(engineDrill[1]),
+  engineDrillStages: Number(engineDrill[2]),
+  gatesDrillPass: Number(gatesDrill[1]),
+  gatesDrillStages: Number(gatesDrill[2]),
   verifyLines: editorLines(join(repoRoot, 'scripts/verify.mjs')),
   doctorLines: editorLines(join(repoRoot, 'scripts/doctor.mjs')),
   compatibilityLines: editorLines(join(repoRoot, 'compatibility.json')),
@@ -310,6 +337,11 @@ pass(
   `tool truth: verify ${V.verifyChecks}/${V.verifyTotal} (exit ${V.verifyExit}, sections ${V.verifySectionList}), ` +
     `doctor ${V.doctorPass}/${V.doctorChecks} (exit ${V.doctorExit}), ` +
     `verify.mjs ${V.verifyLines} lines, doctor.mjs ${V.doctorLines} lines`,
+)
+
+pass(
+  `drill truth: engine ${V.engineDrillPass}/${V.engineDrillStages} stages (exit ${engineDrillRun.status}), ` +
+    `gates ${V.gatesDrillPass}/${V.gatesDrillStages} stages (exit ${gatesDrillRun.status})`,
 )
 
 /* ------------------------------------------------------- section 2: claims */
@@ -402,6 +434,26 @@ const CLAIMS = [
     files: [DOCS.readme, DOCS.readmeZh],
     re: /`node scripts\/verify\.mjs` (\d+)\/(\d+)[,、]/g,
     expect: () => [V.verifyChecks, V.verifyTotal, V.verifyChecks, V.verifyTotal],
+  },
+
+  // ---- drills: stage ratios ----------------------------------------------
+  {
+    /*
+     * Both READMEs quote these two lines verbatim, backticks included: they are
+     * real program output, so the pattern matches the output shape instead of a
+     * sentence describing it. Two values per occurrence — each capture group
+     * carries one half of the ratio.
+     */
+    id: 'engine drill ratio (README tables)',
+    files: [DOCS.readme, DOCS.readmeZh],
+    re: /`SUCCESS: engine drill — (\d+)\/(\d+) stages passed`/g,
+    expect: () => [V.engineDrillPass, V.engineDrillStages],
+  },
+  {
+    id: 'gates drill ratio (README tables)',
+    files: [DOCS.readme, DOCS.readmeZh],
+    re: /`SUCCESS: gates drill — (\d+)\/(\d+) stages passed`/g,
+    expect: () => [V.gatesDrillPass, V.gatesDrillStages],
   },
 
   // ---- verify: script lines ----------------------------------------------
@@ -1068,6 +1120,12 @@ const COUNTER_EXCEPTIONS = [
   { token: '2 个', reason: '会话 slug 示例等零散环境事实' },
   { token: '404', reason: 'HTTP 状态码（契约事实，非计数）' },
   { token: '8/8', reason: 'doctor 全绿口径；规范位置已由 CLAIMS 覆盖，其余为流程性表述' },
+  {
+    token: '5/5',
+    reason:
+      'load-smoke 的阶段比（`pnpm run smoke:load`）。它需要 PATH 上有 dsh 才能装载真实 profile，' +
+      'CI 运行器没有 dsh，所以这个数字无法在本门禁里派生——只能在装了 DSH 的机器上实跑得到',
+  },
   { token: '10 分钟', reason: '最小验收路径的时间预算（人写的预算，不是代码事实）' },
 ]
 {
