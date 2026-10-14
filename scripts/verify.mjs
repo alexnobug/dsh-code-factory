@@ -27,11 +27,24 @@
  *                               that neutralises detach in a temp copy; plus a
  *                               structural scanner over `src/**` proving every
  *                               session-lifecycle call site is wrapped
+ *   G  harness self-check       every `checkAsync(...)` is awaited, so no verdict
+ *                               can land after the summary
+ *   H  stranded recovery        a live executor is never re-dispatched and a gone
+ *                               one is recovered exactly once with a fresh
+ *                               attempt; three-state verdict (live/gone/unknown);
+ *                               stale-status reconciliation; no thrash; the
+ *                               recovery path stays detached from the lock
+ *   I  decision consistency     a plan that dispatches nothing may not contain a
+ *                               dispatching decision (`parkedFrom` preserves the
+ *                               suppressed intent); the shipped fake-host model
+ *                               (`lib/runtime/testing`) keeps residency and
+ *                               durability apart
  *
- * ⚠️ Sections A–E run against the compiled `lib/` half only. Section F8/F9 read
- * `src/**` on purpose (they audit call sites, which no build artifact preserves):
- * they need a repository checkout, and a missing `src/` fails those checks
- * loudly rather than skipping them.
+ * ⚠️ Sections A–E run against the compiled `lib/` half only; G–I also read
+ * `lib/runtime` (the scheduler planner and the shipped fake-host model). Section
+ * F8/F9 read `src/**` on purpose (they audit call sites, which no build artifact
+ * preserves): they need a repository checkout, and a missing `src/` fails those
+ * checks loudly rather than skipping them.
  *
  * Usage
  *   node scripts/verify.mjs        (or: pnpm verify)
@@ -135,6 +148,7 @@ const LIBS = [
   ['lib/domain/index.js', join(repoRoot, 'lib', 'domain', 'index.js'), 'pure domain layer'],
   ['lib/store/store.js', join(repoRoot, 'lib', 'store', 'store.js'), 'durable store'],
   ['lib/store/lock.js', join(repoRoot, 'lib', 'store', 'lock.js'), 'factory lock (detach + queue)'],
+  ['lib/runtime/index.js', join(repoRoot, 'lib', 'runtime', 'index.js'), 'scheduler planner + shipped fake-host model'],
 ]
 
 line('dsh-code-factory - L1 offline verification')
@@ -155,10 +169,12 @@ if (missing.length > 0) {
 let D
 let S
 let L
+let R
 try {
   D = await import(pathToFileURL(LIBS[0][1]).href)
   S = await import(pathToFileURL(LIBS[1][1]).href)
   L = await import(pathToFileURL(LIBS[2][1]).href)
+  R = await import(pathToFileURL(LIBS[3][1]).href)
 } catch (error) {
   line('\n[FAIL] build output unreadable - nothing to verify')
   line(`       ${oneLine(error && error.message)}`)
@@ -1345,6 +1361,7 @@ section('G harness self-check')
  * Every `checkAsync(...)` must be awaited (see `inFlightChecks`). If one was
  * not, drain it so its verdict is still counted, then fail loudly: a guard
  * whose verdict can land after the summary reads as green while never running.
+ * Section I carries a second copy of this guard at the true tail of the run.
  */
 const floatedChecks = inFlightChecks.size
 if (floatedChecks > 0) {
@@ -1361,13 +1378,862 @@ check('G1 no checkAsync(...) verdict escaped the summary (every call site is awa
   )
 })
 
+/* ------------------------ H. stranded recovery & executor verdict (t21) ---- */
+
+section('H stranded attempt recovery & executor verdict')
+
+/*
+ * Ported from the t21 offline harness (`.tmp-runtime-check/t21-stranded.mjs`),
+ * which lived OUTSIDE the repository: nobody runs a file in a temp directory,
+ * and deleting that directory would have deleted the regression guard with it.
+ * Same reasoning as the F section (t22), same subject discipline.
+ *
+ * What is asserted here is `scheduler.ts` rule 4 — a member whose durable status
+ * claims work that no executor is performing. The criterion is the liveness
+ * probe (`ctx.agents.get(sessionId)`), and the two branches are opposites:
+ *
+ *   - a LIVE executor  ⇒ `wait`, never a re-dispatch (re-dispatching duplicates work);
+ *   - a GONE executor  ⇒ exactly one recovery with a fresh attempt (nothing to duplicate).
+ *
+ * The third state (`unknown`: no probe wired) must fail safe.
+ */
+const H_DEAD_SESSION = '8c67ea14-6ebe-46ee-a1b1-bf622dbf74cc'
+const H_LIVE_SESSION = '11111111-2222-3333-4444-555555555555'
+const H_NOW = 1791708000000
+const H_STALE = R.DEFAULT_STALE_AFTER_MS
+const H_LOCK_PREFIX = 'verify:t30:'
+
+/** The rehearsed incident record (factory.json of 94cc97c3, after a restart). */
+function incidentState(overrides = {}) {
+  const pipelineId = overrides.pipeline ?? 'lightweight'
+  return {
+    id: '94cc97c3',
+    name: '批量图片重命名脚本',
+    brief: '写一个批量重命名图片文件的 Python 脚本，支持 dry-run。',
+    taskType: 'script_tool',
+    pipeline: pipelineId,
+    captainSessionId: 'session-acd00664-5055-4ddc-9fc6-d919ee1c0f94',
+    phase: 'running',
+    securityTriggered: false,
+    members: [
+      {
+        role: 'pm',
+        status: 'working',
+        tokens: 0,
+        sessionId: H_DEAD_SESSION,
+        startedAt: H_NOW - 60_000,
+        currentStage: 'requirement',
+      },
+      { role: 'be_dev', status: 'staged', tokens: 0 },
+      { role: 'reviewer', status: 'staged', tokens: 0 },
+      { role: 'qa', status: 'staged', tokens: 0 },
+      { role: 'devops', status: 'staged', tokens: 0 },
+    ],
+    stages: D.getPipeline(pipelineId).map((def) => ({
+      id: def.id,
+      status: def.id === 'requirement' ? 'active' : 'pending',
+      round: 0,
+      attempts: def.id === 'requirement' ? 1 : 0,
+      ...(def.id === 'requirement' ? { startedAt: H_NOW - 60_000 } : {}),
+    })),
+    dod: [],
+    createdAt: H_NOW - 3_000_000,
+    updatedAt: H_NOW - 60_000,
+    approvedAt: H_NOW - 3_000_000,
+    ...overrides,
+  }
+}
+
+function hPatchMember(state, role, patch) {
+  Object.assign(state.members.find((candidate) => candidate.role === role), patch)
+  return state
+}
+function hPatchStage(state, stageId, patch) {
+  Object.assign(state.stages.find((candidate) => candidate.id === stageId), patch)
+  return state
+}
+/** `sessionId → 'running' | 'idle'`; a session that is absent is `gone`. */
+function executorProbes(live) {
+  return {
+    isLive: (sessionId) => (live ?? {})[sessionId] !== undefined,
+    isRunning: (sessionId) => (live ?? {})[sessionId] === 'running',
+  }
+}
+
+const H_PROVIDER = {
+  name: 'spawn',
+  capabilities: { agentOptions: false, outputSchema: false, depthLimit: false, toolFilter: false, persona: false },
+  inheritsParentContext: false,
+  async prepareContinuable() {
+    return {}
+  },
+}
+const H_REGISTERED_TOOLS = new Set([
+  'factory_report',
+  'factory_inbox',
+  'factory_block',
+  'factory_plan',
+  'factory_gate',
+  'read',
+  'write',
+  'pwsh',
+])
+
+/**
+ * A hand-rolled host, byte-for-byte the probe semantics the incident ran with.
+ * Used by H1–H10; section I uses the SHIPPED model (`runtime/testing.ts`) so the
+ * two can be compared.
+ */
+function bareHost(options = {}) {
+  const calls = { delivered: [], startContinuable: [], interrupted: [], drained: [] }
+  const symbol = Symbol.for('dsh.subagent.deliverPrompt')
+  const liveAgents = new Map(
+    Object.entries(options.live ?? {}).map(([sessionId, status]) => [sessionId, { id: sessionId, status }]),
+  )
+  let childCounter = 0
+  return {
+    calls,
+    liveAgents,
+    ctx: {
+      subagents: {
+        async startContinuable(spec) {
+          calls.startContinuable.push(spec)
+          childCounter += 1
+          return { childId: options.childId ?? `fresh-${childCounter}`, messageId: `msg-${childCounter}` }
+        },
+        getProvider: (name) => (name === H_PROVIDER.name ? H_PROVIDER : undefined),
+        list: () => [H_PROVIDER.name],
+        interrupt() {},
+        async drainContinuableChildren() {},
+        async listChildren() {
+          return []
+        },
+        [symbol]: async (parent, childId, content, source, signal, delivery) => {
+          if (options.deliverFails !== undefined) throw options.deliverFails
+          calls.delivered.push({ childId, delivery, text: content[0]?.text })
+          return `msg-deliver-${calls.delivered.length}`
+        },
+      },
+      agents: { get: (id) => liveAgents.get(id) },
+      tools: {
+        get: (name) => (H_REGISTERED_TOOLS.has(name) ? { name } : undefined),
+        view: () => ({ restrictableNames: new Set(H_REGISTERED_TOOLS) }),
+      },
+      get: () => undefined,
+    },
+  }
+}
+
+const hCaptain = (ctx) => ({ id: 'captain-verify-h', options: { subagentDepth: 0 }, session: { header: {} }, ctx })
+const hApplyOptions = (now = H_NOW) => ({ provider: 'spawn', signal: new AbortController().signal, now: () => now })
+const DISPATCH_ACTIONS = new Set(['spawn', 'wake', 'rework'])
+const dispatchingActions = (plan) =>
+  plan.decisions.filter((decision) => DISPATCH_ACTIONS.has(decision.action)).map((decision) => decision.action)
+
+await checkAsync('H1 a live executor is never re-dispatched and never reconciled', async () => {
+  for (const mode of ['running', 'idle']) {
+    const state = incidentState()
+    const plan = R.planStageDispatch({
+      state,
+      now: H_NOW,
+      attempts: [],
+      ...executorProbes({ [H_DEAD_SESSION]: mode }),
+    })
+    assert.equal(plan.dispatches.length, 0, `${mode}: dispatched while the executor is live`)
+    assert.equal(plan.decisions[0]?.action, 'wait', `${mode}: decision must be wait`)
+    assert.equal(plan.reconcile.length, 0, `${mode}: a live member must not be reconciled`)
+    assert.match(plan.decisions[0]?.reason ?? '', /不重复派发/, `${mode}: reason must state the no-duplicate rule`)
+    if (mode === 'running') {
+      assert.match(plan.decisions[0]?.reason ?? '', /正在运行/, 'running: reason must name the running state')
+    }
+
+    // With the open ledger attempt still in hand it must STILL wait, and applying
+    // that plan must neither deliver nor spawn.
+    const runtime = bareHost({ live: { [H_DEAD_SESSION]: mode } })
+    const ledger = [
+      { stageId: 'requirement', round: 0, role: 'pm', sessionId: H_DEAD_SESSION, dispatchedAt: H_NOW - 5_000, kind: 'initial' },
+    ]
+    const planned = R.planStageDispatch({ state, now: H_NOW, attempts: ledger, ...executorProbes({ [H_DEAD_SESSION]: mode }) })
+    const outcome = await R.applyStageDispatch(runtime.ctx, hCaptain(runtime.ctx), state, planned, hApplyOptions())
+    assert.equal(planned.dispatches.length, 0, `${mode}+ledger: no dispatch`)
+    assert.equal(runtime.calls.delivered.length, 0, `${mode}+ledger: nothing actually delivered`)
+    assert.equal(runtime.calls.startContinuable.length, 0, `${mode}+ledger: no spawn`)
+    assert.equal(state.stages[0].attempts, 1, `${mode}+ledger: attempts unchanged`)
+    assert.equal(outcome.reconciled.length, 0, `${mode}+ledger: no reconcile`)
+  }
+})
+
+await checkAsync('H2 a gone executor is recovered exactly once with a fresh attempt, and converges', async () => {
+  const state = incidentState()
+  const runtime = bareHost()
+  const plan = R.planStageDispatch({ state, now: H_NOW, attempts: [], ...executorProbes({}) })
+  assert.equal(plan.known, true, 'the stage must be planned')
+  assert.equal(plan.dispatches.length, 1, `exactly one recovery dispatch expected, got ${plan.dispatches.length}`)
+  const decision = plan.dispatches[0] ?? {}
+  assert.equal(decision.action, 'wake', 'recovery action')
+  assert.equal(decision.role, 'pm', 'the stranded member is the target')
+  assert.equal(decision.consumesAttempt, true, 'recovery must consume a fresh attempt')
+  assert.equal(decision.recoveredFromStranded, true, 'recovery must be flagged, never silent')
+  assert.match(decision.reason ?? '', /stranded/, 'reason must name the recovery')
+  assert.match(decision.strandedEvidence ?? '', /ctx\.agents\.get/, 'evidence must quote the probe')
+  assert.match(plan.summary ?? '', /stranded 恢复/, 'plan summary must report the recovery')
+
+  const outcome = await R.applyStageDispatch(runtime.ctx, hCaptain(runtime.ctx), state, plan, hApplyOptions())
+  assert.equal(outcome.applied.length, 1, 'the recovery must be applied')
+  assert.equal(outcome.failed.length, 0, `nothing may fail: ${JSON.stringify(outcome.failed)}`)
+  assert.equal(runtime.calls.delivered.length, 1, 'a real turn must be delivered')
+  assert.equal(runtime.calls.delivered[0]?.childId, H_DEAD_SESSION, 'delivered to the durable session (cold resume)')
+  assert.equal(runtime.calls.delivered[0]?.delivery, 'queue', 'queued as its own turn')
+  assert.equal(state.stages[0].attempts, 2, 'attempts must increment 1 → 2')
+  assert.equal(state.stages[0].round, 0, 'round (gate rejections) must stay untouched')
+  assert.equal(state.members[0].status, 'working', 'the member goes back to working honestly')
+  assert.match(outcome.summary ?? '', /stranded 恢复/, 'outcome summary must report the recovery')
+  assert.match(outcome.summary ?? '', /attempts \+1/, 'outcome summary must report the attempt cost')
+  assert.match(runtime.calls.delivered[0]?.text ?? '', /阶段派发/, 'the delivery is a normal stage dispatch')
+
+  // The in-process ledger may still hold the open attempt: still exactly ONE.
+  const withLedger = incidentState()
+  const ledgerRuntime = bareHost()
+  const ledgerPlan = R.planStageDispatch({
+    state: withLedger,
+    now: H_NOW,
+    attempts: [
+      { stageId: 'requirement', round: 0, role: 'pm', sessionId: H_DEAD_SESSION, dispatchedAt: H_NOW - 60_000, kind: 'initial' },
+    ],
+    ...executorProbes({}),
+  })
+  assert.equal(ledgerPlan.dispatches.length, 1, 'an unsettled attempt + gone ⇒ exactly one recovery')
+  assert.equal(ledgerPlan.dispatches[0]?.action, 'wake', 'recovery action with an open ledger attempt')
+  assert.equal(ledgerPlan.dispatches[0]?.consumesAttempt, true, 'the recovery still costs a fresh attempt')
+  await R.applyStageDispatch(ledgerRuntime.ctx, hCaptain(ledgerRuntime.ctx), withLedger, ledgerPlan, hApplyOptions())
+  assert.equal(withLedger.stages[0].attempts, 2, 'attempts must increment with an open ledger attempt too')
+})
+
+check('H3 the executor verdict is three-state: live / gone / unknown', () => {
+  const state = incidentState()
+  const verdict = (inputs) => R.memberExecutorVerdict({ state, now: H_NOW, ...inputs }, H_DEAD_SESSION)
+  assert.deepEqual(verdict(executorProbes({ [H_DEAD_SESSION]: 'running' })), { state: 'live', running: true }, 'a resident running agent is live/running')
+  assert.deepEqual(verdict(executorProbes({ [H_DEAD_SESSION]: 'idle' })), { state: 'live', running: false }, 'a resident idle agent is live but not running')
+  assert.deepEqual(verdict(executorProbes({})), { state: 'gone', running: false }, 'a probe that answers and finds nobody is gone')
+  assert.deepEqual(verdict({}), { state: 'unknown', running: false }, 'no probe at all must read unknown — NOT gone')
+  assert.equal(verdict({ isLive: () => true, isRunning: () => undefined }).running, false, 'an unanswerable running probe must not claim running')
+  assert.deepEqual(verdict({ isLive: () => true, isRunning: () => false }), { state: 'live', running: false }, 'a live/idle probe set')
+})
+
+check('H4 an unavailable probe fails safe: wait inside the window, recover only past it', () => {
+  const blind = R.planStageDispatch({ state: incidentState(), now: H_NOW, attempts: [] })
+  assert.equal(blind.dispatches.length, 0, 'no probe ⇒ no recovery')
+  assert.equal(blind.decisions[0]?.action, 'wait', 'no probe ⇒ wait')
+  assert.match(blind.decisions[0]?.reason ?? '', /不可判定/, 'the reason must say the executor is undecidable')
+
+  const staleLedger = [
+    { stageId: 'requirement', round: 0, role: 'pm', sessionId: H_DEAD_SESSION, dispatchedAt: H_NOW - H_STALE - 60_000, kind: 'initial' },
+  ]
+  const stale = R.planStageDispatch({ state: incidentState(), now: H_NOW, attempts: staleLedger })
+  assert.equal(stale.dispatches[0]?.action, 'wake', 'past the documented window the fallback recovers')
+  assert.equal(stale.dispatches[0]?.consumesAttempt, true, 'the fallback recovery also consumes an attempt')
+  assert.match(stale.dispatches[0]?.reason ?? '', /停滞阈值/, 'the reason must name the threshold')
+
+  const freshLedger = [
+    { stageId: 'requirement', round: 0, role: 'pm', sessionId: H_DEAD_SESSION, dispatchedAt: H_NOW - 5_000, kind: 'initial' },
+  ]
+  const fresh = R.planStageDispatch({ state: incidentState(), now: H_NOW, attempts: freshLedger })
+  assert.equal(fresh.dispatches.length, 0, 'inside the window it must still wait')
+  assert.match(fresh.decisions[0]?.reason ?? '', /未超时/, 'the reason must name the remaining window')
+
+  const tuned = R.planStageDispatch({ state: incidentState(), now: H_NOW, attempts: freshLedger, staleAfterMs: 1_000 })
+  assert.equal(tuned.dispatches[0]?.action, 'wake', 'the staleness window must be configurable')
+  assert.equal(H_STALE, 30 * 60 * 1000, 'the default window must stay the documented 30 min')
+})
+
+await checkAsync('H5 a stale claimed status is reconciled to idle; a live member never is', async () => {
+  // The rehearsed factory is parked on the checklist gate with lastGate.ok = true.
+  const state = incidentState()
+  hPatchStage(state, 'requirement', {
+    status: 'gate',
+    round: 0,
+    attempts: 1,
+    lastGate: { type: 'checklist', ok: true, detail: 'PRD.md 必备章节 3/3 齐全', at: H_NOW - 1000 },
+  })
+  const runtime = bareHost()
+  const plan = R.planStageDispatch({ state, now: H_NOW, attempts: [], ...executorProbes({}) })
+  assert.equal(plan.dispatches.length, 0, 'a stage awaiting a verdict dispatches nothing')
+  assert.equal(plan.reconcile.length, 1, 'the stale member status must be scheduled for repair')
+  assert.equal(plan.reconcile[0]?.role, 'pm', 'pm is the stale member')
+  assert.equal(plan.reconcile[0]?.from, 'working', 'the repair records the previous status')
+  assert.equal(plan.reconcile[0]?.to, 'idle', 'the repair target is idle')
+  assert.match(plan.reconcile[0]?.reason ?? '', /执行者不在场/, 'the repair reason must quote the probe')
+  assert.match(plan.summary ?? '', /状态收敛/, 'the plan summary must report the repair')
+  assert.equal(plan.notes.some((note) => note.includes('factory_gate')), true, 'the note must still point at factory_gate')
+
+  const outcome = await R.applyStageDispatch(runtime.ctx, hCaptain(runtime.ctx), state, plan, hApplyOptions())
+  assert.equal(outcome.reconciled.length, 1, 'the repair must be applied')
+  assert.equal(state.members[0].status, 'idle', 'the durable status is idle again (no lie)')
+  assert.equal(runtime.calls.delivered.length, 0, 'reconciliation must never message a member')
+  assert.equal(runtime.calls.startContinuable.length, 0, 'reconciliation must never spawn')
+  assert.match(outcome.summary ?? '', /收敛/, 'the outcome summary must report the repair')
+  assert.equal(state.stages[0].attempts, 1, 'reconciliation must not touch attempts')
+
+  // A live member keeps its status.
+  const livePlan = R.planStageDispatch({
+    state: incidentState(),
+    now: H_NOW,
+    attempts: [],
+    ...executorProbes({ [H_DEAD_SESSION]: 'idle' }),
+  })
+  assert.equal(livePlan.reconcile.length, 0, 'a live member must keep its working status')
+})
+
+check('H6 a member that already reported is not re-dispatched, but a rejected stage reopens', () => {
+  const done = hPatchMember(incidentState(), 'pm', { status: 'done' })
+  const donePlan = R.planStageDispatch({ state: done, now: H_NOW, attempts: [], ...executorProbes({}) })
+  assert.equal(donePlan.dispatches.length, 0, 'a done member must not be re-woken on the same stage')
+  assert.equal(donePlan.decisions[0]?.action, 'wait', 'decision for a done member is wait')
+  assert.match(donePlan.decisions[0]?.reason ?? '', /factory_gate/, 'the reason must point at the gate')
+  assert.equal(donePlan.reconcile.length, 0, 'a done member must not be reconciled')
+
+  const rejected = hPatchMember(incidentState(), 'pm', { status: 'done' })
+  hPatchStage(rejected, 'requirement', { status: 'rejected', round: 1, attempts: 1 })
+  const rejectedPlan = R.planStageDispatch({ state: rejected, now: H_NOW, attempts: [], ...executorProbes({}) })
+  assert.equal(rejectedPlan.dispatches[0]?.action, 'rework', 'a rejected stage still owes the rework')
+
+  // A rejected stage recovers as a rework carrying the gate's own rejection list.
+  const withGate = incidentState()
+  hPatchStage(withGate, 'requirement', {
+    status: 'rejected',
+    round: 1,
+    attempts: 1,
+    lastGate: { type: 'checklist', ok: false, detail: 'PRD.md 缺 1/3 节: 非目标', at: H_NOW - 1000 },
+  })
+  const rework = R.planStageDispatch({ state: withGate, now: H_NOW, attempts: [], ...executorProbes({}) }).dispatches[0] ?? {}
+  assert.equal(rework.action, 'rework', 'a rejected stage recovers as a rework')
+  assert.equal(rework.rework?.round, 1, 'the rework round comes from the stage record')
+  assert.deepEqual(rework.rework?.findings, ['PRD.md 缺 1/3 节: 非目标'], 'the gate detail becomes the finding')
+  assert.equal(rework.consumesAttempt, true, 'the rework recovery consumes a fresh attempt')
+})
+
+await checkAsync('H7 an unresumable session is replaced; a transient failure is not', async () => {
+  const notResumable = Object.assign(new Error(`subagent "${H_DEAD_SESSION}" is unavailable`), { code: 'NOT_RESUMABLE' })
+  const state = incidentState()
+  const runtime = bareHost({ deliverFails: notResumable })
+  const plan = R.planStageDispatch({ state, now: H_NOW, attempts: [], ...executorProbes({}) })
+  const outcome = await R.applyStageDispatch(runtime.ctx, hCaptain(runtime.ctx), state, plan, hApplyOptions())
+  assert.equal(runtime.calls.delivered.length, 0, 'the dead delivery must not be repeated')
+  assert.equal(runtime.calls.startContinuable.length, 1, 'a fresh session must be created instead')
+  assert.equal(outcome.applied.length, 1, 'the replacement counts as applied')
+  assert.equal(outcome.applied[0]?.sessionReplaced, H_DEAD_SESSION, 'the replaced session id must be recorded')
+  assert.equal(state.members[0].sessionId, 'fresh-1', 'the member must point at the fresh session')
+  assert.equal(state.stages[0].attempts, 2, 'attempts must increment once')
+  assert.match(outcome.summary ?? '', /替换不可恢复会话/, 'the outcome summary must report the replacement')
+
+  // The same state with a stale session also needs the rework shape honoured; and
+  // a temporary failure must keep the session and cost no attempt.
+  const temporary = Object.assign(new Error('subagent/delivery-unavailable: inbox is busy'), { code: 'DELIVERY_UNAVAILABLE' })
+  const state2 = incidentState()
+  const runtime2 = bareHost({ deliverFails: temporary })
+  const plan2 = R.planStageDispatch({ state: state2, now: H_NOW, attempts: [], ...executorProbes({}) })
+  const outcome2 = await R.applyStageDispatch(runtime2.ctx, hCaptain(runtime2.ctx), state2, plan2, hApplyOptions())
+  assert.equal(runtime2.calls.startContinuable.length, 0, 'a temporary failure must NOT cost the session')
+  assert.equal(state2.members[0].sessionId, H_DEAD_SESSION, 'the session must be kept')
+  assert.equal(outcome2.failed.length, 1, 'the failure must be reported instead')
+  assert.equal(state2.stages[0].attempts, 1, 'a failed dispatch consumes no attempt')
+
+  assert.equal(
+    R.isUnresumableDeliveryError('subagent "x" has no supported continuation state and cannot be resumed; choose a different target'),
+    true,
+    'phrase detection',
+  )
+  assert.equal(R.isUnresumableDeliveryError('subagent/not-resumable'), true, 'remote error code detection')
+  assert.equal(R.isUnresumableDeliveryError('whatever', 'NOT_RESUMABLE'), true, 'SubagentError code detection')
+  assert.equal(
+    R.isUnresumableDeliveryError('subagent/delivery-unavailable: inbox is busy', 'DELIVERY_UNAVAILABLE'),
+    false,
+    'temporary failures must be excluded',
+  )
+  assert.equal(
+    R.isUnresumableDeliveryError('message delivery requires the exact live sender agent', 'UNAUTHORIZED'),
+    false,
+    'authority failures must be excluded',
+  )
+})
+
+await checkAsync('H8 once the executor is back the recovery stops (no thrash)', async () => {
+  const state = incidentState()
+  const runtime = bareHost()
+  const first = R.planStageDispatch({ state, now: H_NOW, attempts: [], ...executorProbes({}) })
+  await R.applyStageDispatch(runtime.ctx, hCaptain(runtime.ctx), state, first, hApplyOptions())
+  assert.equal(state.stages[0].attempts, 2, 'the first recovery consumed an attempt')
+
+  // The re-delivered turn woke the member: the runtime now holds a running agent.
+  const second = R.planStageDispatch({
+    state,
+    now: H_NOW + 1_000,
+    attempts: [
+      { stageId: 'requirement', round: 0, role: 'pm', sessionId: H_DEAD_SESSION, dispatchedAt: H_NOW, kind: 'initial' },
+    ],
+    ...executorProbes({ [H_DEAD_SESSION]: 'running' }),
+  })
+  assert.equal(second.dispatches.length, 0, 'no second recovery while the member runs')
+  assert.equal(second.decisions[0]?.action, 'wait', 'it must wait for the report instead')
+  const outcome = await R.applyStageDispatch(runtime.ctx, hCaptain(runtime.ctx), state, second, hApplyOptions(H_NOW + 1_000))
+  assert.equal(runtime.calls.delivered.length, 1, 'still exactly one delivery overall')
+  assert.equal(state.stages[0].attempts, 2, 'attempts must not grow again')
+  assert.equal(outcome.reconciled.length, 0, 'a running member keeps its working status')
+
+  // Two live members on the planned stage: no duplicates either.
+  const parallel = incidentState()
+  hPatchMember(parallel, 'be_dev', { status: 'working', sessionId: H_LIVE_SESSION, currentStage: 'implement' })
+  hPatchStage(parallel, 'requirement', { status: 'passed' })
+  hPatchStage(parallel, 'implement', { status: 'active', attempts: 1 })
+  const parallelPlan = R.planStageDispatch({
+    state: parallel,
+    now: H_NOW,
+    attempts: [],
+    ...executorProbes({ [H_DEAD_SESSION]: 'running', [H_LIVE_SESSION]: 'running' }),
+  })
+  assert.equal(parallelPlan.dispatches.length, 0, 'two live members ⇒ no dispatch')
+  assert.equal(parallelPlan.reconcile.length, 0, 'live members are never reconciled')
+  assert.equal(parallelPlan.round, 0, 'the plan round must stay 0 (attempts are not rounds)')
+})
+
+check('H9 escalation paths are unchanged by the recovery rules', () => {
+  const blocked = hPatchMember(incidentState(), 'pm', { status: 'blocked' })
+  const blockedPlan = R.planStageDispatch({ state: blocked, now: H_NOW, attempts: [], ...executorProbes({}) })
+  assert.equal(blockedPlan.escalate, true, 'a blocked member must escalate')
+  assert.equal(blockedPlan.dispatches.length, 0, 'a blocked member must not be re-dispatched')
+
+  const exhausted = incidentState()
+  hPatchStage(exhausted, 'requirement', { status: 'rejected', round: 2, attempts: 2 })
+  const exhaustedPlan = R.planStageDispatch({ state: exhausted, now: H_NOW, attempts: [], ...executorProbes({}) })
+  assert.equal(exhaustedPlan.escalate, true, 'rounds exhausted must escalate')
+  assert.equal(exhaustedPlan.dispatches.length, 0, 'no automatic rework past maxRounds')
+  assert.equal(exhaustedPlan.notes.some((note) => note.includes('轮次已用尽')), true, 'the note must explain the exhaustion')
+
+  const unstaffable = incidentState({ members: [{ role: 'fe_dev', status: 'staged', tokens: 0 }] })
+  const unstaffablePlan = R.planStageDispatch({ state: unstaffable, now: H_NOW, attempts: [], ...executorProbes({}), stageId: 'document' })
+  assert.equal(unstaffablePlan.staffing.missing.length > 0, true, 'an unstaffable stage must report the missing role')
+  assert.equal(unstaffablePlan.escalate, true, 'an unstaffable stage must escalate')
+  assert.equal(unstaffablePlan.dispatches.length, 0, 'an unstaffable stage dispatches nothing')
+
+  const removed = hPatchMember(incidentState(), 'pm', { status: 'removed' })
+  const removedPlan = R.planStageDispatch({ state: removed, now: H_NOW, attempts: [], ...executorProbes({}) })
+  assert.equal(removedPlan.decisions[0]?.action, 'skip', 'a removed member must be skipped')
+  assert.equal(removedPlan.reconcile.length, 0, 'a removed member must not be reconciled')
+})
+
+await checkAsync('H10 a recovery\u2019s derived host work is detached from the factory lock', async () => {
+  // The recovery path derives host work (a delivery, or a fresh child creation).
+  // Awaited inside a held factory lock it would ride AsyncLocalStorage into the
+  // member session, whose first factory mutation is then rejected as a lock
+  // RE-ENTRY. The observable is the inherited held set (`isFactoryLockHeld`).
+  const key = `${H_LOCK_PREFIX}recovery`
+  const seen = { deliver: null, spawn: null, control: null }
+  const lockHost = (options = {}) => {
+    const symbol = Symbol.for('dsh.subagent.deliverPrompt')
+    return {
+      subagents: {
+        async startContinuable() {
+          seen.spawn = { held: L.isFactoryLockHeld(key) }
+          return { childId: 'fresh-lock-1', messageId: 'm-spawn' }
+        },
+        getProvider: () => H_PROVIDER,
+        list: () => [H_PROVIDER.name],
+        interrupt() {},
+        async drainContinuableChildren() {},
+        async listChildren() {
+          return []
+        },
+        [symbol]: async () => {
+          seen.deliver = { held: L.isFactoryLockHeld(key) }
+          if (options.deliverThrows !== undefined) throw options.deliverThrows
+          return 'm-deliver'
+        },
+      },
+      agents: { get: () => undefined },
+      tools: {
+        get: (name) => (H_REGISTERED_TOOLS.has(name) ? { name } : undefined),
+        view: () => ({ restrictableNames: new Set(H_REGISTERED_TOOLS) }),
+      },
+      get: () => undefined,
+    }
+  }
+
+  {
+    const state = incidentState()
+    const ctx = lockHost()
+    const plan = R.planStageDispatch({ state, now: H_NOW, attempts: [], ...executorProbes({}) })
+    await L.withFactoryLock(key, async () => {
+      await R.applyStageDispatch(ctx, hCaptain(ctx), state, plan, hApplyOptions())
+      assert.equal(L.isFactoryLockHeld(key), true, 'the caller must still hold the lock after apply')
+    })
+    assert.equal(state.stages[0].attempts, 2, 'the recovery dispatch must happen inside the lock window')
+  }
+  assert.equal(seen.deliver?.held, false, 'the delivery must run detached — the held set must not ride into the member session')
+
+  {
+    const state = incidentState()
+    const notResumable = Object.assign(new Error(`subagent "${H_DEAD_SESSION}" is unavailable`), { code: 'NOT_RESUMABLE' })
+    const ctx = lockHost({ deliverThrows: notResumable })
+    const plan = R.planStageDispatch({ state, now: H_NOW, attempts: [], ...executorProbes({}) })
+    await L.withFactoryLock(key, async () => {
+      await R.applyStageDispatch(ctx, hCaptain(ctx), state, plan, hApplyOptions())
+    })
+    assert.equal(state.members[0].sessionId, 'fresh-lock-1', 'the replacement session must be created inside the lock window')
+  }
+  assert.equal(seen.spawn?.held, false, 'the child creation must run detached — its session must be able to mutate the factory')
+
+  // Negative control: without the detach seam the derived call inherits the held key.
+  await L.withFactoryLock(key, async () => {
+    const inherited = L.isFactoryLockHeld(key)
+    let outcome = 'accepted'
+    try {
+      await L.withFactoryLock(key, async () => 'accepted')
+    } catch (error) {
+      outcome =
+        error instanceof L.FactoryLockReentryError || /reentry/i.test(String(error?.message))
+          ? 'reentry-rejected'
+          : `error:${error?.message}`
+    }
+    seen.control = { held: inherited, outcome }
+  })
+  assert.equal(seen.control?.held, true, 'control: an un-detached derivation sees the held key')
+  assert.equal(seen.control?.outcome, 'reentry-rejected', 'control: its nested acquire is rejected as a re-entry')
+
+  // Queue hygiene for this section's own prefix (F6 owns the F prefix).
+  await LOCK_SLEEP(0)
+  assert.deepEqual(
+    L.factoryLockHeldKeys().filter((entry) => String(entry).startsWith(H_LOCK_PREFIX)),
+    [],
+    'a held key leaked out of the H section',
+  )
+  assert.deepEqual(
+    L.factoryLockQueueStats().filter((entry) => entry.key.startsWith(H_LOCK_PREFIX)),
+    [],
+    `leaked lock queue entries: ${JSON.stringify(L.factoryLockQueueStats().filter((entry) => entry.key.startsWith(H_LOCK_PREFIX)))}`,
+  )
+  assert.deepEqual(
+    L.factoryLockQueueKeys().filter((entry) => entry.key.startsWith(H_LOCK_PREFIX)),
+    [],
+    'a queue entry was never deleted',
+  )
+})
+
+/* ----------------------- I. decision consistency & fake-host model (t25) ---- */
+
+section('I planner decision consistency & the shipped fake-host model')
+
+/*
+ * Ported from the t25 offline harness (`.tmp-runtime-check/t25-planner-consistency.mjs`),
+ * same drift reason as H.
+ *
+ * Two rules:
+ *  - P: a plan that dispatches NOTHING must not contain a decision claiming it
+ *    will (`be_dev→wake` beside `planned=0` was t23's observation 2). The
+ *    suppressed intent survives in `parkedFrom`.
+ *  - K: the fake-host model shipped in `runtime/testing.ts` must keep residency
+ *    and durability apart — a hand-rolled host that answers a constant `undefined`
+ *    fabricates a stranded recovery for a member that was just spawned.
+ */
+const I_NOW = 1791710000000
+const I_DEAD = { isLive: () => false, isRunning: () => undefined }
+const I_LIVE_RUNNING = { isLive: () => true, isRunning: () => true }
+const I_LIVE_IDLE = { isLive: () => true, isRunning: () => false }
+
+/** Lightweight pipeline: requirement(pm) → implement(be_dev) → … */
+function pipelineState(overrides = {}) {
+  const pipelineId = overrides.pipeline ?? 'lightweight'
+  return {
+    id: 't25fac01',
+    name: '批量图片重命名脚本',
+    brief: '写一个批量重命名图片文件的 Python 脚本，支持 dry-run。',
+    taskType: 'script_tool',
+    pipeline: pipelineId,
+    captainSessionId: 'session-verify-i-captain',
+    phase: 'running',
+    securityTriggered: false,
+    members: [
+      { role: 'pm', status: 'working', tokens: 0, sessionId: 'pm-1', currentStage: 'requirement' },
+      { role: 'be_dev', status: 'idle', tokens: 0, sessionId: 'be-1', currentStage: 'implement' },
+      { role: 'reviewer', status: 'staged', tokens: 0 },
+      { role: 'qa', status: 'staged', tokens: 0 },
+      { role: 'devops', status: 'staged', tokens: 0 },
+    ],
+    stages: D.getPipeline(pipelineId).map((def) => ({
+      id: def.id,
+      status: def.id === 'requirement' ? 'active' : 'pending',
+      round: 0,
+      attempts: def.id === 'requirement' ? 1 : 0,
+    })),
+    dod: [],
+    createdAt: I_NOW - 600_000,
+    updatedAt: I_NOW - 60_000,
+    approvedAt: I_NOW - 600_000,
+    ...overrides,
+  }
+}
+
+/** The active implement stage with an idle live be_dev — the P0 baseline shape. */
+function implementBaseline() {
+  const state = pipelineState()
+  hPatchStage(state, 'requirement', { status: 'passed' })
+  hPatchStage(state, 'implement', { status: 'active', attempts: 1 })
+  return state
+}
+
+check('I1 an active stage with an idle live member really does dispatch (the park baseline)', () => {
+  const plan = R.planStageDispatch({ state: implementBaseline(), now: I_NOW, attempts: [], ...I_LIVE_RUNNING })
+  assert.equal(plan.stageId, 'implement', 'the implement stage must be the one planned')
+  assert.equal(plan.dispatches.length >= 1, true, `an active stage must dispatch: ${JSON.stringify(dispatchingActions(plan))}`)
+  assert.equal(dispatchingActions(plan).includes('wake'), true, 'the baseline decision is wake — this is the shape t23 saw')
+  assert.equal(plan.decisions.every((decision) => decision.parkedFrom === undefined), true, 'nothing may be parked in the baseline')
+  assert.equal(plan.escalate, false, 'the baseline must not escalate')
+})
+
+check('I2 a parked stage rewrites its dispatch as wait and keeps parkedFrom', () => {
+  const state = implementBaseline()
+  hPatchStage(state, 'implement', {
+    status: 'gate',
+    attempts: 1,
+    lastGate: { type: 'keyword', ok: true, detail: 'REVIEW.md 结论: APPROVED', at: I_NOW - 1000 },
+  })
+  const plan = R.planStageDispatch({ state, now: I_NOW, attempts: [], stageId: 'implement', ...I_LIVE_RUNNING })
+  assert.equal(plan.dispatches.length, 0, 'planned=0 for a parked stage')
+  assert.deepEqual(dispatchingActions(plan), [], 'no decision may claim it will dispatch')
+  assert.equal(
+    plan.decisions.every((decision) => decision.action === 'wait' || decision.action === 'skip'),
+    true,
+    `every decision must be wait/skip: ${JSON.stringify(plan.decisions.map((decision) => decision.action))}`,
+  )
+  const beDev = plan.decisions.find((decision) => decision.role === 'be_dev') ?? {}
+  assert.equal(beDev.action, 'wait', 'the parked decision is wait')
+  assert.equal(beDev.parkedFrom, 'wake', 'the suppressed intent must be preserved')
+  assert.equal(beDev.consumesAttempt, false, 'a parked decision consumes no attempt')
+  assert.match(beDev.reason ?? '', /factory_gate/, 'the reason must name the unblock action')
+  assert.match(beDev.reason ?? '', /被抑制的原判定「wake」/, 'the reason must quote the suppressed judgement')
+  assert.match(beDev.reason ?? '', /唤醒它开始本阶段/, 'the original reason must stay visible')
+  assert.equal(plan.escalate, false, 'a parked stage is not an escalation')
+  assert.equal(plan.notes.some((note) => note.includes('factory_gate')), true, 'the plan notes must point at factory_gate')
+  assert.equal(
+    plan.notes.some((note) => note.includes('decision 语义已对齐') && note.includes('wake→wait')),
+    true,
+    `the plan notes must record the downgrade: ${JSON.stringify(plan.notes)}`,
+  )
+  assert.match(plan.summary ?? '', /等待门禁裁决/, 'the summary must state the gate state')
+  assert.match(plan.summary ?? '', /降级为 wait/, 'the summary must state the downgrade')
+  assert.equal(plan.reconcile.length, 0, 'nothing to reconcile (the member is live)')
+})
+
+check('I3 the t23 observation verbatim: the stage tools-dev measured no longer reads wake', () => {
+  const state = pipelineState()
+  hPatchMember(state, 'be_dev', { status: 'idle', sessionId: 'be-1', currentStage: 'implement' })
+  hPatchStage(state, 'requirement', { status: 'passed' })
+  hPatchStage(state, 'implement', { status: 'gate', attempts: 1 })
+  const plan = R.planStageDispatch({ state, now: I_NOW, attempts: [], stageId: 'implement', ...I_LIVE_RUNNING })
+  const beDev = plan.decisions.find((decision) => decision.role === 'be_dev')
+  assert.equal(beDev?.action, 'wait', 'the stage tools-dev measured must now read wait')
+  assert.equal(beDev?.parkedFrom, 'wake', '…and still shows what it would have done')
+  assert.equal(plan.dispatches.length, 0, 'planned must stay 0')
+  assert.equal(plan.stageId, 'implement', 'the plan still reports the stage it selected')
+})
+
+check('I4 a parked stage never contradicts escalate:false, even with a blocked member', () => {
+  const state = pipelineState()
+  hPatchMember(state, 'be_dev', { status: 'blocked', sessionId: 'be-1', currentStage: 'implement' })
+  hPatchStage(state, 'requirement', { status: 'passed' })
+  hPatchStage(state, 'implement', { status: 'gate', attempts: 1 })
+  const plan = R.planStageDispatch({ state, now: I_NOW, attempts: [], stageId: 'implement', ...I_LIVE_IDLE })
+  assert.equal(plan.escalate, false, 'a parked stage never escalates')
+  assert.equal(plan.decisions[0]?.action, 'wait', 'a blocked member must not be surfaced as an escalate decision')
+  assert.equal(plan.decisions[0]?.parkedFrom, 'escalate', 'the escalate intent must be preserved')
+  assert.match(plan.decisions[0]?.reason ?? '', /factory_gate/, 'the reason must still point at the gate')
+  assert.match(plan.decisions[0]?.reason ?? '', /BLOCKED/, 'the blocking condition must stay readable')
+  assert.deepEqual(dispatchingActions(plan), [], 'nothing may dispatch')
+})
+
+check('I5 escalation semantics: an exhausted round parks the rework, a plain block keeps escalate', () => {
+  const exhausted = pipelineState()
+  hPatchMember(exhausted, 'pm', { status: 'working', sessionId: 'pm-1', currentStage: 'requirement' })
+  hPatchStage(exhausted, 'requirement', { status: 'rejected', round: 2, attempts: 2 })
+  const plan = R.planStageDispatch({ state: exhausted, now: I_NOW, attempts: [], stageId: 'requirement', ...I_DEAD })
+  assert.equal(plan.escalate, true, 'rounds exhausted still escalates')
+  assert.equal(plan.dispatches.length, 0, 'nothing is dispatched while escalating')
+  assert.deepEqual(dispatchingActions(plan), [], 'no dispatching decision survives an escalation')
+  assert.equal(plan.decisions[0]?.action, 'wait', 'the would-be rework is parked as wait')
+  assert.equal(plan.decisions[0]?.parkedFrom, 'rework', 'the suppressed rework intent must be kept')
+  assert.match(plan.decisions[0]?.reason ?? '', /需要人工介入/, 'the reason must explain the suppression')
+
+  const blocked = pipelineState()
+  hPatchMember(blocked, 'be_dev', { status: 'blocked', sessionId: 'be-1', currentStage: 'implement' })
+  hPatchStage(blocked, 'requirement', { status: 'passed' })
+  hPatchStage(blocked, 'implement', { status: 'active', attempts: 1 })
+  const blockedPlan = R.planStageDispatch({ state: blocked, now: I_NOW, attempts: [], stageId: 'implement', ...I_LIVE_IDLE })
+  assert.equal(blockedPlan.escalate, true, 'a blocked member escalates when nothing is parked')
+  assert.equal(blockedPlan.decisions[0]?.action, 'escalate', 'the escalate decision is kept (the plan says escalate too)')
+  assert.equal(blockedPlan.dispatches.length, 0, 'planned=0 while escalating')
+  assert.deepEqual(dispatchingActions(blockedPlan), [], 'no dispatching decision survives an escalation')
+})
+
+check('I6 breadth: every stage of every template parks with consistent decisions', () => {
+  let checked = 0
+  for (const pipelineId of D.PIPELINE_IDS) {
+    for (const def of D.getPipeline(pipelineId)) {
+      const state = pipelineState({ pipeline: pipelineId })
+      for (const stage of state.stages) {
+        if (stage.id === def.id) continue
+        if (D.stageIndex(pipelineId, stage.id) < D.stageIndex(pipelineId, def.id)) stage.status = 'passed'
+      }
+      hPatchStage(state, def.id, { status: 'gate', attempts: 1 })
+      const plan = R.planStageDispatch({ state, now: I_NOW, attempts: [], stageId: def.id, ...I_DEAD })
+      assert.equal(plan.dispatches.length, 0, `${pipelineId}/${def.id}: planned=0`)
+      assert.deepEqual(dispatchingActions(plan), [], `${pipelineId}/${def.id}: no dispatching decision`)
+      assert.equal(plan.escalate, false, `${pipelineId}/${def.id}: no escalation`)
+      assert.equal(
+        plan.notes.some((note) => note.includes('factory_gate')),
+        true,
+        `${pipelineId}/${def.id}: notes must point at factory_gate`,
+      )
+      checked += 1
+    }
+  }
+  assert.equal(checked >= 40, true, `only ${checked} parked stage plans were checked — the sweep is not covering the templates`)
+  line(`  swept ${checked} parked stage plans across ${D.PIPELINE_IDS.length} templates`)
+})
+
+check('I7 parking does not break the stranded reconcile', () => {
+  const state = pipelineState()
+  hPatchStage(state, 'requirement', { status: 'gate', attempts: 1 })
+  const plan = R.planStageDispatch({ state, now: I_NOW, attempts: [], ...I_DEAD })
+  assert.equal(plan.dispatches.length, 0, 'parked ⇒ planned=0')
+  assert.equal(plan.decisions[0]?.action, 'wait', 'parked decision')
+  assert.equal(plan.decisions[0]?.parkedFrom, 'wake', 'the suppressed recovery must be recorded')
+  assert.equal(plan.reconcile.length, 1, 'the stale status must still be reconciled')
+  assert.equal(plan.reconcile[0]?.from, 'working', 'reconcile keeps its own semantics')
+})
+
+await checkAsync('I8 the shipped fake-host model: residency, cold restart, cold resume, no thrash', async () => {
+  const host = R.createFakeMemberHost()
+  const started = await host.ctx.subagents.startContinuable({
+    provider: 'spawn',
+    label: '产品经理@t25fac01',
+    request: { prompt: [{ type: 'text', text: 'brief' }] },
+  })
+  assert.equal(host.isResident(started.childId), true, 'startContinuable must register the child (residency)')
+  assert.equal(host.catalog.has(started.childId), true, '…and record a durable catalog row')
+  assert.equal(host.probes.isLive(started.childId), true, 'the probe must report the fresh member live')
+  assert.equal(host.probes.isRunning(started.childId), true, 'a freshly started child is running')
+  assert.equal(host.calls.startContinuable.length, 1, 'the start must be recorded')
+  assert.match(host.calls.startContinuable[0]?.promptText ?? '', /brief/, 'the initial prompt must be recorded for assertions')
+
+  const strandedShape = (sessionId) => {
+    const state = pipelineState()
+    hPatchMember(state, 'pm', { status: 'working', sessionId, currentStage: 'requirement' })
+    return state
+  }
+  const justSpawned = R.planStageDispatch({ state: strandedShape(started.childId), now: I_NOW, attempts: [], ...host.probes })
+  assert.equal(justSpawned.dispatches.length, 0, 'a just-spawned member is NOT stranded')
+  assert.equal(justSpawned.decisions[0]?.action, 'wait', 'the planner waits for its report')
+
+  // Cold restart of ONE member: residency gone, durable session kept.
+  host.killSession(started.childId)
+  assert.equal(host.isResident(started.childId), false, 'residency is gone after the restart')
+  assert.equal(host.catalog.has(started.childId), true, 'the durable session survives the restart')
+  const coldState = strandedShape(started.childId)
+  const coldPlan = R.planStageDispatch({ state: coldState, now: I_NOW, attempts: [], ...host.probes })
+  assert.equal(coldPlan.dispatches.length, 1, 'a cold-restarted member IS stranded')
+  assert.equal(coldPlan.dispatches[0]?.action, 'wake', 'the recovery action must be wake')
+  assert.equal(coldPlan.dispatches[0]?.consumesAttempt, true, 'the recovery consumes a fresh attempt')
+  const captainAgent = { id: 'captain-verify-i', options: { subagentDepth: 0 }, session: { header: {} }, ctx: host.ctx }
+  const outcome = await R.applyStageDispatch(host.ctx, captainAgent, coldState, coldPlan, hApplyOptions(I_NOW))
+  assert.equal(outcome.applied.length, 1, 'the recovery must be applied')
+  assert.equal(coldState.stages[0].attempts, 2, 'attempts must increment 1 → 2')
+  assert.equal(host.calls.delivered[0]?.childId, started.childId, 'delivered to the durable session (cold resume)')
+  assert.equal(host.isResident(started.childId), true, 'the delivery must re-register it (cold resume modelled)')
+  const afterResume = R.planStageDispatch({ state: coldState, now: I_NOW + 1000, attempts: [], ...host.probes })
+  assert.equal(afterResume.dispatches.length, 0, 'once back, the planner waits again (no thrash)')
+
+  // Drain releases residency but keeps the durable session.
+  const drainedHost = R.createFakeMemberHost()
+  const drainedStart = await drainedHost.ctx.subagents.startContinuable({ provider: 'spawn', label: 'PM', request: {} })
+  drainedHost.drainChild(drainedStart.childId)
+  assert.equal(drainedHost.isResident(drainedStart.childId), false, 'a drained member must not be resident')
+  assert.equal(drainedHost.catalog.has(drainedStart.childId), true, 'draining keeps the durable catalog row')
+  const drainedPlan = R.planStageDispatch({ state: strandedShape(drainedStart.childId), now: I_NOW, attempts: [], ...drainedHost.probes })
+  assert.equal(drainedPlan.dispatches.length, 1, 'a drained member is re-dispatchable (cold resume)')
+
+  // A full host restart clears every Activation and keeps every session.
+  const restartHost = R.createFakeMemberHost()
+  const first = await restartHost.ctx.subagents.startContinuable({ provider: 'spawn', label: 'A', request: {} })
+  const second = await restartHost.ctx.subagents.startContinuable({ provider: 'spawn', label: 'B', request: {} })
+  assert.equal(restartHost.agents.size, 2, 'two members must be resident')
+  restartHost.killAllSessions()
+  assert.equal(restartHost.agents.size, 0, 'no residency survives a host restart')
+  assert.equal(restartHost.catalog.size, 2, 'both durable sessions survive')
+  assert.equal([first.childId, second.childId].every((id) => restartHost.catalog.has(id)), true, 'catalog rows are the durable truth')
+})
+
+check('I9 the anti-model: the probes the model exists to prevent, and the fail-safe they explain', () => {
+  const state = pipelineState()
+  hPatchMember(state, 'pm', { status: 'working', sessionId: 'spawned-1', currentStage: 'requirement' })
+  const naive = R.planStageDispatch({ state, now: I_NOW, attempts: [], ...R.naiveProbes() })
+  assert.equal(naive.dispatches.length, 1, 'the naive probe set fabricates a recovery for a just-spawned member')
+  assert.equal(naive.dispatches[0]?.action, 'wake', '…as a wake')
+  assert.equal(naive.dispatches[0]?.recoveredFromStranded, true, '…flagged as a stranded recovery')
+  assert.equal(naive.dispatches[0]?.consumesAttempt, true, '…that would burn an attempt')
+  assert.equal(R.createFakeMemberHost({ forgetEverySession: true }).probes.isLive('anything'), false, 'the option and the helper must agree')
+  assert.equal(R.isFakeAgent({ id: 'x', status: 'running' }), true, 'the structural guard must recognise fake agents')
+  assert.equal(R.isFakeAgent({ id: 'x' }), false, 'the guard must reject look-alikes')
+
+  const registryLess = R.createFakeMemberHost({ withoutAgentRegistry: true })
+  assert.equal(registryLess.ctx.agents, undefined, 'no agent registry at all')
+  assert.equal(Object.keys(registryLess.probes).length, 0, 'no probes to spread')
+  const blind = R.planStageDispatch({ state: pipelineState(), now: I_NOW, attempts: [], ...registryLess.probes })
+  assert.equal(blind.dispatches.length, 0, 'without a probe the planner fails safe (wait)')
+  assert.match(blind.decisions[0]?.reason ?? '', /不可判定/, 'the reason must name the missing probe')
+})
+
+await checkAsync('I10 the model drives failure injection and the tool registry', async () => {
+  const failing = Object.assign(new Error('subagent "x" is unavailable'), { code: 'NOT_RESUMABLE' })
+  const host = R.createFakeMemberHost({ deliveryError: failing })
+  const state = pipelineState()
+  hPatchMember(state, 'pm', { status: 'working', sessionId: 'dead-7', currentStage: 'requirement' })
+  const plan = R.planStageDispatch({ state, now: I_NOW, attempts: [], ...I_DEAD })
+  const captainAgent = { id: 'captain-verify-i', options: { subagentDepth: 0 }, session: { header: {} }, ctx: host.ctx }
+  const outcome = await R.applyStageDispatch(host.ctx, captainAgent, state, plan, hApplyOptions(I_NOW))
+  assert.equal(outcome.applied[0]?.sessionReplaced, 'dead-7', 'the model must drive the session-replacement path')
+  assert.equal(host.calls.startContinuable.length, 1, 'a replacement session must be created')
+
+  const tools = R.createFakeMemberHost()
+  assert.equal(tools.ctx.tools.get('factory_report')?.name, 'factory_report', 'member tools must be registered')
+  assert.equal(tools.ctx.tools.view().restrictableNames.has('factory_gate'), true, 'the registry view lists captain tools')
+  assert.equal(tools.ctx.tools.get('does_not_exist'), undefined, 'unknown names stay unknown')
+  assert.equal(R.FAKE_HOST_DELIVER_SYMBOL_KEY, 'dsh.subagent.deliverPrompt', 'the documented symbol key must not move')
+  assert.equal(Symbol.for(R.FAKE_HOST_DELIVER_SYMBOL_KEY), Symbol.for('dsh.subagent.deliverPrompt'), 'the key must be the global symbol the host installs')
+})
+
+/*
+ * Tail guard: G runs before H/I, so the "nothing is still in flight" verdict has
+ * to be re-measured after the last new async check — an un-awaited check added
+ * below G would otherwise escape the summary (the F-section bug of t22).
+ */
+const tailFloating = inFlightChecks.size
+
+check('I11 the tail is drained: no checkAsync(...) verdict can escape the summary', () => {
+  assert.equal(
+    tailFloating,
+    0,
+    `${tailFloating} async check(s) were still in flight past section I — await them, ` +
+      'otherwise their verdict never reaches the exit code',
+  )
+})
+
 /* ------------------------------------------------------------------ summary */
 
 line(`\n${'-'.repeat(66)}`)
 if (stats.failed === 0) {
   line(`SUCCESS: ${stats.passed}/${stats.ran} checks passed - L1 offline verification green`)
   line('sections: A routing | B pipeline | C gates | D DoD | E store | F lock detach & serialisation')
-  line(`subject: ${rel(LIBS[0][1])} + ${rel(LIBS[1][1])} + ${rel(LIBS[2][1])}`)
+  line('          G harness self-check | H stranded recovery & executor verdict | I planner decisions & fake-host model')
+  line(`subject: ${rel(LIBS[0][1])} + ${rel(LIBS[1][1])} + ${rel(LIBS[2][1])} + ${rel(LIBS[3][1])}`)
   process.exit(0)
 }
 

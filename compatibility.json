@@ -132,8 +132,8 @@
     "typecheck": "pnpm typecheck",
     "build": "pnpm build",
     "l1Offline": "node scripts/verify.mjs",
-    "l1Subjects": "lib/domain (pure logic) + lib/store (durable state) + lib/store/lock (lock detach & FIFO serialisation)",
-    "l1Sections": "A routing / B pipeline / C gates / D DoD / E store round-trip / F lock detach & serialisation",
+    "l1Subjects": "lib/domain (pure logic) + lib/store (durable state) + lib/store/lock (lock detach & FIFO serialisation) + lib/runtime (scheduler planner decisions & the shipped fake-host model)",
+    "l1Sections": "A routing / B pipeline / C gates / D DoD / E store round-trip / F lock detach & serialisation / G harness self-check / H stranded attempt recovery & executor verdict / I planner decision consistency & fake-host model. F/H/I double as the red-proven regression guards for the three defects that were only ever found offline (F = lock detach, t22; H = stranded attempt recovery + the three-state executor verdict, t21; I = parked decisions keeping `parkedFrom`, t25/t23): each guard was proven to fail by mutating a throwaway copy of lib/ and re-running this suite.",
     "l1SourceAudit": "Section F also audits the source tree (src/**): every session-lifecycle call site must sit inside runDetachedFromFactoryLocks(...); it needs a repository checkout, not just lib/",
     "installDoctor": "node scripts/doctor.mjs"
   }

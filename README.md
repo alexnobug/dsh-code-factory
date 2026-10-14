@@ -69,7 +69,7 @@ carries the default config below.
 pnpm install
 pnpm typecheck      # tsc -p tsconfig.json --noEmit  &&  tsc -p tsconfig.client.json --noEmit
 pnpm build          # host: tsc → lib/   client: tsc → lib/client/ → tsdown → lib/client.js
-pnpm verify         # L1 offline self-check: scripts/verify.mjs (43 checks, 7 sections)
+pnpm verify         # L1 offline self-check: scripts/verify.mjs (64 checks, 9 sections)
 pnpm run doctor:install   # installation doctor: scripts/doctor.mjs (8 checks)
 ```
 
@@ -81,7 +81,7 @@ Measured on this refresh (re-run the commands to re-check):
 
 | Command | Result | Notes |
 |---|---|---|
-| `node scripts/verify.mjs` | ✅ exit 0 — 43/43 green (A–G: routing / pipeline / gates / DoD / store / lock / harness) | Subject under test is the compiled `lib/domain` + `lib/store`; offline, no host, no network |
+| `node scripts/verify.mjs` | ✅ exit 0 — 64/64 green (A–I: routing / pipeline / gates / DoD / store / lock / harness / stranded recovery / planner decisions) | Subject under test is the compiled `lib/domain` + `lib/store`; offline, no host, no network |
 | `pnpm run doctor:install` | ✅ exit 0 — 8/8 | Installation face: node engine, `lib/index.js`, `lib/client.js`, closure-factory registration, bundle patch, name match, `compatibility.json`, 17/17 peer packages |
 | `pnpm build` | ✅ exit 0 — `tsc` host → `tsc` client → `tsdown` | Rebuilds `lib/` (host output) and `lib/client.js` (closure-factory bundle) |
 | `node scripts/check-docs.mjs` | ✅ exit 0 — every documented number matches its source | Guards the numbers above from drifting again (see below) |
@@ -158,7 +158,7 @@ src/
   prompt/           captain protocol + member brief                (landed, wired at order 118)
   web/              HTTP status route + snapshot projection        (landed; skipped without a webServer)
   client/           cockpit panel (browser half)                   (landed → lib/client.js)
-scripts/            verify.mjs (L1 offline, 43 checks) · doctor.mjs (8 install checks) · check-docs.mjs (doc numbers)
+scripts/            verify.mjs (L1 offline, 64 checks) · doctor.mjs (8 install checks) · check-docs.mjs (doc numbers)
 docs/               API contract, role/pipeline spec, architecture, E2E acceptance
 ```
 
