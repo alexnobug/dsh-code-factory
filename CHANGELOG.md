@@ -20,6 +20,45 @@
 - tag 本身也受检：`v0.2.0` 指向的那个提交，它的 `package.json` 必须声明的正是
   0.2.0。把 tag 打在别版本的提交上会失败。
 
+## [0.2.2] — 2026-10-18
+
+适配宿主 DSH `0.2.1-rc.2`：durable-child API 改了名，另有两处「只在文档里成立」的
+说法被这次升级照出来。
+
+### 变更 / Changed
+
+- durable-child API 迁移：`startContinuable` → `startActivation`，
+  `ContinuableStartSpec` → `SubagentActivationSpec`（新增必填 `delivery`），
+  `drainContinuableChildren` → `drainChildren`，返回值不再包 `{ value }` 信封。
+  成员派遣、回收、委派守卫、假宿主、三个演练与 `verify` 全部跟着迁移。（本次提交）
+- 成员启动显式声明 `delivery: 'parent'`：成员是队长持有的持久子会话，插件从不等待
+  `activation.result`，选 `'caller'` 会丢掉队长必须看到的结算通知。（本次提交）
+- `messageId` 端到端改为可选：宿主没给就省略这个字段，不写空串、不加断言操作符。（本次提交）
+- peer 区间放宽为 `^0.2.0-rc.2 || ^0.2.1-rc.2`。`^0.2.0-rc.2` 按 semver §11 的预发布
+  规则**不接受** `0.2.1-rc.2`，只改版本号会让真实安装报 unmet peer。（本次提交）
+- devDependencies 升到 `0.2.1-rc.2`。（本次提交）
+
+### 修复 / Fixed
+
+- **编制上限（H3 的漏网处）。** `cordis.patch.yml` 里写死的 `maxMembers: 8` 会把
+  `web_fullstack`（模板 11 人）裁掉 `ui_designer` / `db_arch` / `sys_arch`——正是设计
+  阶段要的三岗。代码默认值早已改成算出来的 `DEFAULT_MAX_MEMBERS`，但随包 patch 一直
+  覆盖着它。现在 patch 不写这个键，默认值由 schema 取算出来的值；README、README_ZH、
+  `docs/API-CONTRACTS.md` 里「默认 8」一并改正。（本次提交）
+- `smoke:load` 不再把 pnpm 的**给人看的输出**当契约。`dsh plugin add` 的日志格式变了
+  （`link:` 变成 `<- 路径`，tarball 那条只剩一个 `+`），旧断言因此误红。改为读 profile
+  实际写入的 `package.json` 依赖说明符，并新增一条「宿主满足本插件声明的每条 peer
+  区间」的断言。（本次提交）
+- `compatibility.json` 里 `dsh-subagent` 的角色说明、`cordis.patch.yml` 的注释还写着
+  老方法名。（本次提交）
+
+### 已知边界
+
+- DSH `0.2.1-rc.2` 的启动路径**不再应用 `persona` / `toolFilter`**，所以「成员只有三个
+  factory 工具」不再由宿主强制。字段仍照传（0.2.0 宿主与假宿主仍认），「成员不得再
+  委派」由插件自己的 `installMemberDelegationGuard` 在运行期拒绝。详见
+  `docs/limitations.md` §5。（本次提交）
+
 ## [0.2.1] — 2026-10-15
 
 自 `v0.2.0` 起的工程化整改：把门禁、编排、可观测性与交付链路上「只在文档里成立」

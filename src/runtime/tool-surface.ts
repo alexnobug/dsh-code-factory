@@ -3,18 +3,24 @@
  * name-liveness check every spawn must pass first.
  *
  * Why this file exists (API-CONTRACTS §3 陷阱 #6):
- * `SubagentStartRequest.toolFilter` is applied by the in-process backend as a
- * scoped `tools.restrict()` in the child's creation window, and `restrict()` is
- * documented to reject **unknown names with a hard error**:
+ * a scoped `tools.restrict()` rejects **unknown names with a hard error**:
  *
  *   `tools.restrict() names unknown global tool "x"; known global tools: a, b, c`
- *   — `node_modules/@deepseek-ai/dsh-tools/lib/index.js:2908` (0.2.0-rc.2)
+ *   — `node_modules/@deepseek-ai/dsh-tools/lib/index.js:3004` (0.2.1-rc.2)
  *
- * A single unknown name therefore aborts **every** member spawn. The reference
- * plugin learned this the hard way (#163, #164) and its fix is the model this
- * module follows: resolve the filter against the *running host's* registry view
- * first, then let the caller retry without any name the host reports as unknown
- * (`compat.startWithLenientFilter`).
+ * A single unknown name therefore aborts **every** member spawn that lets the
+ * host apply the filter. The reference plugin learned this the hard way (#163,
+ * #164) and its fix is the model this module follows: resolve the filter against
+ * the *running host's* registry view first, then let the caller retry without
+ * any name the host reports as unknown (`compat.startWithLenientFilter`).
+ *
+ * 0.2.1-rc.2 note: `toolFilter` is no longer part of the public start request
+ * (`SubagentStartRequest` / `SubagentActivationSpec` dropped it; the host applies
+ * persona and tool restrictions from the preset composition instead). This
+ * module still computes the deny list because the factory records it as the
+ * member's intended restriction (see `members.MemberStartRequest`, which carries
+ * it as a documented extension field) and because the name-liveness preflight is
+ * what keeps a host that *does* honour the field from aborting a spawn.
  *
  * Why the member filter is **deny-based**, not `allow`-based:
  * `ToolRestriction.allow` means "keep only these global tools" — a three-entry
@@ -30,16 +36,16 @@
  * API provenance:
  *  - `ctx.tools.get(name, scope?): ToolDefinition | undefined` — live
  *    `cordis_inspect_query` → host `Service.listService {service:'tools'}` and
- *    `node_modules/@deepseek-ai/dsh-tools/lib/types/index.d.ts:689`.
+ *    `node_modules/@deepseek-ai/dsh-tools/lib/types/index.d.ts:691`.
  *  - `tools.view(scope).restrictableNames` — **runtime-only** surface: `view` is
- *    `private` in the 0.2.0-rc.2 `.d.ts` but is a plain prototype method in the
- *    shipped bundle (`dsh-tools/lib/index.js:2959`, field built at `:2969`).
+ *    `private` in the 0.2.1-rc.2 `.d.ts` but is a plain prototype method in the
+ *    shipped bundle (`dsh-tools/lib/index.js:3055`, field built at `:3065`).
  *    Probed defensively: absent ⇒ `undefined` ⇒ the static candidate list is
  *    validated name-by-name with `tools.get()` instead.
  *  - `ToolRestriction { allow?, deny? }` —
  *    `node_modules/@deepseek-ai/dsh-tools/lib/types/index.d.ts:508`.
  *  - `run_code` is reserved by `tools.restrict()` and naming it throws
- *    (`dsh-tools/lib/index.js:2905`) — never emitted by this module.
+ *    (`dsh-tools/lib/index.js:3001`) — never emitted by this module.
  *
  * @module dsh-code-factory/runtime/tool-surface
  */

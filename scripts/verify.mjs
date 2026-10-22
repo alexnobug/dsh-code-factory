@@ -3117,7 +3117,7 @@ const H_REGISTERED_TOOLS = new Set([
  * two can be compared.
  */
 function bareHost(options = {}) {
-  const calls = { delivered: [], startContinuable: [], interrupted: [], drained: [] }
+  const calls = { delivered: [], startActivation: [], interrupted: [], drained: [] }
   const symbol = Symbol.for('dsh.subagent.deliverPrompt')
   const liveAgents = new Map(
     Object.entries(options.live ?? {}).map(([sessionId, status]) => [sessionId, { id: sessionId, status }]),
@@ -3128,15 +3128,15 @@ function bareHost(options = {}) {
     liveAgents,
     ctx: {
       subagents: {
-        async startContinuable(spec) {
-          calls.startContinuable.push(spec)
+        async startActivation(spec) {
+          calls.startActivation.push(spec)
           childCounter += 1
           return { childId: options.childId ?? `fresh-${childCounter}`, messageId: `msg-${childCounter}` }
         },
         getProvider: (name) => (name === H_PROVIDER.name ? H_PROVIDER : undefined),
         list: () => [H_PROVIDER.name],
         interrupt() {},
-        async drainContinuableChildren() {},
+        async drainChildren() {},
         async listChildren() {
           return []
         },
@@ -3189,7 +3189,7 @@ await checkAsync('H1 a live executor is never re-dispatched and never reconciled
     const outcome = await R.applyStageDispatch(runtime.ctx, hCaptain(runtime.ctx), state, planned, hApplyOptions())
     assert.equal(planned.dispatches.length, 0, `${mode}+ledger: no dispatch`)
     assert.equal(runtime.calls.delivered.length, 0, `${mode}+ledger: nothing actually delivered`)
-    assert.equal(runtime.calls.startContinuable.length, 0, `${mode}+ledger: no spawn`)
+    assert.equal(runtime.calls.startActivation.length, 0, `${mode}+ledger: no spawn`)
     assert.equal(state.stages[0].attempts, 1, `${mode}+ledger: attempts unchanged`)
     assert.equal(outcome.reconciled.length, 0, `${mode}+ledger: no reconcile`)
   }
@@ -3302,7 +3302,7 @@ await checkAsync('H5 a stale claimed status is reconciled to idle; a live member
   assert.equal(outcome.reconciled.length, 1, 'the repair must be applied')
   assert.equal(state.members[0].status, 'idle', 'the durable status is idle again (no lie)')
   assert.equal(runtime.calls.delivered.length, 0, 'reconciliation must never message a member')
-  assert.equal(runtime.calls.startContinuable.length, 0, 'reconciliation must never spawn')
+  assert.equal(runtime.calls.startActivation.length, 0, 'reconciliation must never spawn')
   assert.match(outcome.summary ?? '', /收敛/, 'the outcome summary must report the repair')
   assert.equal(state.stages[0].attempts, 1, 'reconciliation must not touch attempts')
 
@@ -3351,7 +3351,7 @@ await checkAsync('H7 an unresumable session is replaced; a transient failure is 
   const plan = R.planStageDispatch({ state, now: H_NOW, attempts: [], ...executorProbes({}) })
   const outcome = await R.applyStageDispatch(runtime.ctx, hCaptain(runtime.ctx), state, plan, hApplyOptions())
   assert.equal(runtime.calls.delivered.length, 0, 'the dead delivery must not be repeated')
-  assert.equal(runtime.calls.startContinuable.length, 1, 'a fresh session must be created instead')
+  assert.equal(runtime.calls.startActivation.length, 1, 'a fresh session must be created instead')
   assert.equal(outcome.applied.length, 1, 'the replacement counts as applied')
   assert.equal(outcome.applied[0]?.sessionReplaced, H_DEAD_SESSION, 'the replaced session id must be recorded')
   assert.equal(state.members[0].sessionId, 'fresh-1', 'the member must point at the fresh session')
@@ -3365,7 +3365,7 @@ await checkAsync('H7 an unresumable session is replaced; a transient failure is 
   const runtime2 = bareHost({ deliverFails: temporary })
   const plan2 = R.planStageDispatch({ state: state2, now: H_NOW, attempts: [], ...executorProbes({}) })
   const outcome2 = await R.applyStageDispatch(runtime2.ctx, hCaptain(runtime2.ctx), state2, plan2, hApplyOptions())
-  assert.equal(runtime2.calls.startContinuable.length, 0, 'a temporary failure must NOT cost the session')
+  assert.equal(runtime2.calls.startActivation.length, 0, 'a temporary failure must NOT cost the session')
   assert.equal(state2.members[0].sessionId, H_DEAD_SESSION, 'the session must be kept')
   assert.equal(outcome2.failed.length, 1, 'the failure must be reported instead')
   assert.equal(state2.stages[0].attempts, 1, 'a failed dispatch consumes no attempt')
@@ -3464,14 +3464,14 @@ await checkAsync('H10 a recovery\u2019s derived host work is detached from the f
     const symbol = Symbol.for('dsh.subagent.deliverPrompt')
     return {
       subagents: {
-        async startContinuable() {
+        async startActivation() {
           seen.spawn = { held: L.isFactoryLockHeld(key) }
           return { childId: 'fresh-lock-1', messageId: 'm-spawn' }
         },
         getProvider: () => H_PROVIDER,
         list: () => [H_PROVIDER.name],
         interrupt() {},
-        async drainContinuableChildren() {},
+        async drainChildren() {},
         async listChildren() {
           return []
         },
@@ -3788,17 +3788,18 @@ check('I7 parking does not break the stranded reconcile', () => {
 
 await checkAsync('I8 the shipped fake-host model: residency, cold restart, cold resume, no thrash', async () => {
   const host = R.createFakeMemberHost()
-  const started = await host.ctx.subagents.startContinuable({
+  const started = await host.ctx.subagents.startActivation({
     provider: 'spawn',
     label: '产品经理@t25fac01',
     request: { prompt: [{ type: 'text', text: 'brief' }] },
+    delivery: 'parent',
   })
-  assert.equal(host.isResident(started.childId), true, 'startContinuable must register the child (residency)')
+  assert.equal(host.isResident(started.childId), true, 'startActivation must register the child (residency)')
   assert.equal(host.catalog.has(started.childId), true, '…and record a durable catalog row')
   assert.equal(host.probes.isLive(started.childId), true, 'the probe must report the fresh member live')
   assert.equal(host.probes.isRunning(started.childId), true, 'a freshly started child is running')
-  assert.equal(host.calls.startContinuable.length, 1, 'the start must be recorded')
-  assert.match(host.calls.startContinuable[0]?.promptText ?? '', /brief/, 'the initial prompt must be recorded for assertions')
+  assert.equal(host.calls.startActivation.length, 1, 'the start must be recorded')
+  assert.match(host.calls.startActivation[0]?.promptText ?? '', /brief/, 'the initial prompt must be recorded for assertions')
 
   const strandedShape = (sessionId) => {
     const state = pipelineState()
@@ -3829,7 +3830,7 @@ await checkAsync('I8 the shipped fake-host model: residency, cold restart, cold 
 
   // Drain releases residency but keeps the durable session.
   const drainedHost = R.createFakeMemberHost()
-  const drainedStart = await drainedHost.ctx.subagents.startContinuable({ provider: 'spawn', label: 'PM', request: {} })
+  const drainedStart = await drainedHost.ctx.subagents.startActivation({ provider: 'spawn', label: 'PM', request: {}, delivery: 'parent' })
   drainedHost.drainChild(drainedStart.childId)
   assert.equal(drainedHost.isResident(drainedStart.childId), false, 'a drained member must not be resident')
   assert.equal(drainedHost.catalog.has(drainedStart.childId), true, 'draining keeps the durable catalog row')
@@ -3838,8 +3839,8 @@ await checkAsync('I8 the shipped fake-host model: residency, cold restart, cold 
 
   // A full host restart clears every Activation and keeps every session.
   const restartHost = R.createFakeMemberHost()
-  const first = await restartHost.ctx.subagents.startContinuable({ provider: 'spawn', label: 'A', request: {} })
-  const second = await restartHost.ctx.subagents.startContinuable({ provider: 'spawn', label: 'B', request: {} })
+  const first = await restartHost.ctx.subagents.startActivation({ provider: 'spawn', label: 'A', request: {}, delivery: 'parent' })
+  const second = await restartHost.ctx.subagents.startActivation({ provider: 'spawn', label: 'B', request: {}, delivery: 'parent' })
   assert.equal(restartHost.agents.size, 2, 'two members must be resident')
   restartHost.killAllSessions()
   assert.equal(restartHost.agents.size, 0, 'no residency survives a host restart')
@@ -3876,7 +3877,7 @@ await checkAsync('I10 the model drives failure injection and the tool registry',
   const captainAgent = { id: 'captain-verify-i', options: { subagentDepth: 0 }, session: { header: {} }, ctx: host.ctx }
   const outcome = await R.applyStageDispatch(host.ctx, captainAgent, state, plan, hApplyOptions(I_NOW))
   assert.equal(outcome.applied[0]?.sessionReplaced, 'dead-7', 'the model must drive the session-replacement path')
-  assert.equal(host.calls.startContinuable.length, 1, 'a replacement session must be created')
+  assert.equal(host.calls.startActivation.length, 1, 'a replacement session must be created')
 
   const tools = R.createFakeMemberHost()
   assert.equal(tools.ctx.tools.get('factory_report')?.name, 'factory_report', 'member tools must be registered')

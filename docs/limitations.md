@@ -111,18 +111,28 @@
 
 ---
 
-## 5. ⚠️ "成员不得派生"靠的是 toolFilter deny 名单，不是 `maxDepth`
+## 5. 🚫 0.2.1-rc.2 起，"成员只能看 3 个 factory 工具 / 不得派生"不再由 host 强制
 
-- **故意不传 `maxDepth`**：`src/runtime/members.ts:25-31`、`:87` 解释了原因——`maxDepth` 的深度判定是
+- **发生了什么**：0.2.1-rc.2 从 `SubagentStartRequest` / `SubagentActivationSpec` 里删除了
+  `persona` 与 `toolFilter`（类型里已无这两个字段）。`manager.startLocal` 只把
+  provider / label / agentOptions 写进 descriptor，子组合只带 `agentPreset`
+  （`dsh-subagent/lib/index.js:1403-1411`、`:1451`）；`toolFilter` 只在 **cold resume**
+  时从历史 descriptor 重放（`lib/index.js:383-395`）⇒ 新激活的成员**继承父 composition**，
+  插件随请求发送的 deny 名单**不会被 `tools.restrict()` 执行**。
+- **插件仍保留的约束**：`src/runtime/tool-surface.ts` 继续按活注册表计算 deny 名单，并把
+  `toolFilter` 作为文档化扩展字段随 `MemberStartRequest` 发送（`src/runtime/members.ts`）；
+  父链守卫 `installMemberDelegationGuard`（`src/runtime/compat.ts`）仍在委派入口拦截成员再派生。
+  这些是**纵深防御**，不是 host 强制的边界。
+- **后果**：成员的工具面现在由父 composition 决定 ⇒ 若父 composition 里有队长工具或委派工具，
+  成员**能看到并调用**它们。"成员只拥有 3 个 factory 工具"在本版本**不成立**。
+  需要产品决策：给成员挂一个带 `toolFilter` 的 `agentPreset`，或在宿主恢复支持前接受该风险。
+  契约背景见 [API-CONTRACTS.md](API-CONTRACTS.md) §1.4。
+- **`maxDepth` 仍然故意不传**：`src/runtime/members.ts` 的头注释解释了原因——`maxDepth` 的深度判定是
   `childDepth > maxDepth ⇒ SubagentDepthError`，队长深度为 0 时传 `maxDepth: 0` 会**让每一次 spawn 都失败**
-  （连成员本身都创建不出来）。契约见 [API-CONTRACTS.md](API-CONTRACTS.md) §1.4（maxDepth 陷阱，第 164-184 行）。
-- 实际约束：成员工具面用 **deny 名单**（按活注册表逐名校验）剔掉所有委派类工具，
-  再加父链守卫。见 `src/runtime/tool-surface.ts:19-24`（为什么是 deny-based 而不是 allow-based）、
-  `:246`（"deny 掉每一个委派工具"）。成员基础工具面 = `factory_report` / `factory_inbox` / `factory_block`
-  （`src/runtime/tool-surface.ts:60`）。
-- 残余风险：名单基于**宿主当前注册的工具名**枚举 + 显式 deny 列表。若宿主新增了别的委派工具名而
+  （连成员本身都创建不出来）。契约见 [API-CONTRACTS.md](API-CONTRACTS.md) §1.4（maxDepth 陷阱）。
+- **残余风险**：名单基于**宿主当前注册的工具名**枚举 + 显式 deny 列表。若宿主新增了别的委派工具名而
   名单没跟上，理论上成员可能看到它（这也是为什么 `tool-surface.ts` 要在 spawn 前做名字存活校验：
-  含一个未注册的名字会让每次 spawn 都失败）。
+  对仍应用该字段的 host，含一个未注册的名字会让每次 spawn 都失败）。
 
 ---
 

@@ -19,13 +19,23 @@
         # ctx.subagents provider used to spawn members ('spawn' or 'fork').
         memberProvider: spawn
         # NOTE: there is deliberately NO `memberMaxDepth` here.
-        # Passing `maxDepth: 0` to startContinuable makes EVERY member spawn throw
+        # Passing `maxDepth: 0` to startActivation makes EVERY member spawn throw
         # SubagentDepthError (a captain at depth 0 produces children at depth 1,
         # and the check is `childDepth > maxDepth`). It also does not inherit to
         # the member's own delegations, so it cannot express "members may not
-        # spawn subagents" anyway. Depth 0 is enforced by denying every
-        # delegation-shaped tool in the member toolFilter instead.
-        # Roster cap; the mandatory triangle (pm + qa + one dev) is never trimmed.
-        maxMembers: 8
+        # spawn subagents" anyway. "Members may not delegate" is enforced instead
+        # by `installMemberDelegationGuard`, which wraps `startActivation` and
+        # refuses a delegation whose parent is a member. (Before 0.2.1-rc.2 the
+        # same rule was also expressed through the member `toolFilter`; the 0.2.1
+        # host start path no longer applies `persona`/`toolFilter`, so that guard
+        # is now the only enforcement — see docs/limitations.md §5.)
+        # NOTE: there is deliberately NO `maxMembers` here either. Its schema
+        # default is `DEFAULT_MAX_MEMBERS`, which is COMPUTED from the widest
+        # pipeline template (currently 11) so that no template is silently
+        # trimmed. Writing a literal here re-introduces exactly the H3 defect: it
+        # used to be 8, `web_fullstack` needs 11, and the trim order drops
+        # `ui_designer` / `db_arch` / `sys_arch` first — the three roles the
+        # design stage exists for. Set this key only to LOWER the cap on purpose
+        # (`factory_plan`'s own `maxMembers` argument overrides it per factory).
         # Register the deterministic `/factory` activation surfaces.
         slashCommand: true

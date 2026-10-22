@@ -30,7 +30,7 @@
  * reference plugin `@nanmicoder/dsh-agent-teams` does the same with
  * `'agent-teams-command'`.
  *
- * API provenance (verified against the installed 0.2.0-rc.2 packages):
+ * API provenance (verified against the installed 0.2.1-rc.2 packages):
  *  - `ctx.commands.register(definition): () => void` — live
  *    `cordis_inspect_query` → host `Service.listService {service:'commands'}`,
  *    and `node_modules/@deepseek-ai/dsh-commands/lib/types/index.d.ts`.

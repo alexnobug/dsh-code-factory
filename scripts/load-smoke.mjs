@@ -480,7 +480,21 @@ try {
     installed = runDsh(['plugin', '--profile', PROFILE, 'add', REPO_ROOT], { cwd: WORKSPACE })
   }
   expectEqual('installing this repository into the scratch profile exits 0', installed.status, 0)
-  expectMatch('pnpm installed it by path, not from a registry', `${installed.stdout}\n${installed.stderr}`, /dsh-code-factory\s+(link|file):/i)
+  // Deliberately NOT asserted here: how pnpm prints the add summary. That text is
+  // a human-facing progress line, not a contract — it changed from
+  // `+ dsh-code-factory link:<path>` to `+ dsh-code-factory 0.2.1 <- <path>` between
+  // two pnpm releases, and asserting on it makes this gate fail for a formatting
+  // change while the install it describes is perfectly correct. The same fact is
+  // proven structurally two lines below, off the profile manifest pnpm actually
+  // wrote. What pnpm's output IS still allowed to prove is that the host satisfies
+  // the ranges this plugin declares — that is a real compatibility fact, and a
+  // stale declaration is a defect we want to see here, not discover later.
+  expectTrue(
+    'the host satisfies every peer range this plugin declares (no unmet-peer warning)',
+    !/peerDependencies specifi|unmet peer dependenc/i.test(`${installed.stdout}\n${installed.stderr}`),
+    'no peer warning',
+    JSON.stringify(`${installed.stdout}\n${installed.stderr}`.trim().slice(0, 400)),
+  )
   expectTrue('the profile now links this repository', existsSync(join(HOME_DIR, 'profiles', PROFILE, 'node_modules', 'dsh-code-factory')), 'node_modules/dsh-code-factory')
   const installedProfile = JSON.parse(readFileSync(join(HOME_DIR, 'profiles', PROFILE, 'package.json'), 'utf8'))
   const dependencySpec = String(installedProfile.dependencies?.['dsh-code-factory'] ?? '')
@@ -587,7 +601,14 @@ try {
 
   const added = runPacked(['plugin', '--profile', PACKED_PROFILE, 'add', tarball, '--offline'])
   expectEqual('installing the packed artifact exits 0', added.status, 0)
-  expectMatch('pnpm installed the artifact as a file, not a link', `${added.stdout}\n${added.stderr}`, /dsh-code-factory\s+file:/i)
+  // Same reason as stage C: pnpm's add summary is progress text, not a contract.
+  // The `file:` / `link:` fact is read off the profile manifest the install wrote.
+  expectTrue(
+    'the host satisfies every peer range this plugin declares (no unmet-peer warning)',
+    !/peerDependencies specifi|unmet peer dependenc/i.test(`${added.stdout}\n${added.stderr}`),
+    'no peer warning',
+    JSON.stringify(`${added.stdout}\n${added.stderr}`.trim().slice(0, 400)),
+  )
 
   const packedModule = join(PACKED_HOME, 'profiles', PACKED_PROFILE, 'node_modules', 'dsh-code-factory')
   expectTrue('the artifact materialised inside the profile', existsSync(packedModule), packedModule)
@@ -612,6 +633,15 @@ try {
   expectEqual('the installed artifact keeps the host entry point', packedManifest.main, repoManifest.main)
 
   const packedProfileFile = JSON.parse(readFileSync(join(PACKED_HOME, 'profiles', PACKED_PROFILE, 'package.json'), 'utf8'))
+  // The structural half of "installed as `file:`, not `link:`": read the specifier
+  // pnpm wrote into the profile, which is the durable fact, instead of matching the
+  // sentence it printed to a terminal.
+  const packedSpec = String(packedProfileFile.dependencies?.['dsh-code-factory'] ?? '')
+  expectMatch(
+    'the profile records the artifact as a file: dependency, not a link into this checkout',
+    packedSpec,
+    /^file:/i,
+  )
   expectTrue(
     'the packed artifact was added to the profile bundle list',
     Array.isArray(packedProfileFile.dsh?.profile?.bundles)

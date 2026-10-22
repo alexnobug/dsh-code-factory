@@ -12,7 +12,7 @@
  * answer the probe *truthfully*. A hand-rolled host that answers a constant
  * `undefined` cannot, and it fails in a way that looks like a scheduler bug:
  *
- * > **The false-`gone` mechanism.** A `startContinuable` that returns a child id
+ * > **The false-`gone` mechanism.** A `startActivation` that returns a child id
  * > but never registers an Agent makes the *just-spawned* member look `gone` to
  * > the very next plan. The planner then (correctly, given its input) emits a
  * > **stranded recovery** — a fresh attempt with `consumesAttempt: true` —
@@ -25,8 +25,8 @@
  *
  * | test operation | what the real host does | what the fake must do |
  * |---|---|---|
- * | {@link FakeMemberHost.spawnChild} / a successful `startContinuable` | `ctx.agents.create()` publishes the child Agent, so `agents.get(id)` resolves | **register** the id with a live status |
- * | {@link FakeMemberHost.drainChild} / `drainContinuableChildren` | releases the Activation; the durable session survives | **unregister** the id (catalog row stays) |
+ * | {@link FakeMemberHost.spawnChild} / a successful `startActivation` | `ctx.agents.create()` publishes the child Agent, so `agents.get(id)` resolves | **register** the id with a live status |
+ * | {@link FakeMemberHost.drainChild} / `drainChildren` | releases the Activation; the durable session survives | **unregister** the id (catalog row stays) |
  * | {@link FakeMemberHost.killSession} / {@link FakeMemberHost.killAllSessions} | a host restart: no Activation survives, the session is still on disk | **unregister** the id — *only this* should emulate a cold start |
  *
  * Residency and durability are two different questions and this model keeps them
@@ -55,9 +55,9 @@
  * import { planStageDispatch } from 'dsh-code-factory/lib/runtime/scheduler.js'
  *
  * const host = createFakeMemberHost()
- * await host.ctx.subagents.startContinuable({ provider: 'spawn', label: 'PM', request: {}, signal })
+ * await host.ctx.subagents.startActivation({ provider: 'spawn', label: 'PM', request: {}, signal, delivery: 'parent' })
  * const plan = planStageDispatch({ state, now: Date.now(), attempts: [], ...host.probes })
- * // host.calls.delivered / host.calls.startContinuable / host.isResident(id) for assertions
+ * // host.calls.delivered / host.calls.startActivation / host.isResident(id) for assertions
  * ```
  *
  * The two failure modes worth testing against are available as options
@@ -221,8 +221,8 @@ export interface FakeCatalogRow {
 
 /** Everything a fake host recorded, for assertions. */
 export interface FakeHostCalls {
-  /** Every `startContinuable` spec, in order. */
-  readonly startContinuable: { readonly provider: string; readonly label: string; readonly toolFilter?: ToolRestriction; readonly promptText?: string }[]
+  /** Every `startActivation` spec, in order. */
+  readonly startActivation: { readonly provider: string; readonly label: string; readonly delivery: 'parent' | 'caller'; readonly toolFilter?: ToolRestriction; readonly promptText?: string }[]
   /** Every delivered turn: which child, which mode, which text. */
   readonly delivered: { readonly childId: string; readonly mode: 'queue' | 'steer'; readonly text: string }[]
   /** Every interrupt request. */
@@ -241,7 +241,7 @@ export interface FakeMemberHostOptions {
   readonly nextChildId?: () => string
   /** Deliveries reject with this error (e.g. a `NOT_RESUMABLE` `SubagentError`). */
   readonly deliveryError?: Error
-  /** `startContinuable` rejects with this message. */
+  /** `startActivation` rejects with this message. */
   readonly spawnError?: string
   /** Tools the fake registry reports (defaults to the real member + captain tools). */
   readonly registeredTools?: readonly string[]
@@ -306,11 +306,11 @@ export interface FakeMemberHost {
    * executor exists" ⇒ `gone`).
    */
   readonly probes: Partial<Pick<SchedulerInputs, 'isLive' | 'isRunning'>>
-  /** Register a resident child — what a real `startContinuable` does by publishing the Agent. */
+  /** Register a resident child — what a real `startActivation` does by publishing the Agent. */
   spawnChild(childId: string, status?: FakeAgentStatus, label?: string): void
   /** Mark a resident child `running` — what accepting a turn does. */
   markRunning(childId: string): void
-  /** Unregister a resident child — what `drainContinuableChildren` does (session survives). */
+  /** Unregister a resident child — what `drainChildren` does (session survives). */
   drainChild(childId: string): void
   /** Emulate a cold restart of **one** member session: residency gone, session kept. */
   killSession(childId: string): void
@@ -479,7 +479,7 @@ export function createFakeMemberHost(options: FakeMemberHostOptions = {}): FakeM
   const agents = new Map<string, FakeAgent>()
   const catalog = new Map<string, FakeCatalogRow>()
   const calls: FakeHostCalls = {
-    startContinuable: [],
+    startActivation: [],
     delivered: [],
     interrupted: [],
     drained: [],
@@ -518,23 +518,25 @@ export function createFakeMemberHost(options: FakeMemberHostOptions = {}): FakeM
   }
 
   const subagents = {
-    async startContinuable(spec: {
+    async startActivation(spec: {
       readonly provider: string
       readonly label: string
       readonly request?: { readonly prompt?: readonly ContentBlock[]; readonly toolFilter?: ToolRestriction }
+      readonly delivery: 'parent' | 'caller'
     }): Promise<{ childId: string; messageId: string }> {
       if (options.spawnError !== undefined) throw new Error(options.spawnError)
       const childId = nextChildId()
       spawnChild(childId, 'running', spec.label)
-      calls.startContinuable.push({
+      calls.startActivation.push({
         provider: spec.provider,
         label: spec.label,
+        delivery: spec.delivery,
         ...(spec.request?.toolFilter === undefined ? {} : { toolFilter: spec.request.toolFilter }),
         ...(spec.request?.prompt === undefined
           ? {}
           : { promptText: spec.request.prompt.map((block) => (block.type === 'text' ? block.text : '')).join('') }),
       })
-      return { childId, messageId: `msg-start-${calls.startContinuable.length}` }
+      return { childId, messageId: `msg-start-${calls.startActivation.length}` }
     },
     getProvider(name: string): { name: string; capabilities: Record<string, boolean>; prepareContinuable: () => Promise<unknown> } | undefined {
       if (name !== providerName) return undefined
@@ -542,7 +544,7 @@ export function createFakeMemberHost(options: FakeMemberHostOptions = {}): FakeM
         name: providerName,
         // Deliberately all-false: continuable children are gated by
         // `prepareContinuable` alone, and the scheduler must not read these flags.
-        capabilities: { agentOptions: false, outputSchema: false, depthLimit: false, toolFilter: false, persona: false },
+        capabilities: { agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: false },
         prepareContinuable: async () => ({}),
       }
     },
@@ -552,7 +554,7 @@ export function createFakeMemberHost(options: FakeMemberHostOptions = {}): FakeM
       const agent = agents.get(childId)
       if (agent !== undefined) agent.status = 'idle'
     },
-    async drainContinuableChildren(_parent: unknown, childIds: readonly string[]): Promise<void> {
+    async drainChildren(_parent: unknown, childIds: readonly string[]): Promise<void> {
       for (const childId of childIds) {
         calls.drained.push(childId)
         agents.delete(childId) // residency released; the catalog row stays

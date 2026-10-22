@@ -35,7 +35,7 @@
 
 | 项 | 值 |
 |---|---|
-| DSH 核心 | **0.2.0-rc.2**（见 [compatibility.json](compatibility.json)） |
+| DSH 核心 | **0.2.1-rc.2**（见 [compatibility.json](compatibility.json)） |
 | Node | `^22.19.0 \|\| >=24` |
 | 包管理 | pnpm |
 | 目标 profile | `desktop`（Web GUI 所在的 profile） |
@@ -124,7 +124,7 @@ pnpm run doctor:install   # 安装自检：scripts/doctor.mjs（9 项检查）
 | `stateDir` | string | `.code-factory` | 工厂状态目录，位于**会话工作区**之下：`<stateDir>/<factoryId>/{factory.json,artifacts.json,inbox/}` |
 | `memberProvider` | string | `spawn` | 启动成员用的 `ctx.subagents` provider（`spawn` 或 `fork`） |
 | `memberMaxDepth` | number | `0` | 成员再派生子代理的深度上限；`0` 表示禁止 |
-| `maxMembers` | number | `8` | 编制上限。铁三角与安全工程师永不被裁 |
+| `maxMembers` | number | `11`（算出来的） | 编制上限，默认等于最宽流水线模板的编制长度（`DEFAULT_MAX_MEMBERS`），不是写死的字面量。铁三角与安全工程师永不被裁 |
 | `slashCommand` | boolean | `true` | 是否注册 `/factory` 斜杠命令这一确定性激活面 |
 
 超限裁剪顺序：`perf → po → tech_writer → ui_designer → db_arch → sys_arch → api_designer → reviewer

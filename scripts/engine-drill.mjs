@@ -797,7 +797,7 @@ stage('02-plan', 'factory_plan stages a record and creates no session', async ({
     onDisk.members.every((row) => row.sessionId === undefined || row.sessionId === ''),
     'planning must not have spawned a single session',
   )
-  check.equal(world.host.calls.startContinuable.length, 0, 'planning must not touch the host')
+  check.equal(world.host.calls.startActivation.length, 0, 'planning must not touch the host')
 
   // The default roster cap is smaller than the fullstack pipeline's staffing need, so
   // the design stage has no directly assigned owner: it can only be staffed through the
@@ -850,14 +850,14 @@ stage('03-edit-plan', 'factory_edit_plan mutates only a staged plan', async ({ w
 
 stage('04-approve', 'factory_approve flips staged→running, spawns, and is idempotent', async ({ workspace, store }) => {
   const id = world.sharedId
-  const spawnsBefore = world.host.calls.startContinuable.length
+  const spawnsBefore = world.host.calls.startActivation.length
   const approved = await callTool('factory_approve', captainCtx(workspace, store, 'call-approve'), { factoryId: id })
   check.equal(approved.factoryId, id, 'approve must answer for the requested factory')
   check.equal(approved.phase, 'running', 'approve must flip the phase to running')
   check.equal(approved.alreadyApproved, false, 'the first approval is not the idempotent replay')
   check.equal(approved.stageId, 'requirement', 'approving must dispatch the first pipeline stage')
   check.ok(
-    world.host.calls.startContinuable.length > spawnsBefore,
+    world.host.calls.startActivation.length > spawnsBefore,
     'approve must actually start the stage owner through the host',
   )
   check.ok(approved.spawned.length >= 1, `approve must name the roles it spawned: ${oneLine(approved.spawned)}`)
@@ -867,7 +867,7 @@ stage('04-approve', 'factory_approve flips staged→running, spawns, and is idem
   // (src/runtime/compat.ts:379), so a name the registry refuses cannot appear in
   // what the host was asked to restrict.
   const filtersProbe = world.Surface.probeToolSurface(world.host.ctx, world.captain)
-  const spawnCalls = world.host.calls.startContinuable.slice(spawnsBefore)
+  const spawnCalls = world.host.calls.startActivation.slice(spawnsBefore)
   for (const call of spawnCalls) {
     check.ok(call.toolFilter !== undefined, `the spawn of ${call.label} must carry a tool filter`)
     check.deepEqual(
@@ -886,11 +886,11 @@ stage('04-approve', 'factory_approve flips staged→running, spawns, and is idem
   check.equal(after.stages[0].status, 'active', 'the first stage is active once its owner holds the work')
 
   const before = digest(after)
-  const spawnCount = world.host.calls.startContinuable.length
+  const spawnCount = world.host.calls.startActivation.length
   const again = await callTool('factory_approve', captainCtx(workspace, makeStore(workspace), 'call-approve-2'), { factoryId: id })
   check.equal(again.phase, 'running', 're-approving a running factory stays running')
   check.equal(again.alreadyApproved, true, 'the replay must be reported as already approved')
-  check.equal(world.host.calls.startContinuable.length, spawnCount, 're-approving must not spawn a second roster')
+  check.equal(world.host.calls.startActivation.length, spawnCount, 're-approving must not spawn a second roster')
   check.equal(digest(await readRecord(workspace, id)), before, 're-approving must not rewrite the record')
 
   await rejects('approve(unknown factoryId)', () =>
@@ -1482,7 +1482,7 @@ stage('13-halt-resume', 'factory_halt parks the factory and factory_resume resto
     check.ok(/halted|暂停/u.test(refused), `the halt refusal must name the phase: ${oneLine(refused)}`)
 
     const preResume = await readRecord(ws, planned.factoryId)
-    const spawnsBeforeResume = world.host.calls.startContinuable.length
+    const spawnsBeforeResume = world.host.calls.startActivation.length
     const resumed = await callTool('factory_resume', captainCtx(ws, makeStore(ws), 'h-resume'), {
       factoryId: planned.factoryId,
       reason: '用户在对话里明确要求继续',
@@ -1491,7 +1491,7 @@ stage('13-halt-resume', 'factory_halt parks the factory and factory_resume resto
     check.equal(resumed.alreadyRunning, false, 'the first resume is not the idempotent replay')
     check.equal((await readRecord(ws, planned.factoryId)).phase, 'running', 'running must be back on disk')
     check.equal(
-      world.host.calls.startContinuable.length,
+      world.host.calls.startActivation.length,
       spawnsBeforeResume,
       'factory_resume must never dispatch on its own — it spawns no child session',
     )

@@ -7,11 +7,12 @@
     "engines, dsh.bundle.patch, dsh.client.inject) whenever either side moves."
   ],
   "name": "dsh-code-factory",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "dsh": {
-    "target": "0.2.0-rc.2",
+    "target": "0.2.1-rc.2",
     "supported": [
-      "^0.2.0-rc.2"
+      "^0.2.0-rc.2",
+      "^0.2.1-rc.2"
     ],
     "node": "^22.19.0 || >=24",
     "profile": "desktop",
@@ -29,63 +30,63 @@
       "role": "Config schema for the plugin entry"
     },
     "@deepseek-ai/dsh-agent": {
-      "range": "^0.2.0-rc.2",
+      "range": "^0.2.0-rc.2 || ^0.2.1-rc.2",
       "role": "Agent/session types used by the tool surface"
     },
     "@deepseek-ai/dsh-session": {
-      "range": "^0.2.0-rc.2",
+      "range": "^0.2.0-rc.2 || ^0.2.1-rc.2",
       "role": "SessionId brand types for durable member sessions (types only; the plugin never appends session events — see docs/API-CONTRACTS.md §1.7)"
     },
     "@deepseek-ai/dsh-tools": {
-      "range": "^0.2.0-rc.2",
+      "range": "^0.2.0-rc.2 || ^0.2.1-rc.2",
       "role": "defineTool for the factory_* tool surface"
     },
     "@deepseek-ai/dsh-subagent": {
-      "range": "^0.2.0-rc.2",
-      "role": "startContinuable members (durable child sessions)"
+      "range": "^0.2.0-rc.2 || ^0.2.1-rc.2",
+      "role": "startActivation members (durable child sessions)"
     },
     "@deepseek-ai/dsh-system-prompt": {
-      "range": "^0.2.0-rc.2",
+      "range": "^0.2.0-rc.2 || ^0.2.1-rc.2",
       "role": "captain-protocol prompt section"
     },
     "@deepseek-ai/dsh-commands": {
-      "range": "^0.2.0-rc.2",
+      "range": "^0.2.0-rc.2 || ^0.2.1-rc.2",
       "role": "the /factory slash command"
     },
     "@deepseek-ai/dsh-llm": {
-      "range": "^0.2.0-rc.2",
+      "range": "^0.2.0-rc.2 || ^0.2.1-rc.2",
       "role": "member model routing (AgentOptions)"
     },
     "@deepseek-ai/dsh-client-ui-slots": {
-      "range": "^0.2.0-rc.2",
+      "range": "^0.2.0-rc.2 || ^0.2.1-rc.2",
       "role": "client slot registration (cockpit panel, conversation card)"
     },
     "@deepseek-ai/dsh-client-ui-layout": {
-      "range": "^0.2.0-rc.2",
+      "range": "^0.2.0-rc.2 || ^0.2.1-rc.2",
       "role": "full-width layout slot for the cockpit"
     },
     "@deepseek-ai/dsh-client-ui-sidebar-right": {
-      "range": "^0.2.0-rc.2",
+      "range": "^0.2.0-rc.2 || ^0.2.1-rc.2",
       "role": "sidebar entry that opens the cockpit"
     },
     "@deepseek-ai/dsh-client-ui-conversation": {
-      "range": "^0.2.0-rc.2",
+      "range": "^0.2.0-rc.2 || ^0.2.1-rc.2",
       "role": "conversation-side card surface"
     },
     "@deepseek-ai/dsh-client-ui-chat": {
-      "range": "^0.2.0-rc.2",
+      "range": "^0.2.0-rc.2 || ^0.2.1-rc.2",
       "role": "chat-side rendering used by the cockpit panel"
     },
     "@deepseek-ai/dsh-client-locale": {
-      "range": "^0.2.0-rc.2",
+      "range": "^0.2.0-rc.2 || ^0.2.1-rc.2",
       "role": "zh-CN/en-US dictionaries for the panel"
     },
     "@deepseek-ai/dsh-client-connection": {
-      "range": "^0.2.0-rc.2",
+      "range": "^0.2.0-rc.2 || ^0.2.1-rc.2",
       "role": "client transport for the /code-factory HTTP status route"
     },
     "@deepseek-ai/dsh-api-session-controller": {
-      "range": "^0.2.0-rc.2",
+      "range": "^0.2.0-rc.2 || ^0.2.1-rc.2",
       "role": "session controller face exposed to the Web panel"
     }
   },
@@ -133,7 +134,7 @@
     "build": "pnpm build",
     "l1Offline": "node scripts/verify.mjs",
     "l1Subjects": "lib/domain (pure logic) + lib/store (durable state) + lib/store/lock (lock detach & FIFO serialisation) + lib/runtime (scheduler planner decisions & the shipped fake-host model)",
-    "l1Sections": "A routing / B pipeline / C gates / D DoD / E store round-trip / F lock detach & serialisation / G harness self-check / H stranded attempt recovery & executor verdict / I planner decision consistency & fake-host model. F/H/I double as the red-proven regression guards for the three defects that were only ever found offline (F = lock detach, t22; H = stranded attempt recovery + the three-state executor verdict, t21; I = parked decisions keeping `parkedFrom`, t25/t23): each guard was proven to fail by mutating a throwaway copy of lib/ and re-running this suite.",
+    "l1Sections": "A role registry & routing / B pipeline integrity / C gate verdicts / D Definition of Done / E store round-trip / F lock detach & serialisation / G harness self-check / H stranded attempt recovery & executor verdict / I planner decision consistency & the shipped fake-host model / J actionable alerts derived from the record / K the member token reading is real. F/H/I double as the red-proven regression guards for the three defects that were only ever found offline (F = lock detach, t22; H = stranded attempt recovery + the three-state executor verdict, t21; I = parked decisions keeping `parkedFrom`, t25/t23): each guard was proven to fail by mutating a throwaway copy of lib/ and re-running this suite.",
     "l1SourceAudit": "Section F also audits the source tree (src/**): every session-lifecycle call site must sit inside runDetachedFromFactoryLocks(...); it needs a repository checkout, not just lib/",
     "installDoctor": "node scripts/doctor.mjs"
   }

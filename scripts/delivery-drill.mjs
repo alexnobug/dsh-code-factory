@@ -952,7 +952,7 @@ stage('01-fixture', 'temp workspace: pytest fixture + seeded git repo, no tag', 
 })
 
 stage('02-plan', 'planFactory: no security trigger, nothing spawned', async () => {
-  const spawnsBefore = world.host.calls.startContinuable.length
+  const spawnsBefore = world.host.calls.startActivation.length
   world.plan = await callTool('factory_plan', captainCtx(), { brief: BRIEF })
   world.factoryId = world.plan.factoryId
   const plan = world.plan
@@ -966,7 +966,7 @@ stage('02-plan', 'planFactory: no security trigger, nothing spawned', async () =
   check.deepEqual([...plan.stages.map((row) => row.id)], EXPECTED_STAGES, 'the planned stages are the seven the drill drives')
   check.equal(plan.childSessions, 0, 'planning creates no member session')
   check.equal(plan.spawnedMembers, 0, 'planning spawns nobody')
-  check.equal(world.host.calls.startContinuable.length, spawnsBefore, 'planning never calls the host to start a child')
+  check.equal(world.host.calls.startActivation.length, spawnsBefore, 'planning never calls the host to start a child')
   check.equal(plan.overCap, false, 'the roster fits the cap')
   check.equal(plan.reusedPlan, false, 'this is a fresh plan, not a replayed one')
   check.includes(plan.team.map((row) => row.role), 'pm', 'the iron triangle is on the roster (pm)')

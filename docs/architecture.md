@@ -15,7 +15,7 @@
 
 - 角色 / 任务路由 / 流水线 / 门禁判定 / DoD **全部是纯函数**，零 `ctx`、零 Node API、零副作用，
   host 与浏览器两端共用同一份代码。
-- 成员是 **durable 子代理**（`ctx.subagents.startContinuable`），不是模拟动画。
+- 成员是 **durable 子代理**（`ctx.subagents.startActivation`），不是模拟动画。
 - 所有交接只经由**标准工件文件**（PRD.md / REVIEW.md / TEST_REPORT.md …）。
 - 门禁执行（跑命令）与磁盘写入只发生在**运行时层**；领域层只给出判定与"待执行"标记。
 
@@ -57,7 +57,7 @@
 | `src/shared/` | 双端共享的类型契约（`types.ts`：`RoleDef` / `TaskTypeDef` / `StageDef` / `GateDef` / `FactoryState` / `FactorySnapshot` …）。**零 import**，只有类型与少量纯常量 | 无 | ✅ 已落地（1 模块 649 行） |
 | `src/domain/` | 纯逻辑真源：12 岗位注册表、任务族、5 套流水线、门禁判定、DoD 定义、路由组队。**零外部 import**（只允许 `../shared/types.js` 与同目录 `./x.js`），无 Node API、无副作用、确定性 | `../shared/types.js`、同目录 `./*.js` | ✅ 已落地（`roles` / `task-types` / `pipeline` / `router` / `gates` / `dod` / `alerts` / `index`，8 模块 3154 行） |
 | `src/store/` | 持久层：`factory.json` 读写、`inbox/*.jsonl` 追加与读取、`artifacts.json`、`archive/`；原子写 + 可选 fsync 与 Windows EPERM 降级；**跨进程**锁文件（`<root>/.locks/<id>.lock`，锁内 FIFO，持有者与过期均有记录） | `../shared/*`、`node:fs` 等 Node API | ✅ 已落地（`atomic.ts` / `file-lock.ts` / `lock.ts` / `state.ts` / `store.ts`，5 模块 3714 行） |
-| `src/runtime/` | 成员生命周期：`startContinuable` → 投递 / 唤醒 / 中断 / 回收；角色人设渲染；`toolFilter` 计算；跨版本兼容缝；门禁命令的**真实执行器**；阶段调度 | `../shared/*`、`../domain/*`、`../store/*`、`@deepseek-ai/*` | ✅ 已落地（`members` / `compat` / `tool-surface` / `provider-guard` / `commands` / `gates-runner` / `scheduler` / `testing` / `tokens` / `index`，10 模块 5572 行） |
+| `src/runtime/` | 成员生命周期：`startActivation` → 投递 / 唤醒 / 中断 / 回收；角色人设渲染；`toolFilter` 计算；跨版本兼容缝；门禁命令的**真实执行器**；阶段调度 | `../shared/*`、`../domain/*`、`../store/*`、`@deepseek-ai/*` | ✅ 已落地（`members` / `compat` / `tool-surface` / `provider-guard` / `commands` / `gates-runner` / `scheduler` / `testing` / `tokens` / `index`，10 模块 5572 行） |
 | `src/tools/` | 队长工具面（`factory_plan` / `approve` / `status` / `gate` / `dispatch` / `dod_check` …）与成员工具面（`factory_report` / `factory_inbox` / `factory_block`），共 12 + 3 个 `defineTool` 定义 | 上面全部 + `@deepseek-ai/dsh-tools` | ✅ 已落地（`context` / `engine` / `captain` / `member` / `index`，13 模块 4969 行） |
 | `src/client/` | 浏览器半部：驾驶舱主面板、编制/流水线/动态/工件/DoD 视图、locale、主题适配；只读 HTTP 快照（`?sessionId=` 定位本会话的工厂，`?id=` 为用户显式选定；跨工作区索引只喂下拉列表，绝不当作快照渲染） | `../shared/*`、`react`、`@deepseek-ai/dsh-client-*`（`tsconfig.client.json` 也允许 `../domain/*`，但当前 5 个模块都只从 `../shared/types.js` 取类型） | ✅ 已落地（`index.tsx` / `FactoryCockpit.tsx` / `api.ts` / `locales.ts` / `styles.ts`，5 模块 3209 行；已打包出 `lib/client.js`） |
 | `src/prompt/` | 注入给会话的系统提示词段落：队长协议、成员简报渲染 | `../domain/*`（只读注册表） | ✅ 已落地并接线（`captain-protocol.ts` / `member-brief.ts` / `index.ts`，3 模块 390 行；`src/index.ts` 在 order 118 注册） |
@@ -245,7 +245,7 @@ window.__ModuleLoader__.load({
 | M4 | 真实成员执行（子代理生命周期 / 兼容缝 / 工具面收窄） | ✅ `src/runtime/`（10 模块 5572 行：`members` / `compat` / `tool-surface` / `provider-guard` / `commands` / `gates-runner` / `scheduler` / `testing` / `tokens` / `index`）。**已核实到什么程度**：离线 harness（79 项）用真实 `defineTool` 定义 + mock subagents 跑通 spawn→首轮投递→报告→回收与六态派发决策；headless profile 里实测的是**插件激活 + `factory_plan` 真实落盘**（staged 阶段不创建子会话，所以真实 spawn 仍待在带成员的端到端里复核） |
 | M5 | 门禁执行器（`script` / `dod` 真跑 + 打回闭环 + 人工审批） | ✅ 判定侧（`domain/gates.ts` / `domain/dod.ts`，`verify.mjs` C/D 区全绿）+ 执行侧 `runtime/gates-runner.ts`（模板白名单 + 超时 + **拒绝执行即未达标**）。**已核实到什么程度**：离线 harness 覆盖 checklist/keyword 打回（failGoto 回退 + round+1 + 邮箱整改清单 + steer 唤醒）、`humanApproval` 挂起与确认后复用证据、轮次用尽升级、无执行器时脚本门禁绝不通过；**未做**：真实工作区里跑 `pytest` / `npm run build` 这类命令的端到端 |
 | M6 | Web 面板（状态路由 + 快照投影 + 客户端槽位） | ✅ 客户端面板已打包为 `lib/client.js`（`pnpm run doctor:install` 第 4 项验证 closure-factory 注册）；host 状态路由 `src/web/`（`/plugins/code-factory/state`，只读、防穿越）已落地，无 webServer 的 composition 里降级为不注册 |
-| M7 | 打包 / 兼容矩阵 / README / 验证工具链 | ✅ `scripts/verify.mjs`（4366 行，`node scripts/verify.mjs` → 103/103 exit 0）、`scripts/doctor.mjs`（552 行，9 项自检，`pnpm run doctor:install` → 9/9 exit 0）、`scripts/check-docs.mjs`（文档数字强制同步；行数口径=编辑器语义，见脚本头部）、`compatibility.json`（140 行）、README/README_ZH/本文件；[usage.md](usage.md)（操作者手册：15 个工具 / 状态模型 / 五类门禁 / 打回循环 / 人工审批点 / 故障排查） |
+| M7 | 打包 / 兼容矩阵 / README / 验证工具链 | ✅ `scripts/verify.mjs`（4366 行，`node scripts/verify.mjs` → 103/103 exit 0）、`scripts/doctor.mjs`（552 行，9 项自检，`pnpm run doctor:install` → 9/9 exit 0）、`scripts/check-docs.mjs`（文档数字强制同步；行数口径=编辑器语义，见脚本头部）、`compatibility.json`（141 行）、README/README_ZH/本文件；[usage.md](usage.md)（操作者手册：15 个工具 / 状态模型 / 五类门禁 / 打回循环 / 人工审批点 / 故障排查） |
 
 ---
 

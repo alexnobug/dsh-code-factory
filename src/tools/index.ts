@@ -11,7 +11,7 @@
  * {@link registerFactoryTools} is the only entry the plugin `apply()` calls, and
  * the order is deliberate: **member tools first**. `runtime/tool-surface`
  * validates that `factory_report` / `factory_inbox` / `factory_block` are in the
- * live registry *before* the first `startContinuable`; registering them last would
+ * live registry *before* the first `startActivation`; registering them last would
  * open a window where every spawn fails.
  *
  * @module dsh-code-factory/tools

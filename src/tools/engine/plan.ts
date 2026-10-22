@@ -330,7 +330,7 @@ async function findIdenticalStagedPlan(
 }
 /**
  * Stage one plan. Creates the factory record (phase `staged`, review state
- * `awaiting_review`) and **nothing else** — no `startContinuable`, no delivery.
+ * `awaiting_review`) and **nothing else** — no `startActivation`, no delivery.
  */
 export async function planFactory(call: ToolCallContext, input: PlanFactoryInput): Promise<PlanFactoryResult> {
   const brief = required(input.brief, 'brief（用户原始需求）')

@@ -41,7 +41,7 @@ their tool namespaces do not overlap (`agent_teams_*` vs `factory_*`).
 
 | Item | Value |
 |---|---|
-| DSH core | **0.2.0-rc.2** (see [compatibility.json](compatibility.json)) |
+| DSH core | **0.2.1-rc.2** (see [compatibility.json](compatibility.json)) |
 | Node | `^22.19.0 || >=24` |
 | Package manager | pnpm (repo uses `pnpm` scripts) |
 | Target profile | `desktop` (the Web GUI profile) |
@@ -133,7 +133,7 @@ Set under the plugin entry in the profile patch ([cordis.patch.yml](cordis.patch
 | `stateDir` | string | `.code-factory` | Directory under the **session workspace** holding `<factoryId>/{factory.json,artifacts.json,inbox/}` |
 | `memberProvider` | string | `spawn` | `ctx.subagents` provider used to start members (`spawn` or `fork`) |
 | `memberMaxDepth` | number | `0` | Member delegation-depth cap; `0` forbids members from spawning sub-agents |
-| `maxMembers` | number | `8` | Roster cap. The iron triangle and the security engineer are never trimmed |
+| `maxMembers` | number | `11` (computed) | Roster cap; the default is the widest pipeline template's roster length (`DEFAULT_MAX_MEMBERS`), not a literal. The iron triangle and the security engineer are never trimmed |
 | `slashCommand` | boolean | `true` | Register the deterministic `/factory` activation surfaces |
 
 Roster trimming order when over the cap: `perf → po → tech_writer → ui_designer → db_arch → sys_arch →

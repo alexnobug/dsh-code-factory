@@ -14,14 +14,14 @@
 
 | 项 | 值 | 来源 |
 |---|---|---|
-| DSH 核心版本 | **0.2.0-rc.2** | `[CFG]` `C:\Users\15456\.dsh\dsh-runtimes\dsh-primary-runtime\runtime.json` |
+| DSH 核心版本 | **0.2.1-rc.2** | `[CFG]` `C:\Users\15456\.dsh\dsh-runtimes\dsh-primary-runtime\runtime.json` |
 | 运行 profile | `desktop` | `[CFG]` `C:\Users\15456\.dsh\profiles\desktop\package.json` |
 | Node / pnpm | v24.12.0 / 10.32.1 | 实测 |
 | Web GUI | http://127.0.0.1:19387 | 运行上下文 |
 | 核心包 `.d.ts` | ⚠️ **不在磁盘上**（打包在 `app.asar` 内） | 实测 |
 | 类型来源 | 本项目 `devDependencies` 从 npm 装的同版本包 | `package.json` |
 
-**含义**：本项目自带 `node_modules`（`pnpm install` 后），类型检查用的是这里装的 `@deepseek-ai/*@0.2.0-rc.2`。
+**含义**：本项目自带 `node_modules`（`pnpm install` 后），类型检查用的是这里装的 `@deepseek-ai/*@0.2.1-rc.2`。
 不要试图从 `app.asar` 或 profile 的 `node_modules` 里链接类型——那里没有。
 
 ---
@@ -40,7 +40,7 @@ export const Config = z.object({
   stateDir: z.string().default('.code-factory'),
   memberProvider: z.string().default('spawn'),
   memberMaxDepth: z.number().default(0),
-  maxMembers: z.number().default(8),
+  maxMembers: z.number().default(DEFAULT_MAX_MEMBERS), // = 最宽模板编制数，当前 11
   slashCommand: z.boolean().default(true),
 })
 export function apply(ctx: Context, config: Config): void { /* ... */ }
@@ -114,18 +114,34 @@ ctx.systemPrompt.section({
 
 ⚠️ **单参数对象**。写成 `section('code-factory', {...})` 会直接编译失败。`[LIVE]`
 
-### 1.4 子代理（成员）— 精确类型
+### 1.4 子代理（成员）— 精确类型（0.2.1-rc.2）
+
+> 0.2.1-rc.2 重命名了 durable-child API：`startContinuable` → **`startActivation`**，
+> `ContinuableStartSpec` → **`SubagentActivationSpec`**（`ContinuableCreateSpec` 是**另一件事**：
+> provider 的创建贡献数据，用于 `SubagentHost.prepareContinuable`，不是启动参数），
+> `drainContinuableChildren` → **`drainChildren`**。返回值也不再包 `{ value }` 信封，
+> 而是直接返回 `SubagentActivation`。
 
 ```ts
-interface ContinuableStartSpec {
+interface SubagentActivationSpec {
   readonly provider: string                     // provider 名字符串，不是 provider 对象
   readonly label: string
-  readonly childId?: SessionId
-  readonly request: Omit<SubagentStartRequest, 'label' | 'signal' | 'outputSchema'>
+  readonly childId?: SessionId                  // 传了 ⇒ 本地激活（overload 1），messageId 必有
+  readonly request: Omit<SubagentStartRequest, 'label' | 'signal'>
   readonly signal: AbortSignal
+  readonly delivery: 'parent' | 'caller'        // ⭐ 0.2.1 新增、必填
+}
+
+interface SubagentActivation {
+  readonly childId: SessionId
+  readonly messageId?: MessageId                // ⚠️ 可选：只有传 childId 的 overload 保证有
+  readonly result: Promise<SubagentResult>
+  dispose(): Promise<void>
 }
 
 interface SubagentStartRequest {
+  readonly cwd?: string
+  readonly agentPreset?: string                 // 0.2.1：人设/工具限制改由预设 composition 施加
   readonly label?: string
   readonly prompt: ContentBlock[]               // ⭐ 初始提示
   readonly parent: Agent                        // ⭐ parent 在 request 里面
@@ -133,56 +149,75 @@ interface SubagentStartRequest {
   readonly agentOptions?: AgentOptions          // 成员级模型路由
   readonly outputSchema?: ObjectJsonSchema
   readonly maxDepth?: number                    // 委派深度上限
-  readonly toolFilter?: ToolRestriction         // 成员工具白名单
-  readonly persona?: string                     // 角色人设
 }
 
 interface AgentOptions { provider?: string; model?: string; reasoningEffort?: ReasoningEffortId; maxTokens?: number }
 interface ToolRestriction { readonly allow?: readonly string[]; readonly deny?: readonly string[] }
-interface ContinuableStart { readonly childId: SessionId; readonly messageId: MessageId }
 ```
+
+**0.2.1 移除了 `persona` / `toolFilter`**：start request 不再声明这两个字段。
+`manager.startLocal`（`dsh-subagent/lib/index.js:1403-1411`、`:1451`）只把
+provider/label/agentOptions 写进 durable descriptor，子组合只带 `agentPreset`
+（`composition: { agentPreset: request.agentPreset }`）；`persona` / `toolFilter`
+只会在 **cold resume** 时从历史 descriptor 重放（`applyChildOverrides`，
+`lib/index.js:383-395`）。本项目把这两个字段保留在 `members.MemberStartRequest`
+（文档化扩展字段）里随请求发送，但 **0.2.1 host 不消费它们** —— 见
+[limitations.md](limitations.md) §5。
+
+`delivery` 的选择（`src/runtime/members.ts` 里有同样的注释）：`'parent'` 把完成通知
+以 user-role 消息回给父 agent（队长模型），`'caller'` 只把 result 返回调用方、不通知模型。
+成员是队长所有的 durable worker，"成员回报 → 队长裁决"的自动推进依赖通知 ⇒ 选 **`'parent'`**。
 
 正确用法：
 
 ```ts
-const started = await ctx.subagents.startContinuable({
+const started = await ctx.subagents.startActivation({
   provider: config.memberProvider,                 // 'spawn' | 'fork'
   label: `${role.title}@${factoryId}`,
   request: {
     parent: caller,
     prompt: [{ type: 'text', text: renderMemberBrief(role, state) }],
-    persona: role.systemPrompt,
-    toolFilter: { deny: [...CAPTAIN_TOOL_NAMES, ...delegationShapedToolsFromRegistry(ctx)] },
     // ⛔ 不要传 maxDepth —— 见下方「maxDepth 陷阱」
     agentOptions: { model: role.model },
   },
   signal,
+  delivery: 'parent',                                // 完成通知回队长模型
 })
 // started.childId 写入 factory.json 的 members[].sessionId
 ```
+
+⚠️ **`messageId` 是可选的**：不传 `childId` 时 `startActivation` 命中 overload 2，
+返回的 `SubagentActivation.messageId?` 可以缺失。本项目不传 `childId`（本地/外部由 provider
+决定），所以 `MemberSpawnSuccess.messageId` 是 `string | undefined`：host 没给就**省略字段**，
+不伪造空串。需要"必有 messageId"的调用方应显式传 `childId` 走 overload 1。
 
 #### ⛔ maxDepth 陷阱：传 `0` 会让**每一次 spawn 都失败**
 
 直觉写法 `maxDepth: 0`（想表达"成员不得再派生子代理"）是**致命错误**。证据链
 （`node_modules/@deepseek-ai/dsh-subagent/lib/index.js`，本项目已实测核对）：
 
-- `:399-402` — `resolveChildDepth(parent, maxDepth)`：`childDepth` = 父深度 + 1；
+- `:279-282` — `resolveChildDepth(parent, maxDepth)`：`childDepth` = 父深度 + 1；
   `if (maxDepth !== undefined && childDepth > maxDepth) throw new SubagentDepthError(...)`
-- `:1678` — **continuable 路径同样调用** `resolveChildDepth(parent, request.maxDepth)`；
-  `:1675` 还会先 `assertSubagentMaxDepth(request.maxDepth)`
+- `:3039` — `startActivation` 先 `assertSubagentMaxDepth(spec.request.maxDepth)`；
+  `startLocal` 在 `:1396` / `:1398` 再断言并解析深度
 - 队长处于顶层、深度 0 ⇒ 成员深度 1；`1 > 0` ⇒ **抛错，成员一个都起不来**
 
 而且这个 cap **不继承**给成员自己的委派，所以它根本表达不了"成员不得再派生"这件事。
 
 **正确做法：一个字节都不传 `maxDepth`**，改用两条真实约束：
 
-1. **主约束 —— toolFilter 的 deny 名单**：按**活注册表**逐名校验后拒绝所有委派形状的工具
+1. **主约束 —— 工具面 deny 名单**：按**活注册表**逐名校验后拒绝所有委派形状的工具
    （`subagent` / `subagent_fork` / `send_message` / `interrupt_agent` / `list_agents` /
    `workflow` / `agent_teams_*` …… **名字随 composition 会变，必须从注册表取，不能写死**）。
 2. **纵深（可选）** —— 父链守卫 `installMemberDelegationGuard`。
 
-> 反直觉事实：host 服务级配置的 `maxDepth` **默认是 1**（`:2821`），
+> 反直觉事实：host 服务级配置的 `maxDepth` **默认是 1**
+> （`dsh-subagent/lib/index.js:2979` 的 `.default(1)`；`lib/types/index.d.ts:101-102` 也写明），
 > 即默认情况下成员**有能力**再派一层。真正的封堵必须靠上面的 deny 名单。
+>
+> ⚠️ **0.2.1-rc.2 已知缺口**：host 不再把 `toolFilter` 应用到新激活的子代理（见 §1.4 开头），
+> 所以这条 deny 名单目前只是**随请求携带的声明，不是 host 强制的边界**。详见
+> [limitations.md](limitations.md) §5 —— 这是升级 0.2.1 的行为回归，需要产品决策。
 
 #### ⛔ toolFilter 要用 deny，不是 allow
 
@@ -197,34 +232,38 @@ const started = await ctx.subagents.startContinuable({
 | 结果 | `factory_report` / `factory_inbox` / `factory_block` 成为成员**唯一可见**的 `factory_*` |
 | ✅ | 成员的常规编码/检索工具（read/write/edit/pwsh…）**保持不变** |
 
-⚠️ **骨架的错误写法**（不要照抄）：`startContinuable({ parent: caller, brief })` —— 没有 `parent`/`brief` 顶层字段。`[LIVE]`
+> 0.2.1 的 host 只把该字段当作本项目自己的声明（extension），不会据此调用 `tools.restrict()`；
+> 因此"deny 语义正确"与"host 真的执行它"是两件事，后者见 limitations.md §5。
+
+⚠️ **骨架的错误写法**（不要照抄）：`startActivation({ parent: caller, brief })` —— 没有 `parent`/`brief` 顶层字段。`[LIVE]`
 
 `AgentOptions.reasoningEffort` 是 `ReasoningEffortId`（品牌类型），不要传裸字符串除非类型允许。
 
-**能力门控 —— ⚠️ 有个容易搞反的关键细节**（已核对 `node_modules/@deepseek-ai/dsh-subagent/lib/types/types.d.ts` 原文注释）：
+**能力门控 —— 0.2.1 的四个启动开关 + continuable 判定**（已核对
+`node_modules/@deepseek-ai/dsh-subagent/lib/types/types.d.ts:109-121` 原文注释）：
 
 ```ts
 interface SubagentCapabilities {
   readonly agentOptions: boolean
+  readonly agentPreset: boolean
   readonly outputSchema: boolean
   readonly depthLimit: boolean
-  readonly toolFilter: boolean
-  readonly persona: boolean
 }
 ```
 
-这五个开关**描述的是「一次性子代理」路径**（`SubagentProvider.start`），原文注释：
+原文注释：
 
-> "These flags describe the ONE-SHOT `SubagentProvider.start` path, where the provider composes
-> the child; **continuable children are composed by the continuation manager itself and are gated
-> by `SubagentProvider.prepareContinuable` instead.**"
+> "Start-time options supported by a registered backend. The manager checks every requested option
+> before preparing a local child or starting an external execution. `depthLimit` controls `maxDepth`;
+> the remaining flag names match `SubagentStartRequest` fields."
 
-**本项目用的是 continuable 路径**，所以：
+所以这四个开关描述的是**启动选项支持**（host 在每次 start 时校验），**不是** continuable 能力：
 
-- ❌ **不要**写 `if (!provider.capabilities.persona) { 降级 }` —— 那会把一个正常的 persona 误判为不支持。
-- ✅ continuable 子代理由 continuation manager 自己组装，`persona` / `toolFilter` / `maxDepth`
-  随 durable descriptor 一起落库；直接传即可。
-- ✅ 判断 provider 是否支持 continuable，看它有没有实现 `prepareContinuable`：
+- ❌ **不要**用 capabilities 判断 continuable 是否可用（旧版五个开关里的 `persona` /
+  `toolFilter` 在 0.2.1 已从类型里删除）。
+- ✅ continuable 能力看 `prepareContinuable` 是否存在（types.d.ts:327-340 原文：
+  "Method presence selects local activation execution. Providers without it execute through
+  `start` and do not accept subsequent messages."）：
 
 ```ts
 const provider = ctx.subagents.getProvider(config.memberProvider)
@@ -239,20 +278,21 @@ if (typeof provider.prepareContinuable !== 'function') {
 是**数据不是能力**——它不携带 Agent / prompt 投递 / 结果 / 回收，那些全由 manager 负责。
 
 `getProvider` 的用途是**校验 provider 存在性与 continuable 支持**，不是取对象回传给
-`startContinuable`（后者收的是 provider **名字符串**）。`[LIVE + node_modules]`
+`startActivation`（后者收的是 provider **名字符串**）。`[LIVE + node_modules]`
 
-**仍然真实存在的风险**：`toolFilter` 里若出现 host 未注册的工具名，spawn 会整体失败——这一条不受
-上面讨论影响，必须做名称存活校验。
+**仍然真实存在的风险**：较旧的 host 实现若仍应用 `toolFilter`，名单里出现未注册工具名会让 spawn
+整体失败——本项目继续做名称存活校验（`startWithLenientFilter`），但 0.2.1 的 host 已不再消费该字段。
 
 **其余可用面**：`[LIVE]`
 
 | 方法 | 用途 |
 |---|---|
-| `sendMessage(sender, targetId, content, { signal })` | 投递给直属父/子。运行中的目标在最近 step 边界接入；**空闲目标起一轮**；**不在场的直属子代理冷恢复** —— 这是"打回后唤醒责任人"的实现基础 |
+| `sendMessage(sender, targetId, content, options)` | 投递给直属父/子。运行中的目标在最近 step 边界接入；**空闲目标起一轮**；**不在场的直属子代理冷恢复** —— 这是"打回后唤醒责任人"的实现基础 |
 | `interrupt(targetSessionId, authority)` | `authority = { kind:'user', parentSessionId } \| { kind:'ancestor', agent }` |
 | `listChildren(parentSessionId, signal?)` | 不加载 Agent 的目录枚举 |
 | `listDescendants(rootSessionId, signal?)` | 递归枚举 |
-| `drainContinuableChildren(parent, childIds)` | 回收成员 |
+| `drainChildren(parent, childIds)` | 回收**该 parent 的指定直属子**（0.2.1 对旧 `drainContinuableChildren` 的替代；本项目用它回收成员） |
+| `drainDescendants(parents)` | 关闭整棵子代理森林（本项目不用：只回收自己的成员） |
 
 ### 1.5 HTTP 路由（面板数据通道）
 
@@ -626,9 +666,9 @@ owner share 类型是 `SidebarPanelIconOwnerProps = { size, active }`。
 | 3 | 状态路径一律用 `caller.session.header.cwd` | 多工作区串台 |
 | 4 | **不要**用 `try/catch` 包一个自定义 append 来"降级"：写入本身已经污染日志，捕获异常救不回来 | 交付出去的会话永久损坏（§6.2 的编码纪律也救不了——问题不在编码，在事件类型） |
 | 5 | Web 路由必须做鉴权包装 + 防路径穿越 | 任意本地进程可读工厂状态 |
-| 6 | 成员 `toolFilter` 不能含 host 未注册的工具名 | **每次 spawn 都失败**，团队起不来 |
-| 7 | `provider.capabilities` 的五个开关**只管一次性 start 路径**；continuable 看 `prepareContinuable` | 拿 capabilities 去判断 persona/toolFilter 是否可用 → **误判并错误降级** |
-| 14 | **绝不向 `startContinuable` 传 `maxDepth`**（含 `0`） | 队长深度 0 ⇒ 成员深度 1 > 0 ⇒ `SubagentDepthError`，**每一次 spawn 都失败**。深度约束走 toolFilter deny 名单 |
+| 6 | 成员 `toolFilter` 不能含 host 未注册的工具名（对仍应用该字段的 host） | **每次 spawn 都失败**，团队起不来 |
+| 7 | `provider.capabilities` 的四个开关只描述**启动选项支持**；continuable 看 `prepareContinuable` | 用 capabilities 判断 continuable / 人设 → **误判并错误降级** |
+| 14 | **绝不向 `startActivation` 传 `maxDepth`**（含 `0`） | 队长深度 0 ⇒ 成员深度 1 > 0 ⇒ `SubagentDepthError`，**每一次 spawn 都失败**。深度约束走工具面 deny 名单 |
 | 15 | `toolFilter` 用 **deny**，不要用 `allow` | allow 会把成员的 read/write/edit/pwsh 一起藏掉，成员写不出工件 |
 | 8 | 并行阶段的角色 outputs 白名单必须互不重叠 | 工件互相覆盖 |
 | 9 | 禁止把 `lib/` 提交进 git？→ 本项目**暂不提交**（本地链接开发） | 见 README 说明 |
@@ -653,7 +693,7 @@ owner share 类型是 `SidebarPanelIconOwnerProps = { size, active }`。
 2. **参考插件产物**（真实可运行）：
    `C:\Users\15456\.dsh\profiles\desktop\node_modules\@nanmicoder\dsh-agent-teams\lib\`
    —— `index.js`（host 真实用法）、`client.js`（client 真实用法）、`types/*.d.ts`（精确签名）。
-3. **本项目 `node_modules`** 里 `@deepseek-ai/*@0.2.0-rc.2` 的 `.d.ts`（`pnpm install` 之后）。
+3. **本项目 `node_modules`** 里 `@deepseek-ai/*@0.2.1-rc.2` 的 `.d.ts`（`pnpm install` 之后）。
 
 ---
 

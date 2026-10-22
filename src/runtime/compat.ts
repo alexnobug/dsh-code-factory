@@ -10,17 +10,17 @@
  * Isolating every shape that could move here means a harness upgrade is a
  * one-file review instead of a hunt through the runtime.
  *
- * What is verified for **0.2.0-rc.2** (this project's pinned peer version):
+ * What is verified for **0.2.1-rc.2** (this project's pinned peer version):
  *
  * | surface | evidence |
  * |---|---|
- * | `runtime.startContinuable(spec)` | live `Service.listService {service:'subagents'}`; `dsh-subagent/lib/types/index.d.ts:142` |
- * | `runtime.sendMessage(sender, targetId, content, {signal})` (steer) | live service; `lib/types/index.d.ts:157`; manager body `lib/index.js:1762-1774` |
- * | `runtime.interrupt(targetId, authority)` | live service; `lib/types/index.d.ts:186` |
- * | `runtime.drainContinuableChildren(parent, childIds)` | live service; `lib/types/index.d.ts:208` |
- * | `runtime.listChildren(parentSessionId, signal?)` | live service; `lib/types/index.d.ts:218` |
- * | `Symbol.for('dsh.subagent.deliverPrompt')` — host-authored **queue vs steer** delivery | `dsh-subagent/lib/types/internal.d.ts:31-35`; runtime install `lib/index.js:1574` + `:2911-2912` |
- * | `delegationDepthOf(agent)` | `dsh-subagent/lib/types/depth.d.ts:25`; exported by `lib/index.js:3201` |
+ * | `runtime.startActivation(spec)` — the continuable start (spec carries `delivery`) | live `Service.listService {service:'subagents'}`; `dsh-subagent/lib/types/index.d.ts:135-146`; `lib/types/types.d.ts:25-52` |
+ * | `runtime.sendMessage(sender, targetId, content, {signal})` (steer) | live service; `lib/types/index.d.ts:167`; manager body `lib/index.js:3071-3073` |
+ * | `runtime.interrupt(targetId, authority)` | live service; `lib/types/index.d.ts:196` |
+ * | `runtime.drainChildren(parent, childIds)` — release selected direct children | live service; `lib/types/index.d.ts:218` |
+ * | `runtime.listChildren(parentSessionId, signal?)` | live service; `lib/types/index.d.ts:228` |
+ * | `Symbol.for('dsh.subagent.deliverPrompt')` — host-authored **queue vs steer** delivery | `dsh-subagent/lib/types/internal.d.ts:31-34`; runtime install `lib/index.js:858` + `:3086-3088` |
+ * | `delegationDepthOf(agent)` | `dsh-subagent/lib/types/depth.d.ts:25`; exported by `lib/index.js:3332` |
  *
  * The symbol-keyed deliverer is read through `Symbol.for(...)` instead of
  * `import { deliverSubagentPrompt } from '@deepseek-ai/dsh-subagent/internal'`:
@@ -224,6 +224,12 @@ export function interruptMemberTurn(
 /**
  * Releases selected resident children of one parent.
  *
+ * Successor of the removed `drainContinuableChildren(parent, childIds)`: the
+ * 0.2.1 surface spells the same operation `drainChildren` — "Release selected
+ * resident direct children of one exact live parent" — while
+ * `drainDescendants(parents)` closes admission for whole forests and is the
+ * host's own teardown path, which would over-reach here.
+ *
  * @param runtime - `ctx.subagents`.
  * @param parent - the exact live direct parent.
  * @param childIds - durable child ids to release.
@@ -236,11 +242,11 @@ export async function drainMemberChildren(
   childIds: readonly string[],
 ): Promise<{ readonly ok: boolean; readonly error?: string }> {
   if (childIds.length === 0) return { ok: true }
-  if (typeof runtime.drainContinuableChildren !== 'function') {
-    return { ok: false, error: 'code-factory: 该 host 不提供 drainContinuableChildren，成员无法回收' }
+  if (typeof runtime.drainChildren !== 'function') {
+    return { ok: false, error: 'code-factory: 该 host 不提供 drainChildren，成员无法回收' }
   }
   try {
-    await runtime.drainContinuableChildren(
+    await runtime.drainChildren(
       parent,
       childIds.map((id) => asSessionId(id)),
     )
@@ -460,6 +466,10 @@ function parentOf(args: readonly unknown[]): unknown {
  * whose parent chain is already inside the factory. The guard is defence in
  * depth — it also covers a renamed or dynamically registered delegation tool.
  *
+ * 0.2.1-rc.2 moved the start-time filter out of the public start request (the
+ * host composes a fresh child from the preset composition), so on that host this
+ * guard is the *remaining* runtime-enforced boundary for member delegation.
+ *
  * The wrapper preserves the exact receiver and is restored from the original own
  * descriptor on dispose; when the method is inherited (no own descriptor) the
  * own property is deleted again, so a cordis reload leaves the runtime as it was.
@@ -514,15 +524,18 @@ export function installMemberDelegationGuard(
         enumerable: descriptor?.enumerable ?? false,
       })
     } catch {
-      // A frozen or proxy-wrapped runtime keeps the toolFilter-only enforcement;
-      // the guard is defence in depth, never the only line.
+      // A frozen or proxy-wrapped runtime cannot be wrapped; the delegation
+      // guard stands down rather than replacing the runtime. On a host that
+      // honours the start-time filter the member surface is still narrowed;
+      // on 0.2.1 (which does not) this is the remaining boundary, so a failed
+      // installation is reported by the caller's own feed, never hidden here.
       return
     }
     guarded.push({ key, descriptor, installed })
   }
 
   wrap('start')
-  wrap('startContinuable')
+  wrap('startActivation')
 
   return () => {
     for (const entry of guarded) {
@@ -585,13 +598,12 @@ export function listProviderNames(ctx: Context): readonly string[] {
 /**
  * True when this provider can establish continuable children.
  *
- * Method presence **is** the capability: "Method presence IS the capability: the
- * service rejects continuable starts on providers without it"
- * (`dsh-subagent/lib/types/types.d.ts:360-375`). This is deliberately not a
- * `SubagentCapabilities` check — those five flags describe the ONE-SHOT
- * `start()` path only, while continuable children "are composed by the
- * continuation manager itself and are gated by
- * `SubagentProvider.prepareContinuable` instead" (`types.d.ts:111-121`).
+ * Method presence **is** the capability: "Method presence selects local
+ * activation execution. Providers without it execute through `start` and do not
+ * accept subsequent messages" (`dsh-subagent/lib/types/types.d.ts:327-340`).
+ * This is deliberately not a `SubagentCapabilities` check — those flags describe
+ * which *start-time options* a backend honours, while a provider without
+ * `prepareContinuable` cannot establish a continuable child at all.
  *
  * @param provider - the provider to test.
  * @returns whether a continuable start may be attempted.

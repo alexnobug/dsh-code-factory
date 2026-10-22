@@ -1,25 +1,25 @@
 /**
  * provider-guard.ts — the provider preflight every member spawn runs first.
  *
- * The rule this module implements (API-CONTRACTS §1.4, corrected against the
- * 0.2.0-rc.2 `.d.ts`): a **continuable** child is composed by the continuation
- * manager itself, so the five `SubagentCapabilities` flags — which describe the
- * ONE-SHOT `SubagentProvider.start` path — say nothing about it:
+ * The rule this module implements (API-CONTRACTS §1.4, re-verified against the
+ * 0.2.1-rc.2 `.d.ts`): a **continuable** child is established by the
+ * continuation manager, and the one provider capability that decides whether a
+ * provider can establish one is `prepareContinuable` — "Method presence selects
+ * local activation execution. Providers without it execute through start and do
+ * not accept subsequent messages" (`types.d.ts:327-340`).
  *
- *   > "These flags describe the ONE-SHOT `SubagentProvider.start` path, where the
- *   > provider composes the child; continuable children are composed by the
- *   > continuation manager itself and are gated by
- *   > `SubagentProvider.prepareContinuable` instead."
- *   — `node_modules/@deepseek-ai/dsh-subagent/lib/types/types.d.ts:111-121`
+ * `SubagentCapabilities` is a separate, narrower contract: the start-time options
+ * a backend supports (`agentOptions` / `agentPreset` / `outputSchema` /
+ * `depthLimit`, `types.d.ts:109-121`), which the host validates against the
+ * actual start request. This guard deliberately does not duplicate that
+ * validation; it decides only what a *continuable* spawn depends on — the
+ * service and the `prepareContinuable` method.
  *
- * So this guard checks exactly two things: the provider **exists**, and it
- * implements `prepareContinuable` ("Method presence IS the capability … the
- * service rejects continuable starts on providers without it", `types.d.ts:360`).
- * It deliberately does **not** gate on `capabilities.persona` / `.toolFilter` /
- * `.depthLimit`: doing so would falsely reject a perfectly capable continuable
- * provider. `persona`, `toolFilter` and `agentOptions` travel with the durable
- * descriptor (`lib/types/continuation.js:106-124`), and `maxDepth` is not sent at
- * all (see `compat.installMemberDelegationGuard` for why).
+ * What moved in 0.2.1-rc.2: `persona` and `toolFilter` left the public start
+ * request (`SubagentActivationSpec.request` no longer declares them) and are now
+ * applied by the host's preset composition. Cold resume still replays a
+ * historical descriptor's `persona` / `toolFilter`. See
+ * `members.MemberStartRequest` and `docs/API-CONTRACTS.md` §1.4.
  *
  * There is no silent degradation anywhere in this file: an unsupported provider
  * produces a typed error that names the problem and the fix.
@@ -80,7 +80,7 @@ export function inspectMemberProvider(ctx: Context, name: string): MemberProvide
   const available = listProviderNames(ctx)
   const continuableCapable = available.filter((candidate) => supportsContinuable(lookupProvider(ctx, candidate)))
 
-  if (ctx.subagents === undefined || ctx.subagents === null || typeof ctx.subagents.startContinuable !== 'function') {
+  if (ctx.subagents === undefined || ctx.subagents === null || typeof ctx.subagents.startActivation !== 'function') {
     return {
       ok: false,
       name: requested,
@@ -88,7 +88,7 @@ export function inspectMemberProvider(ctx: Context, name: string): MemberProvide
       continuableCapable,
       code: 'no-service',
       reason:
-        'code-factory: 本 composition 没有可用的 ctx.subagents.startContinuable —— continuable 子代理服务缺失。'
+        'code-factory: 本 composition 没有可用的 ctx.subagents.startActivation —— continuable 子代理服务缺失。'
         + '请确认 @deepseek-ai/dsh-subagent 已挂载（插件 inject 需要包含 "subagents"）。',
     }
   }
@@ -132,7 +132,7 @@ export function inspectMemberProvider(ctx: Context, name: string): MemberProvide
       reason:
         `code-factory: provider "${provider.name}" 没有实现 prepareContinuable，无法建立 durable（可继续唤醒的）成员。`
         + `换用 ${continuableCapable.join(', ') || `其中一个支持 continuable 的 provider`}。`
-        + '注意：不要用 capabilities.persona/toolFilter 判断 —— 那五个开关只描述一次性 start 路径。',
+        + '注意：continuable 能力只由 prepareContinuable 决定 —— 别拿一次性 start 的能力开关去推断。',
     }
   }
 
