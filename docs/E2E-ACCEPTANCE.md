@@ -428,7 +428,8 @@ dsh --profile web --dump-config | Select-String -Pattern 'code-factory'     # �
 ### 场景 8 —— 面板渲染（前置：G1、G5、G6）
 
 - **操作**：打开驾驶舱三处界面，并直接访问状态路由。
-- **预期观察**：`main` 槽位出现**全宽**驾驶舱（key = `code-factory`，三栏：编制 / 流水线 / 右侧三 Tab）；
+- **预期观察**：`main` 槽位出现**全宽**驾驶舱（key = `code-factory`，三栏：编制 / 流水线 / 右侧四段常显：
+  实时动态 / 工件 / DoD 验收 / 进化；各段可折叠，阶段芯片可点开检查器，长内容可展开与复制，自动刷新可暂停）；
   `sidebar.panellist` 出现入口图标，点击可切到该面板；`conversation.chat.turnTail` 出现工厂摘要卡。
 - **判定依据（DOM + 路由两种证据）**：
 
