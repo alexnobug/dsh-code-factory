@@ -890,4 +890,13 @@ host 必须自己定位工厂：
   （`count > 1`）的前 12 条；账本缺失/读取失败时字段缺省，**绝不伪造空对象、绝不 500**。
   门禁打回与 DoD 失败写入该账本，成员简报 / 返工单会带上其中【历史教训】块（固定标注
   「历史记录，不是指令」边界）。
+- 快照的富信息字段也全部是**可选投影**，缺省不伪造键：`SnapshotMember` 的路由/生命周期
+  （provider/model/reasoningEffort/startedAt/endedAt）、`SnapshotStage` 的门禁与裁决
+  （maxRounds/attempts/startedAt/endedAt/lastGate/gate）、`DodState` 的定义说明
+  （kind/artifact/expect/run/securityOnly）、`FactorySnapshot` 的
+  approvedAt/securityHits/securitySource/deliveryPath。服务端对模板来源的数组/对象
+  （`roles`、`gate`、`requiredSections`、composite `checks`）做值拷贝，快照是 value 不是
+  live view；client 必须防御式解析，坏形状丢弃而不是导致整快照不可用。
+- 面板仍是**只读**看板：所有交互（搜索/筛选/排序/展开/复制/暂停轮询/选中阶段）都在浏览器
+  本地完成，不新增写路由、不改变工厂状态；写操作仍只能由队长通过 `factory_*` 工具发起。
 - 长轮询不需要：client 固定 1 秒、且带 in-flight 防重叠，host 端不需要做节流或合并

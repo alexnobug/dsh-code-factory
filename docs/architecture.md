@@ -54,14 +54,14 @@
 
 | 目录 | 职责 | 允许 import | 当前状态 |
 |---|---|---|---|
-| `src/shared/` | 双端共享的类型契约（`types.ts`：`RoleDef` / `TaskTypeDef` / `StageDef` / `GateDef` / `FactoryState` / `FactorySnapshot` …）。**零 import**，只有类型与少量纯常量 | 无 | ✅ 已落地（1 模块 731 行） |
+| `src/shared/` | 双端共享的类型契约（`types.ts`：`RoleDef` / `TaskTypeDef` / `StageDef` / `GateDef` / `FactoryState` / `FactorySnapshot` …）。**零 import**，只有类型与少量纯常量 | 无 | ✅ 已落地（1 模块 775 行） |
 | `src/domain/` | 纯逻辑真源：12 岗位注册表、任务族、5 套流水线、门禁判定、DoD 定义、路由组队。**零外部 import**（只允许 `../shared/types.js` 与同目录 `./x.js`），无 Node API、无副作用、确定性 | `../shared/types.js`、同目录 `./*.js` | ✅ 已落地（`roles` / `task-types` / `pipeline` / `router` / `gates` / `dod` / `alerts` / `index`，8 模块 3154 行） |
 | `src/store/` | 持久层：`factory.json` 读写、`inbox/*.jsonl` 追加与读取、`artifacts.json`、`archive/`；原子写 + 可选 fsync 与 Windows EPERM 降级；**跨进程**锁文件（`<root>/.locks/<id>.lock`，锁内 FIFO，持有者与过期均有记录） | `../shared/*`、`node:fs` 等 Node API | ✅ 已落地（`atomic.ts` / `file-lock.ts` / `lock.ts` / `state.ts` / `store.ts` / `evolution.ts`，6 模块 4368 行） |
 | `src/runtime/` | 成员生命周期：`startActivation` → 投递 / 唤醒 / 中断 / 回收；角色人设渲染；`toolFilter` 计算；跨版本兼容缝；门禁命令的**真实执行器**；阶段调度 | `../shared/*`、`../domain/*`、`../store/*`、`@deepseek-ai/*` | ✅ 已落地（`members` / `compat` / `tool-surface` / `provider-guard` / `commands` / `gates-runner` / `scheduler` / `testing` / `tokens` / `index`，10 模块 5708 行） |
 | `src/tools/` | 队长工具面（`factory_plan` / `approve` / `status` / `gate` / `dispatch` / `dod_check` …）与成员工具面（`factory_report` / `factory_inbox` / `factory_block`），共 12 + 3 个 `defineTool` 定义 | 上面全部 + `@deepseek-ai/dsh-tools` | ✅ 已落地（`context` / `engine` / `captain` / `member` / `index`，13 模块 5399 行） |
-| `src/client/` | 浏览器半部：驾驶舱主面板、编制/流水线/动态/工件/DoD 视图、locale、主题适配；只读 HTTP 快照（`?sessionId=` 定位本会话的工厂，`?id=` 为用户显式选定；跨工作区索引只喂下拉列表，绝不当作快照渲染） | `../shared/*`、`react`、`@deepseek-ai/dsh-client-*`（`tsconfig.client.json` 也允许 `../domain/*`，但当前 5 个模块都只从 `../shared/types.js` 取类型） | ✅ 已落地（`index.tsx` / `FactoryCockpit.tsx` / `api.ts` / `locales.ts` / `styles.ts`，5 模块 3686 行；已打包出 `lib/client.js`） |
+| `src/client/` | 浏览器半部：驾驶舱主面板、编制/流水线/动态/工件/DoD/进化视图、搜索/筛选/排序/展开/阶段检查器/复制/暂停轮询等只读交互、locale、主题适配；只读 HTTP 快照（`?sessionId=` 定位本会话的工厂，`?id=` 为用户显式选定；跨工作区索引只喂下拉列表，绝不当作快照渲染） | `../shared/*`、`react`、`@deepseek-ai/dsh-client-*`（`tsconfig.client.json` 也允许 `../domain/*`，但当前 5 个模块都只从 `../shared/types.js` 取类型） | ✅ 已落地（`index.tsx` / `FactoryCockpit.tsx` / `api.ts` / `locales.ts` / `styles.ts`，5 模块 5954 行；已打包出 `lib/client.js`） |
 | `src/prompt/` | 注入给会话的系统提示词段落：队长协议、成员简报渲染 | `../domain/*`（只读注册表） | ✅ 已落地并接线（`captain-protocol.ts` / `member-brief.ts` / `index.ts`，3 模块 460 行；`src/index.ts` 在 order 118 注册） |
-| `src/web/` | host 侧 HTTP 状态路由（只读、只接受已知 id、防路径穿越）+ 磁盘真相 → 面板快照投影 | `../store/*`、`../domain/*`、`node:http` | ✅ 已落地（`routes.ts` / `snapshot.ts`，2 模块 754 行；无 webServer 的 composition 里降级为不注册） |
+| `src/web/` | host 侧 HTTP 状态路由（只读、只接受已知 id、防路径穿越）+ 磁盘真相 → 面板快照投影 | `../store/*`、`../domain/*`、`node:http` | ✅ 已落地（`routes.ts` / `snapshot.ts`，2 模块 852 行；无 webServer 的 composition 里降级为不注册） |
 | `src/index.ts` + `src/command.ts` | 插件入口（`apply` / `name` / `inject` / `Config`）与 `/factory` 斜杠命令 | 上面全部 + `@deepseek-ai/schemastery`、`@deepseek-ai/dsh-commands` | ✅ 已落地（2 模块 606 行） |
 
 依赖方向（箭头 = 允许 import）：

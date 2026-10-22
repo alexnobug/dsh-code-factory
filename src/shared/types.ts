@@ -203,6 +203,20 @@ export interface DodState {
   /** Three-state verdict; absent only on records persisted before it existed. */
   readonly status?: DodStatus
   readonly evidence?: string
+  /**
+   * Definition facts from `domain/dod.ts`, projected so the panel can explain
+   * what the item checks instead of showing only its outcome. Optional: a record
+   * written by an older plugin (or a sparse fixture) still parses.
+   */
+  readonly kind?: DodKind
+  /** Workspace-relative artifact the item inspects. */
+  readonly artifact?: string
+  /** `keyword`: substring that must be present. `file`: must exist. */
+  readonly expect?: string
+  /** `script`: the command the audit runs (template constant, never model input). */
+  readonly run?: string
+  /** True when the item only applies on the security path. */
+  readonly securityOnly?: boolean
 }
 
 /* ------------------------------------------------------------- evolution */
@@ -480,6 +494,13 @@ export interface SnapshotMember {
   readonly tokens: number
   readonly sessionId?: string
   readonly spawnError?: string
+  /** Resolved route snapshotted at spawn time (the panel can show it). */
+  readonly provider?: string
+  readonly model?: string
+  readonly reasoningEffort?: string
+  /** Member start/end stamps, when the record carries them. */
+  readonly startedAt?: number
+  readonly endedAt?: number
 }
 
 /** Compact per-stage row for the cockpit pipeline bar. */
@@ -497,6 +518,21 @@ export interface SnapshotStage {
    * template is gone *and* the stage never recorded a verdict.
    */
   readonly gateType: GateType | typeof UNKNOWN_GATE_TYPE
+  /** Gate-failure budget from the template, when it still resolves. */
+  readonly maxRounds?: number
+  /** Dispatch count for this stage. */
+  readonly attempts?: number
+  readonly startedAt?: number
+  readonly endedAt?: number
+  /** The most recent gate verdict (evidence detail, exit code, artifact, time). */
+  readonly lastGate?: GateResult
+  /**
+   * The template's gate rule, projected for the stage inspector.
+   *
+   * Optional: an unknown stage id has no template, and a fixture written before
+   * this field existed must keep parsing.
+   */
+  readonly gate?: GateDef
 }
 
 /* ---------------------------------------------------------------- alerts */
@@ -721,6 +757,14 @@ export interface FactorySnapshot {
    * still parses: absent means "no ledger read", not "no lessons ever".
    */
   readonly evolution?: EvolutionView
+  /** Set once the user approved the staged plan. */
+  readonly approvedAt?: number
+  /** The words that put this factory on the security path, when recorded. */
+  readonly securityHits?: readonly string[]
+  /** Which input the security words came from. */
+  readonly securitySource?: SecuritySignalSource
+  /** Delivery path recorded by `factory_deliver`. */
+  readonly deliveryPath?: string
   readonly createdAt: number
   readonly updatedAt: number
 }

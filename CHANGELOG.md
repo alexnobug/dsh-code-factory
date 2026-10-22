@@ -65,6 +65,23 @@
 - **12 个角色程序生成矢量头像**：内联 SVG（角色色环 + 代号字形 + 确定性纹样），用于编制列表、
   WORK OUTPUT 头部与每条消息发送者（队长用品牌色）；无外部图片/网络依赖。（本次提交）
 
+### 改进 / Improved
+
+- **驾驶舱升级为「高密度 + 多交互」只读控制台。** 头部补齐任务类型/流水线/安全命中词/
+  brief 展开/阶段·工件·DoD·消息·告警计数/最近更新；新增自动刷新开关（暂停后停止轮询、
+  恢复立即刷新）。左列 ROSTER 支持搜索、状态筛选、编制/状态排序与成员详情展开（session /
+  provider / model / reasoningEffort / 起止时间 / duties / spawnError，可复制 session）。
+  中列阶段芯片可点击选中，新增阶段检查器（round/maxRounds、attempts、时长、roles、
+  门禁定义、lastGate 证据、阶段工件/消息计数、只看该阶段）；WORK OUTPUT 支持 kind 筛选、
+  搜索、只看未读、长文展开与复制。右列四段均可折叠并记忆状态，实时动态/工件/DoD/进化
+  分别支持筛选、搜索、排序、展开证据与复制；177 件工件默认预览 12 件、可展开全部。
+  （本次提交）
+- **快照新增可选字段**（全部向后兼容、缺省不伪造）：成员 `provider/model/reasoningEffort/
+  startedAt/endedAt`；阶段 `maxRounds/attempts/startedAt/endedAt/lastGate/gate`；DoD
+  `kind/artifact/expect/run/securityOnly`；工厂 `approvedAt/securityHits/securitySource/
+  deliveryPath`。服务端投影对模板数组/门禁对象做值拷贝，避免客户端污染流水线注册表。
+  （本次提交）
+
 ### 已知边界
 
 - DSH `0.2.1-rc.2` 的启动路径**不再应用 `persona` / `toolFilter`**，所以「成员只有三个

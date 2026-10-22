@@ -25,15 +25,19 @@
  * @module dsh-code-factory/client/FactoryCockpit
  */
 
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 // Type-only: the framework's props-composition helpers. Erased at build time,
 // so `@deepseek-ai/dsh-client-ui-slots` never enters the bundle's require list.
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
+  ArtifactRecord,
   DodState,
   DodStatus,
+  FactoryMessage,
   FactorySnapshot,
+  GateDef,
+  GateResult,
   LessonRecord,
   MemberStatus,
   MessageKind,
@@ -185,6 +189,57 @@ function IconRefresh(): ReactNode {
   )
 }
 
+function IconChevron({ open }: { readonly open: boolean }): ReactNode {
+  return (
+    <svg className={open ? 'cf-chev' : 'cf-chev cf-chev-closed'} width="9" height="9" viewBox="0 0 10 10" aria-hidden="true">
+      <path d="M2 3.4 5 6.5 8 3.4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function IconCopy(): ReactNode {
+  return (
+    <svg width="9" height="9" viewBox="0 0 12 12" aria-hidden="true" style={{ flex: 'none' }}>
+      <rect x="4" y="4" width="6.5" height="6.5" rx="1" fill="none" stroke="currentColor" strokeWidth="1.1" />
+      <path d="M8 3V2.2A1.2 1.2 0 0 0 6.8 1H2.2A1.2 1.2 0 0 0 1 2.2v4.6A1.2 1.2 0 0 0 2.2 8H3" fill="none" stroke="currentColor" strokeWidth="1.1" />
+    </svg>
+  )
+}
+
+function IconSearch(): ReactNode {
+  return (
+    <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true" style={{ flex: 'none' }}>
+      <circle cx="5" cy="5" r="3.4" fill="none" stroke="currentColor" strokeWidth="1.2" />
+      <path d="M7.6 7.6 10.4 10.4" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function IconClose(): ReactNode {
+  return (
+    <svg width="9" height="9" viewBox="0 0 12 12" aria-hidden="true">
+      <path d="M3 3l6 6M9 3l-6 6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function IconPause(): ReactNode {
+  return (
+    <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true" style={{ flex: 'none' }}>
+      <rect x="3" y="2.2" width="2.2" height="7.6" rx="0.6" fill="currentColor" />
+      <rect x="6.8" y="2.2" width="2.2" height="7.6" rx="0.6" fill="currentColor" />
+    </svg>
+  )
+}
+
+function IconPlay(): ReactNode {
+  return (
+    <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true" style={{ flex: 'none' }}>
+      <path d="M3.4 2.4v7.2L9.6 6z" fill="currentColor" />
+    </svg>
+  )
+}
+
 /* -------------------------------------------------------------- utilities */
 
 /** Dispatch priority for auto-selecting the role whose output is most useful. */
@@ -231,6 +286,89 @@ function formatDuration(ms: number): string {
   const minutes = Math.floor(seconds / 60)
   if (minutes < 60) return `${minutes}m ${pad2(seconds % 60)}s`
   return `${Math.floor(minutes / 60)}h ${pad2(minutes % 60)}m`
+}
+
+/** Locale-aware "how long ago", for the header's last-updated stamp. */
+function formatAgo(ms: number, t: CodeFactoryTranslate): string {
+  if (!Number.isFinite(ms) || ms < 10_000) return t('ago.justNow')
+  const seconds = Math.floor(ms / 1000)
+  if (seconds < 60) return t('ago.seconds', { count: seconds })
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return t('ago.minutes', { count: minutes })
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return t('ago.hours', { count: hours })
+  return t('ago.days', { count: Math.floor(hours / 24) })
+}
+
+/**
+ * Copy helper with a silent fallback.
+ *
+ * `navigator.clipboard` is unavailable outside a secure context and can reject
+ * (permissions, no focus), and the panel is decorative here: a failed copy must
+ * never throw into React or open a dialog. The fallback selects a temporary
+ * textarea and uses the legacy command; if that fails too, nothing happens.
+ */
+function copyText(text: string): void {
+  const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard
+  if (clipboard !== undefined && typeof clipboard.writeText === 'function') {
+    void clipboard.writeText(text).catch(() => fallbackCopy(text))
+    return
+  }
+  fallbackCopy(text)
+}
+
+function fallbackCopy(text: string): void {
+  if (typeof document === 'undefined') return
+  try {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    document.execCommand('copy')
+    document.body.removeChild(area)
+  } catch {
+    // Silent by contract: the copy button must never surface an error dialog.
+  }
+}
+
+/** Prefix for the panel's local preferences (section collapse memory). */
+const PREF_PREFIX = 'dsh-code-factory:'
+
+/** Read a boolean preference; SSR and private-browsing failures use the default. */
+function readBoolPref(key: string, fallback: boolean): boolean {
+  if (typeof window === 'undefined') return fallback
+  try {
+    const stored = window.localStorage.getItem(PREF_PREFIX + key)
+    return stored === null ? fallback : stored === '1'
+  } catch {
+    return fallback
+  }
+}
+
+/** Persist a boolean preference; a denied storage quota keeps the session value. */
+function writeBoolPref(key: string, value: boolean): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(PREF_PREFIX + key, value ? '1' : '0')
+  } catch {
+    // Storage can be unavailable (private mode / quota); the in-session state wins.
+  }
+}
+
+/** Boolean UI state that survives a reload, but never touches `window` on the server. */
+function useStoredFlag(key: string, fallback: boolean): [boolean, () => void] {
+  const [value, setValue] = useState(() => readBoolPref(key, fallback))
+  const toggle = useCallback(() => {
+    setValue(previous => {
+      const next = !previous
+      writeBoolPref(key, next)
+      return next
+    })
+  }, [key])
+  return [value, toggle]
 }
 
 interface Aggregate {
@@ -345,6 +483,221 @@ function roleView(snapshot: FactorySnapshot, roleId: string, t: CodeFactoryTrans
 function stageName(snapshot: FactorySnapshot, stageId: string | undefined): string | undefined {
   if (!stageId) return undefined
   return snapshot.stages.find(stage => stage.id === stageId)?.name ?? stageId
+}
+
+/* ------------------------------------------------- view-model & filtering */
+
+/**
+ * The interactive list filters, kept as pure functions so a headless harness can
+ * hold every control to its contract without a browser: each one takes the
+ * snapshot's own records and a plain description of the current controls, and
+ * returns a new list in a defined order. None of them mutate their input.
+ */
+
+/** Status chips in the ROSTER. `all` is the only non-status member. */
+export type MemberStatusFilter = 'all' | 'working' | 'rework' | 'blocked' | 'error' | 'done' | 'idle'
+
+/** Every ROSTER status chip, in reading order. */
+export const MEMBER_STATUS_FILTERS: readonly MemberStatusFilter[] = ['all', 'working', 'rework', 'blocked', 'error', 'done', 'idle']
+
+/** ROSTER ordering: the registry's own order, or the dispatch-priority order. */
+export type MemberSortMode = 'roster' | 'status'
+
+/** Message-kind filter shared by WORK OUTPUT and the live feed. */
+export type FeedKindFilter = 'all' | MessageKind | 'other'
+
+/** WORK OUTPUT / live-feed kind chips, in reading order. */
+export const FEED_KIND_FILTERS: readonly FeedKindFilter[] = ['all', 'dispatch', 'report', 'reject', 'blocked', 'approval', 'other']
+
+/** Options accepted by {@link filterFeedMessages}. */
+export interface FeedFilterOptions {
+  readonly query?: string
+  readonly kind?: FeedKindFilter
+  readonly unreadOnly?: boolean
+  /** Only rows attached to this stage (the inspector's stage filter). */
+  readonly stageId?: string
+}
+
+/** Artifact ordering, exposed as its own control in the artifacts section. */
+export type ArtifactSortMode = 'newest' | 'oldest' | 'path' | 'size'
+
+/** Every artifact sort mode, in reading order. */
+export const ARTIFACT_SORTS: readonly ArtifactSortMode[] = ['newest', 'oldest', 'path', 'size']
+
+/** Options accepted by {@link filterArtifacts}. */
+export interface ArtifactFilterOptions {
+  readonly query?: string
+  readonly stageId?: string
+}
+
+/** DoD status chips. */
+export type DodFilter = 'all' | DodStatus
+
+/** Every DoD chip, in reading order (outcome first, then the two non-outcomes). */
+export const DOD_FILTERS: readonly DodFilter[] = ['all', 'failed', 'pending', 'passed', 'skipped']
+
+/** Evolution resolution chips. */
+export type LessonFilterMode = 'all' | 'open' | 'resolved'
+
+/** Every evolution chip, in reading order. */
+export const LESSON_FILTERS: readonly LessonFilterMode[] = ['all', 'open', 'resolved']
+
+/** Case-insensitive substring match over any readable field; blank matches all. */
+function matchesQuery(values: readonly (string | undefined)[], query: string): boolean {
+  const needle = query.trim().toLowerCase()
+  if (needle === '') return true
+  return values.some(value => value !== undefined && value.toLowerCase().includes(needle))
+}
+
+/** ROSTER search (title / codename / role id) + status chip + ordering. */
+export function filterMembers(
+  members: readonly SnapshotMember[],
+  query: string,
+  status: MemberStatusFilter,
+  sort: MemberSortMode,
+): readonly SnapshotMember[] {
+  const filtered = members.filter(member => {
+    if (status !== 'all' && member.status !== status) return false
+    return matchesQuery([member.title, member.codename, member.role], query)
+  })
+  if (sort === 'roster') return filtered
+  return [...filtered].sort((left, right) => {
+    const rank = MEMBER_RANK[left.status] - MEMBER_RANK[right.status]
+    return rank !== 0 ? rank : left.title.localeCompare(right.title)
+  })
+}
+
+/** Filter a message list by kind / search text / unread / stage. Order is preserved. */
+export function filterFeedMessages(
+  messages: readonly FactoryMessage[],
+  options: FeedFilterOptions = {},
+): readonly FactoryMessage[] {
+  const { query = '', kind = 'all', unreadOnly = false, stageId } = options
+  return messages.filter(message => {
+    if (unreadOnly && message.readAt !== undefined) return false
+    if (stageId !== undefined && message.stage !== stageId) return false
+    if (kind !== 'all') {
+      const actual = message.kind ?? 'system'
+      if (kind === 'other') {
+        if (actual !== 'handoff' && actual !== 'system') return false
+      } else if (actual !== kind) {
+        return false
+      }
+    }
+    return matchesQuery([message.content, message.from, message.to], query)
+  })
+}
+
+/** Filter artifacts by path / stage / owner text and (optionally) one stage id. */
+export function filterArtifacts(
+  artifacts: readonly ArtifactRecord[],
+  options: ArtifactFilterOptions = {},
+): readonly ArtifactRecord[] {
+  const { query = '', stageId } = options
+  return artifacts.filter(artifact => {
+    if (stageId !== undefined && artifact.stage !== stageId) return false
+    return matchesQuery([artifact.path, artifact.stage, artifact.by], query)
+  })
+}
+
+/** Order artifacts newest / oldest / path / size. Returns a new array. */
+export function sortArtifacts(artifacts: readonly ArtifactRecord[], sort: ArtifactSortMode): readonly ArtifactRecord[] {
+  const ordered = [...artifacts]
+  switch (sort) {
+    case 'oldest':
+      return ordered.sort((left, right) => left.at - right.at || left.path.localeCompare(right.path))
+    case 'path':
+      return ordered.sort((left, right) => left.path.localeCompare(right.path))
+    case 'size':
+      return ordered.sort((left, right) => right.bytes - left.bytes || left.path.localeCompare(right.path))
+    case 'newest':
+    default:
+      return ordered.sort((left, right) => right.at - left.at || left.path.localeCompare(right.path))
+  }
+}
+
+/** Filter DoD rows by verdict; `all` returns a copy in its original order. */
+export function filterDod(dod: readonly DodState[], filter: DodFilter = 'all'): readonly DodState[] {
+  if (filter === 'all') return [...dod]
+  return dod.filter(item => dodVerdict(item) === filter)
+}
+
+/** Filter lessons by resolution and (optionally) owning role. Order is preserved. */
+export function filterLessons(
+  lessons: readonly LessonRecord[],
+  filter: LessonFilterMode = 'all',
+  role?: string,
+): readonly LessonRecord[] {
+  return lessons.filter(lesson => {
+    if (filter === 'open' && lesson.resolvedAt !== undefined) return false
+    if (filter === 'resolved' && lesson.resolvedAt === undefined) return false
+    if (role !== undefined && role !== '' && role !== 'all' && lesson.role !== role) return false
+    return true
+  })
+}
+
+/** One stage's responsible party, resolved against the roster for avatar colour. */
+export interface StageInspectorRole {
+  readonly id: string
+  readonly title: string
+  readonly codename: string
+  readonly swatch: string
+  /** False when the role is required by the template but absent from the roster. */
+  readonly resolved: boolean
+}
+
+/** The pure model behind the stage inspector (see {@link StageInspectorPanel}). */
+export interface StageInspector {
+  readonly stage: SnapshotStage
+  readonly roles: readonly StageInspectorRole[]
+  readonly gate?: GateDef
+  readonly lastGate?: GateResult
+  readonly artifactCount: number
+  readonly messageCount: number
+  readonly attempts: number
+  readonly maxRounds?: number
+  readonly gateType: SnapshotStage['gateType']
+}
+
+/**
+ * Resolve one stage into everything the inspector shows.
+ *
+ * Pure: it only reads the snapshot and its stage id. Counts are direct scans of
+ * the snapshot's own artifacts/feed, so a malformed or sparsely projected row
+ * simply counts as absent instead of throwing.
+ */
+export function buildStageInspector(snapshot: FactorySnapshot, stageId: string): StageInspector | undefined {
+  const stage = snapshot.stages.find(item => item.id === stageId)
+  if (!stage) return undefined
+  const roles: StageInspectorRole[] = []
+  const seen = new Set<string>()
+  for (const roleId of stage.roles) {
+    if (seen.has(roleId)) continue
+    seen.add(roleId)
+    const member = snapshot.members.find(item => item.role === roleId)
+    roles.push(
+      member
+        ? {
+            id: member.role,
+            title: member.title,
+            codename: member.codename,
+            swatch: roleSwatch(member.role, member.color),
+            resolved: true,
+          }
+        : { id: roleId, title: roleId, codename: roleId.slice(0, 3).toUpperCase(), swatch: roleSwatch(roleId), resolved: false },
+    )
+  }
+  return {
+    stage,
+    roles,
+    ...(stage.gate === undefined ? {} : { gate: stage.gate }),
+    ...(stage.lastGate === undefined ? {} : { lastGate: stage.lastGate }),
+    artifactCount: snapshot.artifacts.filter(artifact => artifact.stage === stageId).length,
+    messageCount: snapshot.feed.filter(message => message.stage === stageId).length,
+    attempts: stage.attempts ?? 0,
+    ...(stage.maxRounds === undefined ? {} : { maxRounds: stage.maxRounds }),
+    gateType: stage.gateType,
+  }
 }
 
 /* --------------------------------------------------------------- avatars */
@@ -499,28 +852,178 @@ function EmptyBlock({
   )
 }
 
+/**
+ * Copy control with a visually hidden `aria-live` confirmation.
+ *
+ * The confirmation is the only feedback: a failed clipboard write degrades
+ * silently by design (see {@link copyText}), because a read-only cockpit has no
+ * recovery action to offer.
+ */
+export function CopyButton({
+  t,
+  text,
+  label,
+}: {
+  readonly t: CodeFactoryTranslate
+  readonly text: string
+  readonly label: string
+}): ReactNode {
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<number | undefined>(undefined)
+  useEffect(
+    () => () => {
+      if (timer.current !== undefined && typeof window !== 'undefined') window.clearTimeout(timer.current)
+    },
+    [],
+  )
+  const handleCopy = () => {
+    copyText(text)
+    setCopied(true)
+    if (typeof window !== 'undefined') {
+      if (timer.current !== undefined) window.clearTimeout(timer.current)
+      timer.current = window.setTimeout(() => setCopied(false), 1600)
+    }
+  }
+  return (
+    <button
+      type="button"
+      className={copied ? 'cf-copy cf-copy-done' : 'cf-copy'}
+      onClick={handleCopy}
+      title={copied ? t('copy.done') : t('copy.aria', { label })}
+      aria-label={t('copy.aria', { label })}
+    >
+      <IconCopy />
+      <span>{copied ? t('copy.done') : t('copy.action')}</span>
+      <span className="cf-sr" role="status" aria-live="polite">
+        {copied ? t('copy.done') : ''}
+      </span>
+    </button>
+  )
+}
+
+/** Controlled search box shared by the roster, feed, artifacts, and work output. */
+function SearchField({
+  value,
+  onChange,
+  placeholder,
+  ariaLabel,
+  t,
+}: {
+  readonly value: string
+  readonly onChange: (value: string) => void
+  readonly placeholder: string
+  readonly ariaLabel: string
+  readonly t: CodeFactoryTranslate
+}): ReactNode {
+  return (
+    <div className="cf-search">
+      <IconSearch />
+      <input
+        type="search"
+        value={value}
+        placeholder={placeholder}
+        aria-label={ariaLabel}
+        spellCheck={false}
+        onChange={event => onChange(event.target.value)}
+      />
+      {value !== '' ? (
+        <button type="button" className="cf-icon-btn" onClick={() => onChange('')} aria-label={t('filter.clear')} title={t('filter.clear')}>
+          <IconClose />
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
+/** One toggleable filter chip; `count` renders the badge number when given. */
+export function FilterChip({
+  active,
+  label,
+  count,
+  onClick,
+}: {
+  readonly active: boolean
+  readonly label: string
+  readonly count?: number
+  readonly onClick: () => void
+}): ReactNode {
+  return (
+    <button type="button" className={active ? 'cf-chip-btn cf-chip-btn-on' : 'cf-chip-btn'} aria-pressed={active} onClick={onClick}>
+      <span>{label}</span>
+      {count === undefined ? null : <span className="cf-chip-num">{count}</span>}
+    </button>
+  )
+}
+
+/** The collapsible shell every right-column section sits in. */
+function SectionShell({
+  t,
+  id,
+  title,
+  titleHint,
+  note,
+  collapsed,
+  onToggle,
+  children,
+}: {
+  readonly t: CodeFactoryTranslate
+  readonly id: string
+  readonly title: string
+  readonly titleHint?: string
+  readonly note: string
+  readonly collapsed: boolean
+  readonly onToggle: () => void
+  readonly children: ReactNode
+}): ReactNode {
+  return (
+    <section className="cf-right-section" aria-label={title}>
+      <div className="cf-right-head cf-mono">
+        <button
+          type="button"
+          className="cf-sec-toggle"
+          aria-expanded={!collapsed}
+          aria-controls={collapsed ? undefined : `cf-sec-${id}`}
+          title={t('aria.sectionToggle', { section: title })}
+          onClick={onToggle}
+        >
+          <IconChevron open={!collapsed} />
+          <span className="cf-col-title" title={titleHint}>
+            {title}
+          </span>
+        </button>
+        <span className="cf-col-note">{note}</span>
+      </div>
+      {collapsed ? null : (
+        <div className="cf-sec-body" id={`cf-sec-${id}`}>
+          {children}
+        </div>
+      )}
+    </section>
+  )
+}
+
 interface MessageRowProps {
   readonly snapshot: FactorySnapshot
   readonly t: CodeFactoryTranslate
-  readonly message: {
-    readonly id: string
-    readonly from: string
-    readonly to: string
-    readonly content: string
-    readonly ts: number
-    readonly kind?: MessageKind
-    readonly stage?: string
-    readonly round?: number
-  }
-  readonly caret: boolean
+  readonly message: FactoryMessage
+  readonly caret?: boolean
 }
 
-function MessageRow({ snapshot, t, message, caret }: MessageRowProps): ReactNode {
+/**
+ * One collaboration message.
+ *
+ * Long bodies clamp to four lines; expansion is per-row local state because it
+ * is a reading aid, not a filter the rest of the panel needs to know about. The
+ * copy control and the delivered/read marker live in the meta row.
+ */
+export function MessageRow({ snapshot, t, message, caret = false }: MessageRowProps): ReactNode {
+  const [expanded, setExpanded] = useState(false)
   const kind: MessageKind = message.kind ?? 'system'
   const from = roleView(snapshot, message.from, t)
   const to = roleView(snapshot, message.to, t)
   const stage = stageName(snapshot, message.stage)
   const isCommand = /^\s*\$/.test(message.content)
+  const long = message.content.length > 240 || message.content.split('\n').length > 4
   const meta: CSSProperties = { borderLeftColor: FEED_KIND_COLOR[kind] }
   return (
     <div className="cf-msg" style={meta}>
@@ -531,40 +1034,83 @@ function MessageRow({ snapshot, t, message, caret }: MessageRowProps): ReactNode
           <span style={{ color: roleInk(from.swatch) }}>{from.title}</span>
         </span>
         <span aria-hidden="true">→</span>
-        <span style={{ color: roleInk(to.swatch) }} title={to.hint}>{to.title}</span>
+        <span className="cf-msg-sender" title={to.hint}>
+          <span style={{ color: roleInk(to.swatch) }}>{to.title}</span>
+          <RoleAvatar role={message.to} swatch={to.swatch} codename={to.codename} title={to.title} size={18} />
+        </span>
         <span className="cf-chip" style={{ color: FEED_KIND_COLOR[kind], borderColor: wash(FEED_KIND_COLOR[kind], 40) }}>
           {t(`feed.kind.${kind}`)}
         </span>
         {stage ? <span>{t('feed.stage', { stage })}</span> : null}
         {message.round ? <span>{t('feed.round', { round: message.round })}</span> : null}
+        {message.readAt !== undefined ? (
+          <span className="cf-msg-flag cf-msg-flag-on">{t('work.read')}</span>
+        ) : message.deliveredAt !== undefined ? (
+          <span className="cf-msg-flag">{t('work.delivered')}</span>
+        ) : (
+          <span className="cf-msg-flag">
+            <span className="cf-unread-dot" aria-hidden="true" /> {t('work.unread')}
+          </span>
+        )}
+        <span className="cf-msg-actions">
+          <CopyButton t={t} text={message.content} label={t('copy.message')} />
+        </span>
       </div>
       <div
-        className={caret ? 'cf-msg-body cf-cursor' : 'cf-msg-body'}
+        className={`cf-msg-body${long && !expanded ? ' cf-msg-body-clamp' : ''}${caret ? ' cf-cursor' : ''}`}
         style={isCommand ? { color: TOKEN.brand, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' } : undefined}
       >
         {message.content}
       </div>
+      {long ? (
+        <button type="button" className="cf-msg-more" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+          {expanded ? t('work.collapse') : t('work.expand')}
+        </button>
+      ) : null}
     </div>
   )
 }
 
-function StageChip({ stage, t }: { readonly stage: SnapshotStage; readonly t: CodeFactoryTranslate }): ReactNode {
+function StageChip({
+  stage,
+  t,
+  snapshot,
+  selected,
+  onSelect,
+}: {
+  readonly stage: SnapshotStage
+  readonly t: CodeFactoryTranslate
+  readonly snapshot: FactorySnapshot
+  readonly selected: boolean
+  readonly onSelect: () => void
+}): ReactNode {
   const color = STAGE_STATUS_COLOR[stage.status]
   const style: CSSProperties = {
     color,
-    borderColor: wash(color, 50),
-    background: wash(color, stage.status === 'pending' ? 4 : 12),
+    borderColor: selected ? color : wash(color, 50),
+    background: wash(color, selected ? 18 : stage.status === 'pending' ? 4 : 12),
   }
+  const failGotoName = stageName(snapshot, stage.failGoto)
   return (
-    <div className="cf-stage cf-mono" style={style} title={`${stage.name} · ${t(`stage.status.${stage.status}`)}`}>
+    <button
+      type="button"
+      className={selected ? 'cf-stage cf-stage-btn cf-stage-on cf-mono' : 'cf-stage cf-stage-btn cf-mono'}
+      style={style}
+      title={`${stage.name} · ${t(`stage.status.${stage.status}`)}`}
+      aria-label={t('aria.stageChip', { stage: stage.name })}
+      aria-pressed={selected}
+      onClick={onSelect}
+    >
       {stage.status === 'active' ? <Led color={color} pulse /> : null}
       {stage.status === 'gate' ? <Led color={color} pulse /> : null}
       {stage.status === 'passed' ? <IconCheck /> : null}
       {stage.status === 'rejected' ? <IconCross /> : null}
       <span className="cf-stage-name">{stage.name}</span>
+      <span className="cf-stage-status">{t(`stage.status.${stage.status}`)}</span>
       {stage.parallel ? <IconBranch /> : null}
       {stage.humanApproval ? <IconShield /> : null}
       {stage.round > 0 ? <span style={{ opacity: 0.85 }}>{t('work.round', { round: stage.round })}</span> : null}
+      {failGotoName ? <span className="cf-stage-goto" title={t('pipeline.failGoto', { stage: failGotoName })}>↩</span> : null}
       {/* No resolvable gate type: say so in a neutral chip rather than let a
           guessed type pass for the rule this stage runs. */}
       {stage.gateType === UNKNOWN_GATE_TYPE ? (
@@ -572,7 +1118,7 @@ function StageChip({ stage, t }: { readonly stage: SnapshotStage; readonly t: Co
           {t('pipeline.gate.unknown')}
         </span>
       ) : null}
-    </div>
+    </button>
   )
 }
 
@@ -646,24 +1192,80 @@ function AlertStrip({
   )
 }
 
-/* ------------------------------------------------------------ evolution */
+/* --------------------------------------------------------- right sections */
 
 /**
- * How many lessons the right column shows.
+ * How many lessons the right column shows before "show all".
  *
  * The host projection is already scoped to this factory's roster and its
- * hottest mistakes; six is what fits beside the other always-on sections
- * without turning the cockpit into a copy of the whole ledger archive.
+ * hottest mistakes; six is what fits beside the other sections without turning
+ * the cockpit into a copy of the whole ledger archive.
  */
 const EVOLUTION_LESSON_LIMIT = 6
 
+/** Artifacts rendered before "show all": a running factory can register ~180. */
+const ARTIFACT_PREVIEW_LIMIT = 12
+
+/** Verdict label for a DoD row. */
+function dodVerdictLabel(verdict: DodStatus, t: CodeFactoryTranslate): string {
+  switch (verdict) {
+    case 'passed':
+      return t('dod.itemOk')
+    case 'skipped':
+      return t('dod.itemSkip')
+    case 'pending':
+      return t('dod.itemPending')
+    case 'failed':
+    default:
+      return t('dod.itemFail')
+  }
+}
+
+/** Semantic colour for a DoD verdict. */
+function dodVerdictColor(verdict: DodStatus): string {
+  switch (verdict) {
+    case 'passed':
+      return TOKEN.success
+    case 'failed':
+      return TOKEN.error
+    case 'skipped':
+      return TOKEN.labelSecondary
+    case 'pending':
+    default:
+      return TOKEN.idle
+  }
+}
+
+/** Chips for every message-kind filter, in the shared reading order. */
+function FeedKindChips({
+  t,
+  kind,
+  onKind,
+}: {
+  readonly t: CodeFactoryTranslate
+  readonly kind: FeedKindFilter
+  readonly onKind: (kind: FeedKindFilter) => void
+}): ReactNode {
+  return (
+    <div className="cf-chips">
+      {FEED_KIND_FILTERS.map(option => (
+        <FilterChip
+          key={option}
+          active={kind === option}
+          label={option === 'all' ? t('work.kind.all') : option === 'other' ? t('work.kind.other') : t(`feed.kind.${option}`)}
+          onClick={() => onKind(option)}
+        />
+      ))}
+    </div>
+  )
+}
+
 /**
- * One cross-task lesson: who owns the fix, where it happened, how often, and
- * whether a later round resolved it. The lesson text is the actionable half,
- * kept to one ellipsised line; the full text is the row's tooltip.
+ * One cross-task lesson card.
  *
- * @param props - the surrounding snapshot (role/stage resolution), `t`, and the lesson.
- * @returns the lesson card.
+ * The headline stays a single ellipsised line (the full text is the tooltip);
+ * expansion reveals the audit fields — gate detail, source factory, task family,
+ * first/last seen — and the stage's own copy control copies the lesson text.
  */
 function LessonCard({
   snapshot,
@@ -674,9 +1276,16 @@ function LessonCard({
   readonly t: CodeFactoryTranslate
   readonly lesson: LessonRecord
 }): ReactNode {
+  const [expanded, setExpanded] = useState(false)
   const owner = roleView(snapshot, lesson.role, t)
   const stage = lesson.stageName || stageName(snapshot, lesson.stage) || lesson.stage
   const resolved = lesson.resolvedAt !== undefined
+  const hasAudit =
+    lesson.detail !== undefined ||
+    lesson.factoryId !== undefined ||
+    lesson.taskType !== undefined ||
+    lesson.firstAt > 0 ||
+    lesson.lastAt > 0
   return (
     <div className={resolved ? 'cf-card cf-lesson cf-lesson-resolved' : 'cf-card cf-lesson'}>
       <RoleAvatar role={lesson.role} swatch={owner.swatch} codename={owner.codename} title={owner.title} size={24} />
@@ -698,50 +1307,95 @@ function LessonCard({
               {t('evolution.resolved')}
             </span>
           ) : null}
+          {hasAudit ? (
+            <button
+              type="button"
+              className="cf-msg-more"
+              aria-expanded={expanded}
+              onClick={() => setExpanded(value => !value)}
+            >
+              {expanded ? t('evolution.collapse') : t('evolution.expand')}
+            </button>
+          ) : null}
+          <span className="cf-msg-actions">
+            <CopyButton t={t} text={lesson.text} label={t('copy.lesson')} />
+          </span>
         </div>
         <div className="cf-card-name cf-ellipsis" title={lesson.text}>
           {lesson.text}
         </div>
+        {expanded ? (
+          <div className="cf-evo-detail cf-mono">
+            {lesson.detail ? <div className="cf-kv"><span className="cf-kv-k">{t('evolution.detail')}</span><span className="cf-kv-v cf-kv-v-wrap">{lesson.detail}</span></div> : null}
+            {lesson.factoryId ? <div className="cf-kv"><span className="cf-kv-k">{t('evolution.factory')}</span><span className="cf-kv-v cf-kv-v-mono">{lesson.factoryId}</span></div> : null}
+            {lesson.taskType ? <div className="cf-kv"><span className="cf-kv-k">{t('evolution.taskType')}</span><span className="cf-kv-v">{lesson.taskType}</span></div> : null}
+            {lesson.gateType ? <div className="cf-kv"><span className="cf-kv-k">{t('inspector.gateType')}</span><span className="cf-kv-v">{lesson.gateType}</span></div> : null}
+            {lesson.firstAt > 0 ? <div className="cf-kv"><span className="cf-kv-k">{t('evolution.firstSeen', { time: formatClock(lesson.firstAt) })}</span></div> : null}
+            {lesson.lastAt > 0 ? <div className="cf-kv"><span className="cf-kv-k">{t('evolution.lastSeen', { time: formatClock(lesson.lastAt) })}</span></div> : null}
+          </div>
+        ) : null}
       </div>
     </div>
   )
 }
 
-/**
- * "Evolution · cross-task lessons": the ledger roll-up plus the hottest lessons,
- * rendered only when the snapshot carries a readable projection.
- *
- * A workspace with an empty ledger is a legitimate state (the factory is the
- * first task), so the section still renders and says so; an empty *view* over a
- * non-empty ledger is a second, different state and gets its own copy. What is
- * *not* shown is a section built from a projection the parser rejected — that
- * is `undefined`, and the whole block disappears rather than inventing zero
- * lessons.
- *
- * @param props - the snapshot whose `evolution` field is projected, plus `t`.
- * @returns the section, or `null` when the snapshot carries no evolution view.
- */
-function EvolutionSection({
-  snapshot,
-  t,
-}: {
+/** Props of the exported {@link EvolutionSection}: explicit, controlled filters. */
+export interface EvolutionSectionProps {
   readonly snapshot: FactorySnapshot
   readonly t: CodeFactoryTranslate
-}): ReactNode {
+  readonly collapsed: boolean
+  readonly onToggleCollapsed: () => void
+  readonly filter: LessonFilterMode
+  readonly onFilter: (filter: LessonFilterMode) => void
+  readonly role: string
+  readonly onRole: (role: string) => void
+}
+
+/**
+ * "Evolution · cross-task lessons": the ledger roll-up plus resolution/role
+ * filters and the hottest lessons. Rendered only when the snapshot carries a
+ * readable projection; the two empty states stay distinguishable (empty ledger
+ * vs. filtered-out empty view), including the filtered-by-chip case.
+ */
+export function EvolutionSection({
+  snapshot,
+  t,
+  collapsed,
+  onToggleCollapsed,
+  filter,
+  onFilter,
+  role,
+  onRole,
+}: EvolutionSectionProps): ReactNode {
+  const [showAll, setShowAll] = useState(false)
   const evolution = snapshot.evolution
+  useEffect(() => {
+    setShowAll(false)
+  }, [filter, role])
   if (!evolution) return null
-  const shown = evolution.lessons.slice(0, EVOLUTION_LESSON_LIMIT)
-  const hidden = evolution.lessons.length - shown.length
-  // Two different silences: a ledger with nothing in it, and an empty view over
-  // a ledger that does have lessons. The copy must not say "no lessons at all"
-  // right next to "总教训 4", so the filtered case names the workspace total.
-  const filtered = shown.length === 0 && evolution.stats.total > 0
+  const roleOptions: string[] = []
+  for (const member of snapshot.members) roleOptions.push(member.role)
+  for (const lesson of evolution.lessons) {
+    if (!roleOptions.includes(lesson.role)) roleOptions.push(lesson.role)
+  }
+  roleOptions.sort((left, right) => left.localeCompare(right))
+  // A role can leave the roster/ledger between snapshots. The <select> must
+  // never show "all roles" while the rows are still filtered by the stale id:
+  // the displayed value and the filter are derived from the same variable.
+  const effectiveRole = role === 'all' || roleOptions.includes(role) ? role : 'all'
+  const filtered = filterLessons(evolution.lessons, filter, effectiveRole)
+  const shown = showAll ? filtered : filtered.slice(0, EVOLUTION_LESSON_LIMIT)
+  const hidden = filtered.length - shown.length
+  const emptyLedger = evolution.lessons.length === 0
   return (
-    <section className="cf-right-section" aria-label={t('section.evolution')}>
-      <div className="cf-right-head cf-mono">
-        <span className="cf-col-title">{t('section.evolution')}</span>
-        <span className="cf-col-note">{t('section.evolutionNote', { count: evolution.lessons.length })}</span>
-      </div>
+    <SectionShell
+      t={t}
+      id="evolution"
+      title={t('section.evolution')}
+      note={t('section.evolutionNote', { count: filtered.length })}
+      collapsed={collapsed}
+      onToggle={onToggleCollapsed}
+    >
       <div className="cf-pad">
         <div className="cf-evo-stats cf-mono">
           <span className="cf-evo-stat">{t('evolution.stat.total', { count: evolution.stats.total })}</span>
@@ -752,13 +1406,48 @@ function EvolutionSection({
             {t('evolution.stat.resolved', { count: evolution.stats.resolved })}
           </span>
         </div>
+        <div className="cf-evo-toolbar">
+          <div className="cf-chips">
+            {LESSON_FILTERS.map(option => (
+              <FilterChip
+                key={option}
+                active={filter === option}
+                label={
+                  option === 'all'
+                    ? t('evolution.filter.all')
+                    : option === 'open'
+                      ? t('evolution.filter.open')
+                      : t('evolution.filter.resolved')
+                }
+                onClick={() => onFilter(option)}
+              />
+            ))}
+          </div>
+          <select
+            className="cf-tool-select"
+            aria-label={t('evolution.roleFilter')}
+            value={effectiveRole}
+            onChange={event => onRole(event.target.value)}
+          >
+            <option value="all">{t('evolution.roleAll')}</option>
+            {roleOptions.map(option => (
+              <option key={option} value={option}>
+                {roleView(snapshot, option, t).title}
+              </option>
+            ))}
+          </select>
+        </div>
         {shown.length === 0 ? (
           <div className="cf-evo-empty">
             <div className="cf-evo-empty-title">
-              {filtered ? t('evolution.emptyFiltered', { total: evolution.stats.total }) : t('evolution.empty')}
+              {emptyLedger
+                ? evolution.stats.total > 0
+                  ? t('evolution.emptyFiltered', { total: evolution.stats.total })
+                  : t('evolution.empty')
+                : t('evolution.noMatch')}
             </div>
             <div className="cf-evo-empty-body">
-              {filtered ? t('evolution.emptyFilteredBody') : t('evolution.emptyBody')}
+              {emptyLedger ? (evolution.stats.total > 0 ? t('evolution.emptyFilteredBody') : t('evolution.emptyBody')) : t('evolution.noMatchBody')}
             </div>
           </div>
         ) : (
@@ -766,11 +1455,763 @@ function EvolutionSection({
             {shown.map(lesson => (
               <LessonCard key={lesson.id} snapshot={snapshot} t={t} lesson={lesson} />
             ))}
-            {hidden > 0 ? <div className="cf-evo-more cf-mono">{t('evolution.more', { count: hidden })}</div> : null}
+            {hidden > 0 ? (
+              <button type="button" className="cf-showmore" onClick={() => setShowAll(true)}>
+                {t('evolution.showAll', { count: filtered.length })}
+              </button>
+            ) : null}
+            {showAll && filtered.length > EVOLUTION_LESSON_LIMIT ? (
+              <button type="button" className="cf-showmore" onClick={() => setShowAll(false)}>
+                {t('evolution.showLess')}
+              </button>
+            ) : null}
           </>
         )}
       </div>
-    </section>
+    </SectionShell>
+  )
+}
+
+/** Props of the exported {@link FeedSection}. */
+export interface FeedSectionProps {
+  readonly snapshot: FactorySnapshot
+  readonly t: CodeFactoryTranslate
+  readonly collapsed: boolean
+  readonly onToggleCollapsed: () => void
+  readonly query: string
+  readonly onQuery: (query: string) => void
+  readonly kind: FeedKindFilter
+  readonly onKind: (kind: FeedKindFilter) => void
+}
+
+/** Live feed: complete chronological list, kind chips, search, copy, expand. */
+export function FeedSection({
+  snapshot,
+  t,
+  collapsed,
+  onToggleCollapsed,
+  query,
+  onQuery,
+  kind,
+  onKind,
+}: FeedSectionProps): ReactNode {
+  const ordered = useMemo(() => snapshot.feed.slice().sort((left, right) => left.ts - right.ts), [snapshot.feed])
+  const filtered = filterFeedMessages(ordered, { query, kind })
+  return (
+    <SectionShell
+      t={t}
+      id="feed"
+      title={t('section.feed')}
+      note={t('section.feedNote', { count: filtered.length })}
+      collapsed={collapsed}
+      onToggle={onToggleCollapsed}
+    >
+      <div className="cf-toolbar">
+        <SearchField
+          t={t}
+          value={query}
+          onChange={onQuery}
+          placeholder={t('feed.search')}
+          ariaLabel={t('aria.feedSearch')}
+        />
+        <FeedKindChips t={t} kind={kind} onKind={onKind} />
+      </div>
+      <div className="cf-pad">
+        {ordered.length === 0 ? (
+          <EmptyBlock title={t('feed.empty.title')} body={t('feed.empty.body')} />
+        ) : filtered.length === 0 ? (
+          <EmptyBlock title={t('feed.filteredEmptyTitle')} body={t('feed.filteredEmptyBody')} />
+        ) : (
+          filtered.map(message => <MessageRow key={message.id} snapshot={snapshot} t={t} message={message} />)
+        )}
+      </div>
+    </SectionShell>
+  )
+}
+
+/** Props of the exported {@link ArtifactsSection}. */
+export interface ArtifactsSectionProps {
+  readonly snapshot: FactorySnapshot
+  readonly t: CodeFactoryTranslate
+  readonly now: number
+  readonly collapsed: boolean
+  readonly onToggleCollapsed: () => void
+  readonly query: string
+  readonly onQuery: (query: string) => void
+  readonly sort: ArtifactSortMode
+  readonly onSort: (sort: ArtifactSortMode) => void
+  /** When set, only this stage's artifacts are listed (the inspector filter). */
+  readonly stageId: string | undefined
+  readonly onClearStage: () => void
+}
+
+/**
+ * The artifact registry: search, sort, stage filter, owner avatar, path/size/ago,
+ * click-to-expand full path + copy. A running factory can register ~180
+ * artifacts, so the default view is a bounded preview with an explicit "show
+ * all"; filtering/sorting resets the expansion window.
+ */
+export function ArtifactsSection({
+  snapshot,
+  t,
+  now,
+  collapsed,
+  onToggleCollapsed,
+  query,
+  onQuery,
+  sort,
+  onSort,
+  stageId,
+  onClearStage,
+}: ArtifactsSectionProps): ReactNode {
+  const [showAll, setShowAll] = useState(false)
+  const [openPath, setOpenPath] = useState<string | undefined>(undefined)
+  useEffect(() => {
+    setShowAll(false)
+    setOpenPath(undefined)
+  }, [query, sort, stageId])
+  const filtered = filterArtifacts(snapshot.artifacts, { query, stageId })
+  const ordered = sortArtifacts(filtered, sort)
+  const visible = showAll ? ordered : ordered.slice(0, ARTIFACT_PREVIEW_LIMIT)
+  return (
+    <SectionShell
+      t={t}
+      id="artifacts"
+      title={t('section.artifacts')}
+      titleHint={t('artifacts.title')}
+      note={t('section.artifactsNote', { count: filtered.length })}
+      collapsed={collapsed}
+      onToggle={onToggleCollapsed}
+    >
+      <div className="cf-toolbar">
+        <SearchField
+          t={t}
+          value={query}
+          onChange={onQuery}
+          placeholder={t('artifacts.search')}
+          ariaLabel={t('aria.artifactSearch')}
+        />
+        <select
+          className="cf-tool-select"
+          aria-label={t('artifacts.sortLabel')}
+          value={sort}
+          onChange={event => onSort(event.target.value as ArtifactSortMode)}
+        >
+          {ARTIFACT_SORTS.map(option => (
+            <option key={option} value={option}>
+              {t(`artifacts.sort.${option}`)}
+            </option>
+          ))}
+        </select>
+        {stageId !== undefined ? (
+          <button type="button" className="cf-tool-btn cf-tool-btn-on" onClick={onClearStage}>
+            {t('artifacts.stageFilter', { stage: stageName(snapshot, stageId) ?? stageId })} ×
+          </button>
+        ) : null}
+      </div>
+      <div className="cf-pad">
+        {snapshot.artifacts.length === 0 ? (
+          <EmptyBlock title={t('artifacts.empty')} wide />
+        ) : filtered.length === 0 ? (
+          <EmptyBlock title={t('artifacts.emptyFiltered')} wide />
+        ) : (
+          <>
+            {visible.map(artifact => {
+              const owner = roleView(snapshot, artifact.by, t)
+              const open = openPath === artifact.path
+              return (
+                <div key={artifact.path} className="cf-card cf-art">
+                  <div className="cf-card-main">
+                    <button
+                      type="button"
+                      className="cf-art-head"
+                      aria-expanded={open}
+                      onClick={() => setOpenPath(open ? undefined : artifact.path)}
+                    >
+                      <RoleAvatar role={artifact.by} swatch={owner.swatch} codename={owner.codename} title={owner.title} size={18} />
+                      <span className="cf-card-main" style={{ textAlign: 'left' }}>
+                        <span className="cf-card-name cf-mono cf-ellipsis" title={artifact.path} style={{ display: 'block' }}>
+                          {artifact.path}
+                        </span>
+                        <span className="cf-card-sub cf-mono" style={{ display: 'block' }}>
+                          {t('artifacts.by', { role: owner.title })} · {t('artifacts.stage', { stage: stageName(snapshot, artifact.stage) ?? artifact.stage })} · {formatBytes(artifact.bytes)} · {formatAgo(now - artifact.at, t)}
+                        </span>
+                      </span>
+                      <IconChevron open={open} />
+                    </button>
+                    {open ? (
+                      <div className="cf-art-expanded cf-mono">
+                        <div className="cf-kv">
+                          <span className="cf-kv-k">{t('artifacts.title')}</span>
+                          <span className="cf-kv-v cf-kv-v-wrap cf-kv-v-mono">{artifact.path}</span>
+                        </div>
+                        <div className="cf-kv">
+                          <span className="cf-kv-k">{t('inspector.at')}</span>
+                          <span className="cf-kv-v">{formatClock(artifact.at)}</span>
+                        </div>
+                        <div className="cf-art-actions">
+                          <CopyButton t={t} text={artifact.path} label={t('copy.path')} />
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              )
+            })}
+            {ordered.length > ARTIFACT_PREVIEW_LIMIT ? (
+              <button type="button" className="cf-showmore" onClick={() => setShowAll(value => !value)}>
+                {showAll ? t('artifacts.showLess') : t('artifacts.showAll', { count: ordered.length })}
+              </button>
+            ) : null}
+          </>
+        )}
+      </div>
+    </SectionShell>
+  )
+}
+
+/** Props of the exported {@link DodSection}. */
+export interface DodSectionProps {
+  readonly snapshot: FactorySnapshot
+  readonly t: CodeFactoryTranslate
+  readonly collapsed: boolean
+  readonly onToggleCollapsed: () => void
+  readonly filter: DodFilter
+  readonly onFilter: (filter: DodFilter) => void
+}
+
+/** DoD checks: status chips with counts, progress bar, expandable definitions. */
+export function DodSection({
+  snapshot,
+  t,
+  collapsed,
+  onToggleCollapsed,
+  filter,
+  onFilter,
+}: DodSectionProps): ReactNode {
+  const [openId, setOpenId] = useState<number | undefined>(undefined)
+  const verdicts = snapshot.dod.map(item => dodVerdict(item))
+  const passed = verdicts.filter(verdict => verdict === 'passed').length
+  const counts: Readonly<Record<DodStatus, number>> = {
+    passed,
+    skipped: verdicts.filter(verdict => verdict === 'skipped').length,
+    failed: verdicts.filter(verdict => verdict === 'failed').length,
+    pending: verdicts.filter(verdict => verdict === 'pending').length,
+  }
+  const filtered = filterDod(snapshot.dod, filter)
+  const progress = snapshot.dod.length > 0 ? Math.round((passed / snapshot.dod.length) * 100) : 0
+  return (
+    <SectionShell
+      t={t}
+      id="dod"
+      title={t('section.dod')}
+      titleHint={t('dod.title')}
+      note={t('section.dodNote', { passed, total: snapshot.dod.length })}
+      collapsed={collapsed}
+      onToggle={onToggleCollapsed}
+    >
+      <div className="cf-toolbar">
+        <div className="cf-chips">
+          {DOD_FILTERS.map(option => (
+            <FilterChip
+              key={option}
+              active={filter === option}
+              label={
+                option === 'all'
+                  ? t('dod.filter.all')
+                  : option === 'failed'
+                    ? t('dod.filter.failed')
+                    : option === 'pending'
+                      ? t('dod.filter.pending')
+                      : option === 'passed'
+                        ? t('dod.filter.passed')
+                        : t('dod.filter.skipped')
+              }
+              count={option === 'all' ? snapshot.dod.length : counts[option]}
+              onClick={() => onFilter(option)}
+            />
+          ))}
+        </div>
+      </div>
+      <div className="cf-pad">
+        <div className="cf-dod-progress cf-mono">
+          <span>{t('dod.passed', { passed, total: snapshot.dod.length })}</span>
+          <div className="cf-meter" role="progressbar" aria-label={t('dod.passed', { passed, total: snapshot.dod.length })} aria-valuenow={passed} aria-valuemin={0} aria-valuemax={snapshot.dod.length}>
+            <div className="cf-meter-fill" style={{ width: `${progress}%`, background: TOKEN.success }} />
+          </div>
+        </div>
+        {snapshot.dod.length === 0 ? (
+          <EmptyBlock title={t('dod.empty')} wide />
+        ) : filtered.length === 0 ? (
+          <EmptyBlock title={t('dod.emptyFiltered')} wide />
+        ) : (
+          filtered.map(item => {
+            const verdict = dodVerdict(item)
+            const color = dodVerdictColor(verdict)
+            const open = openId === item.id
+            const detail = item.kind !== undefined || item.artifact !== undefined || item.expect !== undefined || item.run !== undefined || item.securityOnly === true
+            return (
+              <div key={item.id} className="cf-card">
+                <div className="cf-card-main">
+                  <button
+                    type="button"
+                    className="cf-art-head"
+                    aria-expanded={open}
+                    onClick={() => setOpenId(open ? undefined : item.id)}
+                    title={item.evidence}
+                  >
+                    <span style={{ color, flex: 'none', marginTop: 1 }}>{verdict === 'passed' ? <IconCheck /> : verdict === 'failed' ? <IconCross /> : <Led color={color} pulse={false} />}</span>
+                    <span className="cf-card-main" style={{ textAlign: 'left' }}>
+                      <span className="cf-card-name" style={{ display: 'block', whiteSpace: 'normal', color: verdict === 'passed' ? TOKEN.labelPrimary : TOKEN.labelSecondary }}>
+                        {item.id}. {item.label}
+                      </span>
+                      {item.evidence ? (
+                        <span className="cf-card-sub cf-mono cf-ellipsis" title={item.evidence} style={{ display: 'block' }}>
+                          {t('dod.evidence')}: {item.evidence}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="cf-chip cf-mono" style={{ color, borderColor: wash(color, 45) }}>
+                      {dodVerdictLabel(verdict, t)}
+                    </span>
+                    <IconChevron open={open} />
+                  </button>
+                  {open ? (
+                    <div className="cf-dod-detail cf-mono">
+                      {item.kind ? <div className="cf-kv"><span className="cf-kv-k">{t('dod.field.kind')}</span><span className="cf-kv-v"><span className="cf-kind-chip">{t(`dod.kind.${item.kind}`)}</span></span></div> : null}
+                      {item.securityOnly ? <div className="cf-kv"><span className="cf-kv-k">{t('dod.field.securityOnly')}</span><span className="cf-kv-v">{t('format.yes')}</span></div> : null}
+                      {item.artifact ? <div className="cf-kv"><span className="cf-kv-k">{t('dod.field.artifact')}</span><span className="cf-kv-v cf-kv-v-wrap cf-kv-v-mono">{item.artifact}</span></div> : null}
+                      {item.expect ? <div className="cf-kv"><span className="cf-kv-k">{t('dod.field.expect')}</span><span className="cf-kv-v cf-kv-v-wrap cf-kv-v-mono">{item.expect}</span></div> : null}
+                      {item.run ? <div className="cf-kv"><span className="cf-kv-k">{t('dod.field.run')}</span><span className="cf-kv-v cf-kv-v-wrap cf-kv-v-mono">{item.run}</span></div> : null}
+                      {item.evidence ? (
+                        <div className="cf-art-actions">
+                          <CopyButton t={t} text={item.evidence} label={t('copy.evidence')} />
+                        </div>
+                      ) : null}
+                      {!detail && !item.evidence ? <div className="cf-kv-v">{t('format.none')}</div> : null}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            )
+          })
+        )}
+      </div>
+    </SectionShell>
+  )
+}
+
+/* ------------------------------------------------------------ roster panel */
+
+/** Props of the exported {@link RosterPanel}. */
+export interface RosterPanelProps {
+  readonly snapshot: FactorySnapshot
+  readonly t: CodeFactoryTranslate
+  readonly selectedRole: string | undefined
+  readonly onSelectRole: (role: string) => void
+  readonly query: string
+  readonly onQuery: (query: string) => void
+  readonly statusFilter: MemberStatusFilter
+  readonly onStatusFilter: (filter: MemberStatusFilter) => void
+  readonly sort: MemberSortMode
+  readonly onSort: (sort: MemberSortMode) => void
+}
+
+/**
+ * The left column: search, status chips with counts, ordering, expandable rows.
+ *
+ * Selecting a row still drives WORK OUTPUT; the expand control is a sibling
+ * button (never nested) so both actions stay keyboard-reachable.
+ */
+export function RosterPanel({
+  snapshot,
+  t,
+  selectedRole,
+  onSelectRole,
+  query,
+  onQuery,
+  statusFilter,
+  onStatusFilter,
+  sort,
+  onSort,
+}: RosterPanelProps): ReactNode {
+  const [expandedRole, setExpandedRole] = useState<string | undefined>(undefined)
+  const filtered = filterMembers(snapshot.members, query, statusFilter, sort)
+  const counts = useMemo(() => {
+    const byStatus: Record<MemberStatus, number> = {
+      staged: 0,
+      idle: 0,
+      working: 0,
+      rework: 0,
+      blocked: 0,
+      done: 0,
+      error: 0,
+      removed: 0,
+    }
+    for (const member of snapshot.members) byStatus[member.status] += 1
+    return byStatus
+  }, [snapshot.members])
+  const active = counts.working + counts.rework
+  return (
+    <aside className="cf-col cf-left" aria-label={t('aria.roster')}>
+      <div className="cf-col-head">
+        <span className="cf-col-title cf-mono">{t('roster.title')}</span>
+        <span className="cf-col-note cf-mono">{t('roster.active', { active, total: snapshot.members.length })}</span>
+      </div>
+      <div className="cf-roster-tools">
+        <SearchField
+          t={t}
+          value={query}
+          onChange={onQuery}
+          placeholder={t('roster.search')}
+          ariaLabel={t('aria.rosterSearch')}
+        />
+        <div className="cf-chips">
+          {MEMBER_STATUS_FILTERS.map(option => (
+            <FilterChip
+              key={option}
+              active={statusFilter === option}
+              label={option === 'all' ? t('roster.filter.all') : t(`member.status.${option}`)}
+              count={option === 'all' ? snapshot.members.length : counts[option]}
+              onClick={() => onStatusFilter(option)}
+            />
+          ))}
+        </div>
+        <div className="cf-chips">
+          <span className="cf-col-note cf-mono" style={{ marginRight: 2 }}>
+            {t('roster.sortLabel')}
+          </span>
+          <FilterChip active={sort === 'roster'} label={t('roster.sort.roster')} onClick={() => onSort('roster')} />
+          <FilterChip active={sort === 'status'} label={t('roster.sort.status')} onClick={() => onSort('status')} />
+        </div>
+      </div>
+      <div className="cf-fill cf-scroll">
+        {snapshot.members.length === 0 ? (
+          <EmptyBlock title={t('roster.empty')} body={t('work.empty.body')} />
+        ) : filtered.length === 0 ? (
+          <EmptyBlock title={t('roster.filteredEmpty')} body={t('work.filteredEmptyBody')} />
+        ) : (
+          filtered.map(member => {
+            const color = MEMBER_STATUS_COLOR[member.status]
+            const swatch = roleSwatch(member.role, member.color)
+            const isActive = selectedRole === member.role
+            const expanded = expandedRole === member.role
+            const belongs = snapshot.stages.find(stage => stage.id === member.currentStage)
+            const startedAt = member.startedAt
+            const endedAt = member.endedAt
+            return (
+              <div key={member.role} className={isActive ? 'cf-role cf-role-on' : 'cf-role'}>
+                <div className="cf-role-row">
+                  <button
+                    type="button"
+                    className="cf-role-main"
+                    aria-label={t('aria.role', { role: member.title })}
+                    title={member.duties}
+                    onClick={() => onSelectRole(member.role)}
+                  >
+                    <div className="cf-role-top">
+                      <RoleAvatar role={member.role} swatch={swatch} codename={member.codename} title={member.title} size={18} />
+                      <span className="cf-role-name">{member.title}</span>
+                      <span
+                        className="cf-chip cf-mono"
+                        style={{ color: roleInk(swatch), borderColor: wash(swatch, 45), background: wash(swatch, 12) }}
+                      >
+                        {member.codename}
+                      </span>
+                    </div>
+                    <div className="cf-role-meta cf-mono">
+                      <span className="cf-role-state" style={{ color }}>
+                        <Led color={color} pulse={PULSING_MEMBER_STATUS[member.status]} />
+                        <span>{t(`member.status.${member.status}`)}</span>
+                      </span>
+                      <span style={{ color: TOKEN.labelSecondary }}>
+                        {t(member.tier === 'reasoner' ? 'roster.tier.reasoner' : 'roster.tier.chat')}
+                        {member.tokens > 0 ? ` · ${formatTokens(member.tokens)}` : ''}
+                      </span>
+                    </div>
+                    <div className="cf-role-note cf-mono">
+                      {member.spawnError
+                        ? `${t('work.spawnError')}: ${member.spawnError}`
+                        : belongs
+                          ? `${belongs.name}${belongs.round > 0 ? ` · ${t('work.round', { round: belongs.round })}` : ''}`
+                          : t('roster.stageNone')}
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    className="cf-icon-btn cf-role-expand"
+                    aria-expanded={expanded}
+                    aria-label={expanded ? t('roster.collapse') : t('roster.expand')}
+                    title={expanded ? t('roster.collapse') : t('roster.expand')}
+                    onClick={() => setExpandedRole(expanded ? undefined : member.role)}
+                  >
+                    <IconChevron open={expanded} />
+                  </button>
+                </div>
+                {expanded ? (
+                  <div className="cf-role-details cf-mono">
+                    {member.sessionId ? (
+                      <div className="cf-kv">
+                        <span className="cf-kv-k">{t('roster.details.session')}</span>
+                        <span className="cf-kv-v cf-kv-v-mono" title={member.sessionId}>{member.sessionId}</span>
+                      </div>
+                    ) : null}
+                    {member.provider || member.model ? (
+                      <div className="cf-kv">
+                        <span className="cf-kv-k">{member.provider ?? t('roster.details.model')}</span>
+                        <span className="cf-kv-v">{member.model ?? t('format.none')}</span>
+                      </div>
+                    ) : null}
+                    {member.reasoningEffort ? (
+                      <div className="cf-kv">
+                        <span className="cf-kv-k">{t('roster.details.effort')}</span>
+                        <span className="cf-kv-v">{member.reasoningEffort}</span>
+                      </div>
+                    ) : null}
+                    {startedAt !== undefined ? (
+                      <div className="cf-kv">
+                        <span className="cf-kv-k">{t('roster.details.started')}</span>
+                        <span className="cf-kv-v cf-kv-v-mono">
+                          {formatClock(startedAt)}
+                          {endedAt !== undefined ? ` · ${formatDuration(endedAt - startedAt)}` : ''}
+                        </span>
+                      </div>
+                    ) : null}
+                    {endedAt !== undefined && startedAt === undefined ? (
+                      <div className="cf-kv">
+                        <span className="cf-kv-k">{t('roster.details.ended')}</span>
+                        <span className="cf-kv-v cf-kv-v-mono">{formatClock(endedAt)}</span>
+                      </div>
+                    ) : null}
+                    <div className="cf-kv">
+                      <span className="cf-kv-k">{t('roster.details.tokens')}</span>
+                      <span className="cf-kv-v cf-kv-v-mono">{formatTokens(member.tokens)}</span>
+                    </div>
+                    <div className="cf-kv">
+                      <span className="cf-kv-k">{t('roster.details.stage')}</span>
+                      <span className="cf-kv-v">{belongs ? belongs.name : t('roster.stageNone')}</span>
+                    </div>
+                    {member.spawnError ? (
+                      <div className="cf-kv">
+                        <span className="cf-kv-k" style={{ color: TOKEN.error }}>{t('work.spawnError')}</span>
+                        <span className="cf-kv-v cf-kv-v-wrap" style={{ color: TOKEN.error }}>{member.spawnError}</span>
+                      </div>
+                    ) : null}
+                    <div className="cf-kv">
+                      <span className="cf-kv-k">{t('work.duties')}</span>
+                      <span className="cf-kv-v cf-kv-v-wrap">{member.duties || t('format.none')}</span>
+                    </div>
+                    {member.sessionId ? (
+                      <div className="cf-art-actions">
+                        <CopyButton t={t} text={member.sessionId} label={t('copy.session')} />
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            )
+          })
+        )}
+      </div>
+      <div className="cf-legend cf-mono">
+        <div className="cf-legend-row">
+          <span>{t('roster.tier.reasoner')}</span>
+          <span>{t('roster.legend.reasoner')}</span>
+        </div>
+        <div className="cf-legend-row">
+          <span>{t('roster.tier.chat')}</span>
+          <span>{t('roster.legend.chat')}</span>
+        </div>
+      </div>
+    </aside>
+  )
+}
+
+/* -------------------------------------------------------- stage inspector */
+
+/** One gate rule line; composite children render recursively, indented. */
+function GateRuleView({ gate, t, depth }: { readonly gate: GateDef; readonly t: CodeFactoryTranslate; readonly depth: number }): ReactNode {
+  return (
+    <div className={depth > 0 ? 'cf-gate-checks' : undefined}>
+      <div className="cf-gate-line">
+        <span className="cf-gate-k">{t('inspector.gateType')}</span>
+        <span className="cf-gate-v">{t(`pipeline.gate.${gate.type}`)}</span>
+      </div>
+      {gate.artifact ? (
+        <div className="cf-gate-line">
+          <span className="cf-gate-k">{t('inspector.gateArtifact')}</span>
+          <span className="cf-gate-v">{gate.artifact}</span>
+        </div>
+      ) : null}
+      {gate.requiredSections !== undefined && gate.requiredSections.length > 0 ? (
+        <div className="cf-gate-line">
+          <span className="cf-gate-k">{t('inspector.gateSections')}</span>
+          <span className="cf-gate-v">{gate.requiredSections.join(' · ')}</span>
+        </div>
+      ) : null}
+      {gate.passWord ? (
+        <div className="cf-gate-line">
+          <span className="cf-gate-k">{t('inspector.gatePassWord')}</span>
+          <span className="cf-gate-v">{gate.passWord}</span>
+        </div>
+      ) : null}
+      {gate.failWord ? (
+        <div className="cf-gate-line">
+          <span className="cf-gate-k">{t('inspector.gateFailWord')}</span>
+          <span className="cf-gate-v">{gate.failWord}</span>
+        </div>
+      ) : null}
+      {gate.run ? (
+        <div className="cf-gate-line">
+          <span className="cf-gate-k">{t('inspector.gateRun')}</span>
+          <span className="cf-gate-v">{gate.run}</span>
+        </div>
+      ) : null}
+      {gate.checks !== undefined && gate.checks.length > 0 ? (
+        <>
+          <div className="cf-gate-line">
+            <span className="cf-gate-k">{t('inspector.gateChecks')}</span>
+            <span className="cf-gate-v">{gate.checks.length}</span>
+          </div>
+          {gate.checks.map((check, index) => (
+            <GateRuleView key={index} gate={check} t={t} depth={depth + 1} />
+          ))}
+        </>
+      ) : null}
+    </div>
+  )
+}
+
+/** Props of the exported {@link StageInspectorPanel}. */
+export interface StageInspectorPanelProps {
+  readonly snapshot: FactorySnapshot
+  readonly t: CodeFactoryTranslate
+  readonly now: number
+  readonly inspector: StageInspector
+  readonly stageOnly: boolean
+  readonly onToggleStageOnly: () => void
+  readonly onClose: () => void
+}
+
+/**
+ * The stage inspector under the pipeline: every projected stage fact in one
+ * place, plus the "only this stage" switch that drives the work-output message
+ * filter and the artifacts section.
+ */
+export function StageInspectorPanel({
+  snapshot,
+  t,
+  now,
+  inspector,
+  stageOnly,
+  onToggleStageOnly,
+  onClose,
+}: StageInspectorPanelProps): ReactNode {
+  const { stage } = inspector
+  const color = STAGE_STATUS_COLOR[stage.status]
+  const lastGate = inspector.lastGate
+  const failGotoName = stageName(snapshot, stage.failGoto)
+  const duration = stage.startedAt === undefined ? undefined : formatDuration((stage.endedAt ?? now) - stage.startedAt)
+  return (
+    <div className="cf-inspector" aria-label={t('aria.inspector')}>
+      <div className="cf-inspector-head cf-mono">
+        <span className="cf-col-title">{t('inspector.title')}</span>
+        <span className="cf-chip" style={{ color, borderColor: wash(color, 45) }}>
+          {stage.name} · {t(`stage.status.${stage.status}`)}
+        </span>
+        <button type="button" className="cf-icon-btn" onClick={onClose} aria-label={t('inspector.close')} title={t('inspector.close')}>
+          <IconClose />
+        </button>
+      </div>
+      <div className="cf-inspector-body">
+        <div className="cf-inspect-flags cf-mono">
+          <span className="cf-inspect-flag">{t('inspector.status')}: {t(`stage.status.${stage.status}`)}</span>
+          <span className="cf-inspect-flag">
+            {t('inspector.rounds', { round: stage.round, max: inspector.maxRounds ?? t('format.none') })}
+          </span>
+          <span className="cf-inspect-flag">{t('inspector.attempts')}: {inspector.attempts}</span>
+          <span className="cf-inspect-flag">{t('inspector.artifacts')}: {inspector.artifactCount}</span>
+          <span className="cf-inspect-flag">{t('inspector.messages')}: {inspector.messageCount}</span>
+          {stage.humanApproval ? (
+            <span className="cf-inspect-flag">
+              <IconShield /> {t('inspector.humanApproval')}
+            </span>
+          ) : null}
+          {stage.parallel ? (
+            <span className="cf-inspect-flag">
+              <IconBranch /> {t('inspector.parallel')}
+            </span>
+          ) : null}
+          {failGotoName ? <span className="cf-inspect-flag">{t('inspector.failGoto', { stage: failGotoName })}</span> : null}
+        </div>
+        <div className="cf-inspect-grid cf-mono">
+          <div className="cf-kv">
+            <span className="cf-kv-k">{t('inspector.started')}</span>
+            <span className="cf-kv-v cf-kv-v-mono">{stage.startedAt === undefined ? t('format.none') : formatClock(stage.startedAt)}</span>
+          </div>
+          <div className="cf-kv">
+            <span className="cf-kv-k">{t('inspector.ended')}</span>
+            <span className="cf-kv-v cf-kv-v-mono">{stage.endedAt === undefined ? t('format.none') : formatClock(stage.endedAt)}</span>
+          </div>
+          <div className="cf-kv">
+            <span className="cf-kv-k">{t('inspector.duration')}</span>
+            <span className="cf-kv-v cf-kv-v-mono">{duration ?? t('format.none')}</span>
+          </div>
+          <div className="cf-kv">
+            <span className="cf-kv-k">{t('inspector.gateType')}</span>
+            <span className="cf-kv-v">
+              {inspector.gateType === UNKNOWN_GATE_TYPE ? t('pipeline.gate.unknown') : t(`pipeline.gate.${inspector.gateType}`)}
+            </span>
+          </div>
+        </div>
+        <div className="cf-inspect-section">
+          <div className="cf-inspect-heading cf-mono">{t('inspector.roles')}</div>
+          <div className="cf-inspect-roles">
+            {inspector.roles.map(role => (
+              <span key={role.id} className="cf-role-inline" title={role.resolved ? role.title : t('inspector.unresolvedRole')}>
+                <RoleAvatar role={role.id} swatch={role.swatch} codename={role.codename} title={role.title} size={18} />
+                <span style={{ color: roleInk(role.swatch) }}>{role.title}</span>
+                {!role.resolved ? <span className="cf-chip cf-mono" style={{ color: TOKEN.labelSecondary }}>{t('inspector.unresolvedRole')}</span> : null}
+              </span>
+            ))}
+          </div>
+        </div>
+        <div className="cf-inspect-section">
+          <div className="cf-inspect-heading cf-mono">{t('inspector.gate')}</div>
+          {inspector.gate ? <GateRuleView gate={inspector.gate} t={t} depth={0} /> : <div className="cf-kv-v">{t('inspector.noGate')}</div>}
+        </div>
+        <div className="cf-inspect-section">
+          <div className="cf-inspect-heading cf-mono">{t('inspector.lastGate')}</div>
+          {lastGate ? (
+            <div className="cf-mono">
+              <div className="cf-gate-line">
+                <span className="cf-gate-k">{t('inspector.status')}</span>
+                <span className="cf-gate-v" style={{ color: lastGate.ok ? TOKEN.success : TOKEN.error }}>
+                  {lastGate.ok ? t('inspector.lastGatePass') : t('inspector.lastGateFail')} · {lastGate.detail}
+                </span>
+              </div>
+              {lastGate.exitCode !== undefined ? (
+                <div className="cf-gate-line">
+                  <span className="cf-gate-k">{t('inspector.exitCode')}</span>
+                  <span className="cf-gate-v">{lastGate.exitCode}</span>
+                </div>
+              ) : null}
+              <div className="cf-gate-line">
+                <span className="cf-gate-k">{t('inspector.at')}</span>
+                <span className="cf-gate-v">{formatClock(lastGate.at)}</span>
+              </div>
+            </div>
+          ) : (
+            <div className="cf-kv-v">{t('inspector.noVerdict')}</div>
+          )}
+        </div>
+        <div className="cf-inspect-actions">
+          <button type="button" className={stageOnly ? 'cf-tool-btn cf-tool-btn-on' : 'cf-tool-btn'} onClick={onToggleStageOnly}>
+            {stageOnly ? t('inspector.stageOnlyOff') : t('inspector.stageOnlyOn')}
+          </button>
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -805,19 +2246,67 @@ export interface FactoryCockpitBodyProps {
 export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpitBodyProps): ReactNode {
   const stats = aggregate(snapshot, now)
   const [choice, setChoice] = useState<{ factoryId: string; role: string } | undefined>(undefined)
+  const [selectedStageId, setSelectedStageId] = useState<string | undefined>(undefined)
+  const [stageOnly, setStageOnly] = useState(false)
+  // ROSTER controls.
+  const [rosterQuery, setRosterQuery] = useState('')
+  const [rosterStatus, setRosterStatus] = useState<MemberStatusFilter>('all')
+  const [rosterSort, setRosterSort] = useState<MemberSortMode>('roster')
+  // WORK OUTPUT controls.
+  const [workQuery, setWorkQuery] = useState('')
+  const [workKind, setWorkKind] = useState<FeedKindFilter>('all')
+  const [workUnread, setWorkUnread] = useState(false)
+  // Right-column controls.
+  const [feedQuery, setFeedQuery] = useState('')
+  const [feedKind, setFeedKind] = useState<FeedKindFilter>('all')
+  const [artifactQuery, setArtifactQuery] = useState('')
+  const [artifactSort, setArtifactSort] = useState<ArtifactSortMode>('newest')
+  const [dodFilter, setDodFilter] = useState<DodFilter>('all')
+  const [lessonFilter, setLessonFilter] = useState<LessonFilterMode>('all')
+  const [lessonRole, setLessonRole] = useState('all')
+  // Collapsed sections survive a reload; SSR never touches localStorage.
+  const [feedCollapsed, toggleFeedCollapsed] = useStoredFlag('section-feed', false)
+  const [artifactsCollapsed, toggleArtifactsCollapsed] = useStoredFlag('section-artifacts', false)
+  const [dodCollapsed, toggleDodCollapsed] = useStoredFlag('section-dod', false)
+  const [evolutionCollapsed, toggleEvolutionCollapsed] = useStoredFlag('section-evolution', false)
 
   const selected = useMemo<SnapshotMember | undefined>(() => {
     const wanted = choice && choice.factoryId === snapshot.id ? snapshot.members.find(m => m.role === choice.role) : undefined
     return wanted ?? pickMember(snapshot.members)
   }, [choice, snapshot])
 
-  const messages = useMemo(() => {
+  const roleMessages = useMemo(() => {
     if (!selected) return []
     return snapshot.feed
       .filter(message => message.from === selected.role || message.to === selected.role)
       .slice()
       .sort((left, right) => left.ts - right.ts)
   }, [selected, snapshot.feed])
+
+  const inspector = useMemo<StageInspector | undefined>(
+    () => (selectedStageId === undefined ? undefined : buildStageInspector(snapshot, selectedStageId)),
+    [snapshot, selectedStageId],
+  )
+  // A stage can disappear from the snapshot (a re-plan, a new factory). Drop the
+  // selection then, so the inspector and its filter do not linger over nothing.
+  useEffect(() => {
+    if (selectedStageId !== undefined && inspector === undefined) {
+      setSelectedStageId(undefined)
+      setStageOnly(false)
+    }
+  }, [selectedStageId, inspector])
+  // A stage filter only applies while the stage still exists in this snapshot.
+  const effectiveStageId = stageOnly ? inspector?.stage.id : undefined
+  const messages = useMemo(
+    () =>
+      filterFeedMessages(roleMessages, {
+        query: workQuery,
+        kind: workKind,
+        unreadOnly: workUnread,
+        stageId: effectiveStageId,
+      }),
+    [roleMessages, workQuery, workKind, workUnread, effectiveStageId],
+  )
 
   // An index summary carries no members, stages, artifacts or DoD. Rendering the
   // columns anyway would show four empty lists — indistinguishable from a real
@@ -835,6 +2324,15 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
   const progressColor = snapshot.phase === 'delivered' ? TOKEN.success : TOKEN.brand
   const liveWork = selected ? PULSING_MEMBER_STATUS[selected.status] : false
   const selectedSwatch = selected ? roleSwatch(selected.role, selected.color) : ''
+  const workFiltering = workQuery.trim() !== '' || workKind !== 'all' || workUnread || effectiveStageId !== undefined
+  const handleSelectStage = (stageId: string): void => {
+    if (selectedStageId === stageId) {
+      setSelectedStageId(undefined)
+      setStageOnly(false)
+      return
+    }
+    setSelectedStageId(stageId)
+  }
 
   // The three columns are hoisted into a local so the alert strip can be their
   // preceding sibling — a full-width flex child of `.cf-root`, not a fourth grid
@@ -842,72 +2340,18 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
   const columns = (
     <div className="cf-body">
       {/* ------------------------------------------------------------ left */}
-      <aside className="cf-col cf-left" aria-label={t('aria.roster')}>
-        <div className="cf-col-head">
-          <span className="cf-col-title cf-mono">{t('roster.title')}</span>
-          <span className="cf-col-note cf-mono">{t('roster.active', { active: stats.activeMembers, total: stats.totalMembers })}</span>
-        </div>
-        <div className="cf-fill cf-scroll">
-          {snapshot.members.length === 0 ? (
-            <EmptyBlock title={t('roster.empty')} body={t('work.empty.body')} />
-          ) : (
-            snapshot.members.map(member => {
-              const color = MEMBER_STATUS_COLOR[member.status]
-              const swatch = roleSwatch(member.role, member.color)
-              const isActive = selected?.role === member.role
-              const belongs = snapshot.stages.find(stage => stage.id === member.currentStage)
-              return (
-                <button
-                  key={member.role}
-                  type="button"
-                  className={isActive ? 'cf-role cf-role-on' : 'cf-role'}
-                  aria-label={t('aria.role', { role: member.title })}
-                  title={member.duties}
-                  onClick={() => setChoice({ factoryId: snapshot.id, role: member.role })}
-                >
-                  <div className="cf-role-top">
-                    <RoleAvatar role={member.role} swatch={swatch} codename={member.codename} title={member.title} size={18} />
-                    <span className="cf-role-name">{member.title}</span>
-                    <span
-                      className="cf-chip cf-mono"
-                      style={{ color: roleInk(swatch), borderColor: wash(swatch, 45), background: wash(swatch, 12) }}
-                    >
-                      {member.codename}
-                    </span>
-                  </div>
-                  <div className="cf-role-meta cf-mono">
-                    <span className="cf-role-state" style={{ color }}>
-                      <Led color={color} pulse={PULSING_MEMBER_STATUS[member.status]} />
-                      <span>{t(`member.status.${member.status}`)}</span>
-                    </span>
-                    <span style={{ color: TOKEN.labelSecondary }}>
-                      {t(member.tier === 'reasoner' ? 'roster.tier.reasoner' : 'roster.tier.chat')}
-                      {member.tokens > 0 ? ` · ${formatTokens(member.tokens)}` : ''}
-                    </span>
-                  </div>
-                  <div className="cf-role-note cf-mono">
-                    {member.spawnError
-                      ? `${t('work.spawnError')}: ${member.spawnError}`
-                      : belongs
-                        ? `${belongs.name}${belongs.round > 0 ? ` · ${t('work.round', { round: belongs.round })}` : ''}`
-                        : t('roster.stageNone')}
-                  </div>
-                </button>
-              )
-            })
-          )}
-        </div>
-        <div className="cf-legend cf-mono">
-          <div className="cf-legend-row">
-            <span>{t('roster.tier.reasoner')}</span>
-            <span>{t('roster.legend.reasoner')}</span>
-          </div>
-          <div className="cf-legend-row">
-            <span>{t('roster.tier.chat')}</span>
-            <span>{t('roster.legend.chat')}</span>
-          </div>
-        </div>
-      </aside>
+      <RosterPanel
+        snapshot={snapshot}
+        t={t}
+        selectedRole={selected?.role}
+        onSelectRole={role => setChoice({ factoryId: snapshot.id, role })}
+        query={rosterQuery}
+        onQuery={setRosterQuery}
+        statusFilter={rosterStatus}
+        onStatusFilter={setRosterStatus}
+        sort={rosterSort}
+        onSort={setRosterSort}
+      />
 
       {/* ---------------------------------------------------------- middle */}
       <section className="cf-col cf-mid" aria-label={t('aria.pipeline')}>
@@ -925,7 +2369,13 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
               {snapshot.stages.map((stage, index) => (
                 <div key={stage.id} role="listitem" style={{ display: 'flex', alignItems: 'center', flex: 'none' }}>
                   {index > 0 ? <PipelineConnector previous={snapshot.stages[index - 1]} /> : null}
-                  <StageChip stage={stage} t={t} />
+                  <StageChip
+                    stage={stage}
+                    t={t}
+                    snapshot={snapshot}
+                    selected={selectedStageId === stage.id}
+                    onSelect={() => handleSelectStage(stage.id)}
+                  />
                 </div>
               ))}
             </div>
@@ -942,6 +2392,21 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
             </span>
           </div>
         </div>
+
+        {inspector ? (
+          <StageInspectorPanel
+            snapshot={snapshot}
+            t={t}
+            now={now}
+            inspector={inspector}
+            stageOnly={stageOnly}
+            onToggleStageOnly={() => setStageOnly(value => !value)}
+            onClose={() => {
+              setSelectedStageId(undefined)
+              setStageOnly(false)
+            }}
+          />
+        ) : null}
 
         <div className="cf-work">
           {selected ? (
@@ -973,16 +2438,36 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
                 </div>
                 <div className="cf-work-side cf-mono">
                   <span>
-                    {t('roster.model')}: {t(selected.tier === 'reasoner' ? 'roster.tier.reasoner' : 'roster.tier.chat')}
+                    {t('roster.model')}: {selected.model ?? t(selected.tier === 'reasoner' ? 'roster.tier.reasoner' : 'roster.tier.chat')}
                   </span>
+                  {selected.provider ? <span>{t('roster.details.provider')}: {selected.provider}</span> : null}
+                  {selected.reasoningEffort ? <span>{t('roster.details.effort')}: {selected.reasoningEffort}</span> : null}
                   {selected.sessionId ? <span>{t('work.session')}: {selected.sessionId.slice(0, 12)}</span> : null}
                   <span>{t('work.messages', { count: messages.length })}</span>
                 </div>
               </div>
+              <div className="cf-toolbar">
+                <SearchField
+                  t={t}
+                  value={workQuery}
+                  onChange={setWorkQuery}
+                  placeholder={t('work.search')}
+                  ariaLabel={t('work.search')}
+                />
+                <FeedKindChips t={t} kind={workKind} onKind={setWorkKind} />
+                <FilterChip active={workUnread} label={t('work.unreadOnly')} onClick={() => setWorkUnread(value => !value)} />
+                {effectiveStageId !== undefined ? (
+                  <button type="button" className="cf-tool-btn cf-tool-btn-on" onClick={() => setStageOnly(false)}>
+                    {t('inspector.stageFilter', { stage: stageName(snapshot, effectiveStageId) ?? effectiveStageId })} ×
+                  </button>
+                ) : null}
+              </div>
               <div className="cf-stream cf-scroll">
                 <div className="cf-stream-head cf-mono">{t('work.title')}</div>
-                {messages.length === 0 ? (
+                {roleMessages.length === 0 ? (
                   <EmptyBlock title={t('work.streamEmpty')} body={t('work.empty.body')} />
+                ) : messages.length === 0 ? (
+                  <EmptyBlock title={t('work.filteredEmptyTitle')} body={t('work.filteredEmptyBody')} />
                 ) : (
                   messages.map((message, index) => (
                     <MessageRow
@@ -990,7 +2475,7 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
                       snapshot={snapshot}
                       t={t}
                       message={message}
-                      caret={liveWork && index === messages.length - 1}
+                      caret={liveWork && !workFiltering && index === messages.length - 1}
                     />
                   ))
                 )}
@@ -1025,98 +2510,52 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
 
       {/* ----------------------------------------------------------- right */}
       <aside className="cf-col cf-right" aria-label={t('aria.detail')}>
-        {/* One scroll container, three always-on sections: the column answers
-            "what is happening / what exists / what is still owed" without a tab
-            switch, and each section header sticks while its own rows scroll. */}
+        {/* One scroll container, four collapsible sections: the column answers
+            "what is happening / what exists / what is still owed / what was
+            learned" without a tab switch, and each section header sticks while
+            its own rows scroll under it. */}
         <div className="cf-right-scroll cf-scroll">
-          <section className="cf-right-section" aria-label={t('section.feed')}>
-            <div className="cf-right-head cf-mono">
-              <span className="cf-col-title">{t('section.feed')}</span>
-              <span className="cf-col-note">{t('section.feedNote', { count: snapshot.feed.length })}</span>
-            </div>
-            <div className="cf-pad">
-              {snapshot.feed.length === 0 ? (
-                <EmptyBlock title={t('feed.empty.title')} body={t('feed.empty.body')} />
-              ) : (
-                snapshot.feed
-                  .slice()
-                  .sort((left, right) => left.ts - right.ts)
-                  .map(message => <MessageRow key={message.id} snapshot={snapshot} t={t} message={message} caret={false} />)
-              )}
-            </div>
-          </section>
-
-          <section className="cf-right-section" aria-label={t('section.artifacts')}>
-            <div className="cf-right-head cf-mono">
-              <span className="cf-col-title" title={t('artifacts.title')}>{t('section.artifacts')}</span>
-              <span className="cf-col-note">{t('section.artifactsNote', { count: snapshot.artifacts.length })}</span>
-            </div>
-            <div className="cf-pad">
-              {snapshot.artifacts.length === 0 ? (
-                <EmptyBlock title={t('artifacts.empty')} wide />
-              ) : (
-                snapshot.artifacts.map(artifact => {
-                  const owner = roleView(snapshot, artifact.by, t)
-                  return (
-                    <div key={artifact.path} className="cf-card">
-                      <IconDoc />
-                      <div className="cf-card-main">
-                        <div className="cf-card-name cf-mono cf-ellipsis" title={artifact.path}>
-                          {artifact.path}
-                        </div>
-                        <div className="cf-card-sub cf-mono">
-                          {t('artifacts.by', { role: owner.title })} · {t('artifacts.stage', { stage: stageName(snapshot, artifact.stage) ?? artifact.stage })}
-                        </div>
-                      </div>
-                      <span className="cf-card-num cf-mono">{formatBytes(artifact.bytes)}</span>
-                    </div>
-                  )
-                })
-              )}
-            </div>
-          </section>
-
-          <section className="cf-right-section" aria-label={t('section.dod')}>
-            <div className="cf-right-head cf-mono">
-              <span className="cf-col-title" title={t('dod.title')}>{t('section.dod')}</span>
-              <span className="cf-col-note">{t('section.dodNote', { passed: stats.dodPassed, total: stats.dodTotal })}</span>
-            </div>
-            <div className="cf-pad">
-              {snapshot.dod.length === 0 ? (
-                <EmptyBlock title={t('dod.empty')} wide />
-              ) : (
-                snapshot.dod.map(item => {
-                  const verdict = dodVerdict(item)
-                  const skipped = verdict === 'skipped'
-                  const good = verdict === 'passed'
-                  const color = good ? TOKEN.success : skipped ? TOKEN.labelSecondary : TOKEN.idle
-                  return (
-                    <div key={item.id} className="cf-card" style={good ? { borderColor: wash(TOKEN.success, 35) } : undefined} title={item.evidence}>
-                      <span style={{ color, flex: 'none', marginTop: 1 }}>{good ? <IconCheck /> : <IconCross />}</span>
-                      <div className="cf-card-main">
-                        <div className="cf-card-name" style={{ whiteSpace: 'normal', color: good ? TOKEN.labelPrimary : TOKEN.labelSecondary }}>
-                          {item.id}. {item.label}
-                        </div>
-                        {item.evidence ? (
-                          <div className="cf-card-sub cf-mono cf-ellipsis" title={item.evidence}>
-                            {t('dod.evidence')}: {item.evidence}
-                          </div>
-                        ) : null}
-                      </div>
-                      <span className="cf-card-num cf-mono" style={{ color }}>
-                        {good ? t('dod.itemOk') : skipped ? t('dod.itemSkip') : t('dod.itemFail')}
-                      </span>
-                    </div>
-                  )
-                })
-              )}
-              <div className="cf-dod-summary cf-mono">
-                {t('dod.passed', { passed: stats.dodPassed, total: stats.dodTotal })}
-              </div>
-            </div>
-          </section>
-
-          <EvolutionSection snapshot={snapshot} t={t} />
+          <FeedSection
+            snapshot={snapshot}
+            t={t}
+            collapsed={feedCollapsed}
+            onToggleCollapsed={toggleFeedCollapsed}
+            query={feedQuery}
+            onQuery={setFeedQuery}
+            kind={feedKind}
+            onKind={setFeedKind}
+          />
+          <ArtifactsSection
+            snapshot={snapshot}
+            t={t}
+            now={now}
+            collapsed={artifactsCollapsed}
+            onToggleCollapsed={toggleArtifactsCollapsed}
+            query={artifactQuery}
+            onQuery={setArtifactQuery}
+            sort={artifactSort}
+            onSort={setArtifactSort}
+            stageId={effectiveStageId}
+            onClearStage={() => setStageOnly(false)}
+          />
+          <DodSection
+            snapshot={snapshot}
+            t={t}
+            collapsed={dodCollapsed}
+            onToggleCollapsed={toggleDodCollapsed}
+            filter={dodFilter}
+            onFilter={setDodFilter}
+          />
+          <EvolutionSection
+            snapshot={snapshot}
+            t={t}
+            collapsed={evolutionCollapsed}
+            onToggleCollapsed={toggleEvolutionCollapsed}
+            filter={lessonFilter}
+            onFilter={setLessonFilter}
+            role={lessonRole}
+            onRole={setLessonRole}
+          />
         </div>
       </aside>
     </div>
@@ -1163,6 +2602,10 @@ export interface FactoryCockpitHeaderProps {
   readonly complete: boolean
   /** What the request is bound to; shown so the user can tell whose factory this is. */
   readonly scope: FactoryScope
+  /** True while the user has stopped the automatic poller. */
+  readonly paused?: boolean
+  /** Toggles the automatic poller; absent in an offline fixture, where the control is inert. */
+  readonly onTogglePause?: () => void
 }
 
 /** Per-scope chip colour. `picked` is amber: an override of the session scope. */
@@ -1173,12 +2616,16 @@ const SCOPE_COLOR: Readonly<Record<FactoryScope, string>> = {
 }
 
 /**
- * The cockpit's top strip: identity, phase, link state, scope, mission progress,
- * metrics, and the factory picker. Exported so a headless check can render it
- * against a fixture feed.
+ * The cockpit's top strip: identity, phase, link state, scope, mission brief,
+ * runtime metrics, and the auto-refresh / picker actions. Exported so a headless
+ * check can render it against a fixture feed.
  *
- * @param props - translation seat, snapshot, feed state, clock, completeness, scope, and picker wiring.
- * @returns the header markup.
+ * The brief clamps to two lines and expands on demand; security hits are a
+ * separate full-width row (a header child would squeeze the metric strip), and
+ * both are local UI state so the pure data path stays unchanged.
+ *
+ * @param props - translation seat, snapshot, feed state, clock, completeness, scope, and control wiring.
+ * @returns the header markup plus the expandable security-hits row.
  */
 export function FactoryCockpitHeader({
   t,
@@ -1189,7 +2636,11 @@ export function FactoryCockpitHeader({
   onSelect,
   complete,
   scope,
+  paused = false,
+  onTogglePause,
 }: FactoryCockpitHeaderProps): ReactNode {
+  const [briefOpen, setBriefOpen] = useState(false)
+  const [hitsOpen, setHitsOpen] = useState(false)
   // Metrics are aggregates over members/stages/dod/artifacts — none of which an
   // index summary carries, so a summary yields no stats rather than zero stats.
   const stats = snapshot && complete ? aggregate(snapshot, now) : undefined
@@ -1203,134 +2654,214 @@ export function FactoryCockpitHeader({
   const actions = alerts.filter(alert => alert.severity === 'action').length
   const alertColor = actions > 0 ? TOKEN.error : TOKEN.warn
   const firstAlert = alerts[0]
+  const hits = snapshot?.securityHits ?? []
+  const securityTriggered = snapshot?.securityTriggered === true
+  const securitySource = snapshot?.securitySource
+  const brief = snapshot?.brief || t('empty.body')
+  const briefLong = brief.length > 120 || brief.includes('\n')
+  const updatedAgo = snapshot ? formatAgo(now - (snapshot.updatedAt || snapshot.createdAt), t) : t('format.none')
   return (
-    <header className="cf-header">
-      <div className="cf-brand">
-        <IconRadar />
-        <div style={{ minWidth: 0 }}>
-          <div className="cf-brand-name cf-mono">{t('app.brand')}</div>
-          <div className="cf-brand-sub cf-mono">{t('app.brandSub')}</div>
-        </div>
-      </div>
-
-      <span className="cf-badge cf-mono" style={{ color: phaseColor, borderColor: wash(phaseColor, 40) }}>
-        <Led color={phaseColor} pulse={snapshot?.phase === 'running'} />
-        {snapshot ? t(`header.phase.${snapshot.phase}`) : t('header.factoryNone')}
-      </span>
-
-      <span className="cf-badge cf-mono" style={{ color: linkColor, borderColor: wash(linkColor, 40) }} title={feed.error}>
-        <Led color={linkColor} pulse={feed.status === 'connecting' || feed.status === 'stale'} />
-        {t(`header.link.${feed.status}`)}
-      </span>
-
-      {/* Same shape as the phase badge next door — the severity token, a 40%
-          wash of it for the border — plus a 12% wash of it as a background, so
-          it reads as the loudest chip in the row. Absent when nothing is owed. */}
-      {firstAlert ? (
-        <span
-          className="cf-badge cf-mono"
-          style={{ color: alertColor, borderColor: wash(alertColor, 40), background: wash(alertColor, 12) }}
-          title={t('alert.badgeTitle', { title: firstAlert.title, next: firstAlert.next })}
-        >
-          {t('alert.badge', { count: actions > 0 ? actions : alerts.length })}
-        </span>
-      ) : null}
-
-      <span
-        className="cf-chip cf-mono"
-        style={{ color: SCOPE_COLOR[scope], borderColor: wash(SCOPE_COLOR[scope], 40) }}
-        title={t('header.scope.hint')}
-      >
-        {t(`header.scope.${scope}`)}
-      </span>
-
-      <div className="cf-mission">
-        <div className="cf-mission-line cf-mono">
-          <span className="cf-ellipsis">
-            {t('header.mission')}: {snapshot ? snapshot.name : t('header.factoryNone')}
-          </span>
-          <span className="cf-ellipsis">
-            {snapshot?.taskType ? `${t('header.taskType')} ${snapshot.taskType}` : ''}
-            {snapshot?.securityTriggered ? ` · ${t('header.security')} ${t('header.securityOn')}` : ''}
-          </span>
-        </div>
-        <div className="cf-mission-text cf-mono" title={snapshot?.brief}>
-          {snapshot?.brief || t('empty.body')}
-        </div>
-        {stats ? (
-          <div
-            className="cf-bar"
-            role="progressbar"
-            aria-label={t('aria.progress', { percent: progress })}
-            aria-valuenow={progress}
-            aria-valuemin={0}
-            aria-valuemax={100}
-          >
-            <div
-              className="cf-bar-fill"
-              style={{ width: `${progress}%`, background: snapshot?.phase === 'delivered' ? TOKEN.success : TOKEN.brand }}
-            />
+    <>
+      <header className="cf-header">
+        <div className="cf-brand">
+          <IconRadar />
+          <div style={{ minWidth: 0 }}>
+            <div className="cf-brand-name cf-mono">{t('app.brand')}</div>
+            <div className="cf-brand-sub cf-mono">{t('app.brandSub')}</div>
           </div>
-        ) : null}
-      </div>
+        </div>
 
-      <div className="cf-metrics cf-mono">
-        <div className="cf-metric">
-          <span className="cf-metric-k">{t('header.tokens')}</span>
-          <span className="cf-metric-v">{stats ? formatTokens(stats.tokens) : t('format.none')}</span>
-        </div>
-        <div className="cf-metric">
-          <span className="cf-metric-k">{t('header.artifacts')}</span>
-          <span className="cf-metric-v">{stats ? stats.artifacts : t('format.none')}</span>
-        </div>
-        <div className="cf-metric">
-          <span className="cf-metric-k">{t('header.dod')}</span>
-          <span className="cf-metric-v">{stats ? `${stats.dodPassed}/${stats.dodTotal}` : t('format.none')}</span>
-        </div>
-        <div className="cf-metric">
-          <span className="cf-metric-k">{t('header.elapsed')}</span>
-          <span className="cf-metric-v">{stats ? formatDuration(stats.elapsedMs) : t('format.none')}</span>
-        </div>
-        <div className="cf-metric">
-          <span className="cf-metric-k">{t('header.clock')}</span>
-          <span className="cf-metric-v" style={{ color: TOKEN.brand }}>
-            {formatClock(now)}
+        <span className="cf-badge cf-mono" style={{ color: phaseColor, borderColor: wash(phaseColor, 40) }}>
+          <Led color={phaseColor} pulse={snapshot?.phase === 'running'} />
+          {snapshot ? t(`header.phase.${snapshot.phase}`) : t('header.factoryNone')}
+        </span>
+
+        <span className="cf-badge cf-mono" style={{ color: linkColor, borderColor: wash(linkColor, 40) }} title={feed.error}>
+          <Led color={linkColor} pulse={feed.status === 'connecting' || feed.status === 'stale'} />
+          {t(`header.link.${feed.status}`)}
+        </span>
+
+        {paused ? (
+          <span className="cf-badge cf-mono" style={{ color: TOKEN.warn, borderColor: wash(TOKEN.warn, 40) }}>
+            {t('header.paused')}
           </span>
-        </div>
-      </div>
-
-      <div className="cf-actions">
-        {feed.factories.length > 0 ? (
-          /*
-           * One source of truth for what is selected: the explicit pick, and
-           * only the explicit pick. Deriving `value` from the displayed snapshot
-           * as well let the control disagree with the state — when no <option>
-           * matched, the browser showed its own first row while the panel body
-           * showed a different factory, which reads as "a name and an id that do
-           * not belong together". The empty option makes "no explicit pick" a
-           * representable, selectable state, and selecting it returns the panel
-           * to this session's own factory.
-           */
-          <select
-            className="cf-select cf-mono"
-            aria-label={t('header.pickFactory')}
-            value={selectedId ?? ''}
-            onChange={event => onSelect(event.target.value || undefined)}
-          >
-            <option value="">{t('header.pickFactoryHint')}</option>
-            {feed.factories.map(factory => (
-              <option key={factory.id} value={factory.id}>
-                {factory.name} · {factory.id}
-              </option>
-            ))}
-          </select>
         ) : null}
-        <button type="button" className="cf-btn cf-mono" onClick={feed.reload} title={t('header.refresh')}>
-          <IconRefresh />
-          {t('header.refresh')}
-        </button>
-      </div>
-    </header>
+
+        {/* Same shape as the phase badge next door — the severity token, a 40%
+            wash of it for the border — plus a 12% wash of it as a background, so
+            it reads as the loudest chip in the row. Absent when nothing is owed. */}
+        {firstAlert ? (
+          <span
+            className="cf-badge cf-mono"
+            style={{ color: alertColor, borderColor: wash(alertColor, 40), background: wash(alertColor, 12) }}
+            title={t('alert.badgeTitle', { title: firstAlert.title, next: firstAlert.next })}
+          >
+            {t('alert.badge', { count: actions > 0 ? actions : alerts.length })}
+          </span>
+        ) : null}
+
+        <span
+          className="cf-chip cf-mono"
+          style={{ color: SCOPE_COLOR[scope], borderColor: wash(SCOPE_COLOR[scope], 40) }}
+          title={t('header.scope.hint')}
+        >
+          {t(`header.scope.${scope}`)}
+        </span>
+
+        <div className="cf-mission">
+          <div className="cf-mission-line cf-mono">
+            <span className="cf-ellipsis">
+              {t('header.mission')}: {snapshot ? snapshot.name : t('header.factoryNone')}
+            </span>
+            <span className="cf-ellipsis">
+              {snapshot?.taskType ? `${t('header.taskType')} ${snapshot.taskType}` : ''}
+              {snapshot?.pipeline ? ` · ${t('header.pipeline')} ${snapshot.pipeline}` : ''}
+              {securityTriggered ? ` · ${t('header.security')} ${t('header.securityOn')}` : ''}
+            </span>
+          </div>
+          <div className={briefOpen ? 'cf-mission-text cf-mission-text-open cf-mono' : 'cf-mission-text cf-mono'} title={brief}>
+            {brief}
+          </div>
+          <div className="cf-mission-tools cf-mono">
+            {briefLong ? (
+              <button type="button" className="cf-linkish" aria-expanded={briefOpen} onClick={() => setBriefOpen(value => !value)}>
+                {briefOpen ? t('header.briefCollapse') : t('header.briefExpand')}
+              </button>
+            ) : null}
+            {securityTriggered && hits.length > 0 ? (
+              <button type="button" className="cf-chip-btn" aria-expanded={hitsOpen} onClick={() => setHitsOpen(value => !value)}>
+                {t('header.securityHits')} ({hits.length})
+              </button>
+            ) : null}
+            {snapshot?.approvedAt ? (
+              <span className="cf-chip cf-mono" style={{ color: TOKEN.success, borderColor: wash(TOKEN.success, 40) }}>
+                {t('header.approved')} · {formatClock(snapshot.approvedAt)}
+              </span>
+            ) : null}
+            {snapshot?.deliveryPath ? (
+              <span className="cf-chip cf-mono cf-ellipsis" style={{ maxWidth: 200 }} title={snapshot.deliveryPath}>
+                {t('header.deliveryPath')}: {snapshot.deliveryPath}
+              </span>
+            ) : null}
+            <span className="cf-chip cf-mono" style={{ color: TOKEN.labelSecondary }}>
+              {t('header.updatedAgo', { ago: updatedAgo })}
+            </span>
+          </div>
+          {stats ? (
+            <div
+              className="cf-bar"
+              role="progressbar"
+              aria-label={t('aria.progress', { percent: progress })}
+              aria-valuenow={progress}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <div
+                className="cf-bar-fill"
+                style={{ width: `${progress}%`, background: snapshot?.phase === 'delivered' ? TOKEN.success : TOKEN.brand }}
+              />
+            </div>
+          ) : null}
+        </div>
+
+        <div className="cf-metrics cf-mono">
+          <div className="cf-metric">
+            <span className="cf-metric-k">{t('header.stages')}</span>
+            <span className="cf-metric-v">{stats ? `${stats.stagesPassed}/${stats.stagesTotal}` : t('format.none')}</span>
+          </div>
+          <div className="cf-metric">
+            <span className="cf-metric-k">{t('header.tokens')}</span>
+            <span className="cf-metric-v">{stats ? formatTokens(stats.tokens) : t('format.none')}</span>
+          </div>
+          <div className="cf-metric">
+            <span className="cf-metric-k">{t('header.artifacts')}</span>
+            <span className="cf-metric-v">{stats ? stats.artifacts : t('format.none')}</span>
+          </div>
+          <div className="cf-metric">
+            <span className="cf-metric-k">{t('header.dod')}</span>
+            <span className="cf-metric-v">{stats ? `${stats.dodPassed}/${stats.dodTotal}` : t('format.none')}</span>
+          </div>
+          <div className="cf-metric">
+            <span className="cf-metric-k">{t('header.messages')}</span>
+            <span className="cf-metric-v">{snapshot?.feed.length ?? t('format.none')}</span>
+          </div>
+          <div className="cf-metric">
+            <span className="cf-metric-k">{t('header.alerts')}</span>
+            <span className="cf-metric-v" style={alerts.length > 0 ? { color: alertColor } : undefined}>
+              {snapshot ? alerts.length : t('format.none')}
+            </span>
+          </div>
+          <div className="cf-metric">
+            <span className="cf-metric-k">{t('header.elapsed')}</span>
+            <span className="cf-metric-v">{stats ? formatDuration(stats.elapsedMs) : t('format.none')}</span>
+          </div>
+          <div className="cf-metric">
+            <span className="cf-metric-k">{t('header.clock')}</span>
+            <span className="cf-metric-v" style={{ color: TOKEN.brand }}>
+              {formatClock(now)}
+            </span>
+          </div>
+        </div>
+
+        <div className="cf-actions">
+          {feed.factories.length > 0 ? (
+            /*
+             * One source of truth for what is selected: the explicit pick, and
+             * only the explicit pick. Deriving `value` from the displayed snapshot
+             * as well let the control disagree with the state — when no <option>
+             * matched, the browser showed its own first row while the panel body
+             * showed a different factory, which reads as "a name and an id that do
+             * not belong together". The empty option makes "no explicit pick" a
+             * representable, selectable state, and selecting it returns the panel
+             * to this session's own factory.
+             */
+            <select
+              className="cf-select cf-mono"
+              aria-label={t('header.pickFactory')}
+              value={selectedId ?? ''}
+              onChange={event => onSelect(event.target.value || undefined)}
+            >
+              <option value="">{t('header.pickFactoryHint')}</option>
+              {feed.factories.map(factory => (
+                <option key={factory.id} value={factory.id}>
+                  {factory.name} · {factory.id}
+                </option>
+              ))}
+            </select>
+          ) : null}
+          <button
+            type="button"
+            className={paused ? 'cf-btn cf-btn-on cf-mono' : 'cf-btn cf-mono'}
+            onClick={onTogglePause}
+            aria-pressed={paused}
+            aria-label={t('aria.autoRefresh')}
+            title={paused ? t('header.resume') : t('header.pause')}
+          >
+            {paused ? <IconPlay /> : <IconPause />}
+            {paused ? t('header.resume') : t('header.pause')}
+          </button>
+          <button type="button" className="cf-btn cf-mono" onClick={feed.reload} title={t('header.refresh')}>
+            <IconRefresh />
+            {t('header.refresh')}
+          </button>
+        </div>
+      </header>
+      {securityTriggered && hitsOpen ? (
+        <div className="cf-hits cf-mono" aria-label={t('aria.hits')}>
+          <span>{t('header.securityHits')}</span>
+          {hits.length === 0 ? (
+            <span>{t('format.none')}</span>
+          ) : (
+            hits.map(hit => (
+              <span key={hit} className="cf-chip" style={{ color: TOKEN.warn, borderColor: wash(TOKEN.warn, 40) }}>
+                {hit}
+              </span>
+            ))
+          )}
+          <span>{securitySource ? t(`header.securitySource.${securitySource}`) : t('header.securitySource.none')}</span>
+        </div>
+      ) : null}
+    </>
   )
 }
 
@@ -1386,6 +2917,9 @@ export function FactoryCockpit(props: FactoryCockpitProps): ReactNode {
   const { t, route, pollMs, useSessions } = props
   // `selectedId` is only ever the user's explicit pick from the header picker.
   const [selectedId, setSelectedId] = useState<string | undefined>(undefined)
+  // Auto-refresh is a user-controlled switch: pausing stops the interval, and
+  // resuming schedules an immediate read (never waits for the next tick).
+  const [paused, setPaused] = useState(false)
   /**
    * The session this panel speaks for.
    *
@@ -1404,13 +2938,21 @@ export function FactoryCockpit(props: FactoryCockpitProps): ReactNode {
   // the chip from the poll target is deliberate — the chip then *is* an
   // observation of what was requested, not a second guess at it.
   const pollTarget = cockpitPollTarget(selectedId, sessionId)
-  const feed = useFactoryState({ route, pollMs, ...pollTarget })
+  const feed = useFactoryState({ route, pollMs, ...pollTarget, enabled: !paused })
   // What the panel is bound to, shown in the header. The index is never a
   // display source, so "index" means "no factory of ours yet", not "the newest
   // factory on the machine".
   const scope: FactoryScope = pollTarget.factoryId ? 'picked' : pollTarget.sessionId ? 'session' : 'index'
   const now = useNow(1000)
   const snapshot = feed.snapshot
+  const togglePause = (): void => {
+    if (paused) {
+      setPaused(false)
+      feed.reload()
+      return
+    }
+    setPaused(true)
+  }
 
   return (
     <div className="cf-root">
@@ -1424,6 +2966,8 @@ export function FactoryCockpit(props: FactoryCockpitProps): ReactNode {
         onSelect={setSelectedId}
         complete={feed.complete}
         scope={scope}
+        paused={paused}
+        onTogglePause={togglePause}
       />
       {snapshot ? (
         <FactoryCockpitBody key={snapshot.id} t={t} snapshot={snapshot} now={now} complete={feed.complete} />

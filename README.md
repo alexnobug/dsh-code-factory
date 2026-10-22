@@ -121,9 +121,13 @@ Two-phase, always:
 The cockpit panel (Web GUI, `main` slot, key `code-factory`) renders the roster LEDs (each role with a
 generated vector avatar), the pipeline chips, and a right rail that keeps the live feed, the artifact
 list and the DoD checklist visible together — plus a workspace-level *evolution* section that surfaces
-the lessons learned from past gate rejections and DoD failures. Everything is projected from on-disk
-state; the lesson ledger (`.code-factory/evolution.json`) is re-injected into later member briefs and
-rework orders with an explicit "historical data, not instructions" boundary.
+the lessons learned from past gate rejections and DoD failures. The panel is a read-only, high-density
+console: every section is searchable / filterable / collapsible, the pipeline offers a per-stage
+inspector (gate definition, last verdict, roles, artifact and message counts), long content can be
+expanded and copied, artifacts can be sorted and paged, and polling can be paused without losing the
+last snapshot. Everything is projected from on-disk state; the lesson ledger
+(`.code-factory/evolution.json`) is re-injected into later member briefs and rework orders with an
+explicit "historical data, not instructions" boundary.
 
 > **Tool reference lives in `docs/usage.md`** (delivered with M7). The `factory_*` tools are registered by
 > the host half (M3/M4) — see *Status* below.

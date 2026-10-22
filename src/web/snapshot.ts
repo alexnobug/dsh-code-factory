@@ -11,10 +11,22 @@
  *    status, route and counters). Unknown roles fall back to the raw id instead
  *    of being dropped, so a factory written by an older registry still renders.
  *  - **Stage facts** — `name` / `parallel` / `humanApproval` / `gateType` /
- *    `failGoto` come from the pipeline template; the state record only carries
- *    the live status, round and last gate verdict. An unknown stage id (template
- *    changed after the factory was staged) degrades to the id plus the last
- *    gate's own type, or to `UNKNOWN_GATE_TYPE` when there is not even that.
+ *    `failGoto` / `maxRounds` / `gate` come from the pipeline template; the state
+ *    record carries the live status, round, attempt/start/end stamps and the last
+ *    gate verdict (`lastGate`), which are projected verbatim for the stage
+ *    inspector. An unknown stage id (template changed after the factory was
+ *    staged) degrades to the id plus the last gate's own type, or to
+ *    `UNKNOWN_GATE_TYPE` when there is not even that — it has no `gate`.
+ *  - **DoD definition facts** — each persisted `DodState` is joined with its
+ *    `domain/dod.ts` definition (`kind` / `artifact` / `expect` / `run` /
+ *    `securityOnly`) so the panel can explain what an item checks instead of
+ *    showing only its verdict. An id with no definition stays outcome-only.
+ *  - **Factory metadata** — `approvedAt` / `securityHits` / `securitySource` /
+ *    `deliveryPath` are passed through when the record has them.
+ *  - **Snapshot is a value, never a live view** — template-sourced arrays/objects
+ *    (`roles`, `gate`, `requiredSections`, those inside `composite.checks`) are
+ *    copied, so a consumer mutating the snapshot cannot edit the pipeline
+ *    registry every factory reads.
  *  - **Side files** — artifacts and mailbox messages are folded in by the caller
  *    (the route reads them from `FactoryStore`) and bounded here.
  *
@@ -35,17 +47,21 @@
 
 import type {
   ArtifactRecord,
+  DodState,
   EvolutionView,
   FactoryMessage,
   FactoryPhase,
   FactorySnapshot,
   FactoryState,
+  GateDef,
+  GateResult,
   MemberState,
   SnapshotMember,
   SnapshotStage,
   StageStateRec,
 } from '../shared/types.js'
 import { UNKNOWN_GATE_TYPE } from '../shared/types.js'
+import { getDodItem } from '../domain/dod.js'
 import { getStage } from '../domain/pipeline.js'
 import { canonicalRoleId, getRole } from '../domain/roles.js'
 import { deriveAlerts } from '../domain/alerts.js'
@@ -121,18 +137,18 @@ export function buildFactorySnapshot(state: FactoryState, sources: SnapshotSourc
     pipeline: state.pipeline,
     phase: state.phase,
     securityTriggered: state.securityTriggered,
+    // Factory metadata is optional on the record; absent stays absent (a sparse
+    // fixture or an older plugin must not gain fabricated keys).
+    ...(state.approvedAt === undefined ? {} : { approvedAt: state.approvedAt }),
+    ...(state.securityHits === undefined ? {} : { securityHits: [...state.securityHits] }),
+    ...(state.securitySource === undefined ? {} : { securitySource: state.securitySource }),
     members: state.members.map(toSnapshotMember),
     stages: state.stages.map((stage) => toSnapshotStage(state.pipeline, stage)),
-    dod: state.dod.map((item) => ({
-      id: item.id,
-      label: item.label,
-      ok: item.ok,
-      ...(item.status === undefined ? {} : { status: item.status }),
-      ...(item.evidence === undefined ? {} : { evidence: item.evidence }),
-    })),
+    dod: state.dod.map(toSnapshotDod),
     artifacts: sortArtifacts(sources.artifacts ?? []),
     feed: takeNewestMessages(sources.feed ?? [], sources.feedLimit ?? DEFAULT_FEED_LIMIT),
     alerts: deriveAlerts(state),
+    ...(state.deliveryPath === undefined ? {} : { deliveryPath: state.deliveryPath }),
     createdAt: state.createdAt,
     updatedAt: state.updatedAt,
   }
@@ -191,17 +207,52 @@ export function buildFactoryIndex(sources: readonly FactoryIndexSource[]): Facto
   return [...byId.values()].sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id))
 }
 
+/* ------------------------------------------------------------------- dod */
+
+/**
+ * One persisted DoD row joined with its static definition.
+ *
+ * `domain/dod.ts` owns the seven item definitions; projecting `kind` / `artifact`
+ * / `expect` / `run` / `securityOnly` lets the panel explain **what** an item
+ * checks rather than only whether it passed. An id with no definition (a record
+ * written by a future/renamed registry) keeps only its outcome — no field is
+ * invented. Every definition value is a template constant, never model input.
+ */
+function toSnapshotDod(item: DodState): DodState {
+  const def = getDodItem(item.id)
+  return {
+    id: item.id,
+    label: item.label,
+    ok: item.ok,
+    ...(item.status === undefined ? {} : { status: item.status }),
+    ...(item.evidence === undefined ? {} : { evidence: item.evidence }),
+    ...(def === undefined
+      ? {}
+      : {
+          kind: def.kind,
+          ...(def.artifact === undefined ? {} : { artifact: def.artifact }),
+          ...(def.expect === undefined ? {} : { expect: def.expect }),
+          ...(def.run === undefined ? {} : { run: def.run }),
+          ...(def.securityOnly === undefined ? {} : { securityOnly: def.securityOnly }),
+        }),
+  }
+}
+
 /* --------------------------------------------------------------- members */
 
 /**
  * One roster row, enriched with the registry's presentation metadata.
  *
  * Every registry lookup is optional: an unknown role keeps its id as the title
- * and an empty swatch, which the panel renders as an unclassified chip.
+ * and an empty swatch, which the panel renders as an unclassified chip. Optional
+ * route/lifecycle fields are copied only when the durable record carries them —
+ * an older `factory.json` (or a sparse fixture) must not gain `undefined` keys.
  */
 function toSnapshotMember(member: MemberState): SnapshotMember {
   const role = getRole(member.role)
-  const snapshot: SnapshotMember = {
+  const startedAt = finiteNumber(member.startedAt)
+  const endedAt = finiteNumber(member.endedAt)
+  return {
     role: member.role,
     title: role?.title ?? member.role,
     codename: role?.codename ?? member.role.toUpperCase(),
@@ -210,43 +261,90 @@ function toSnapshotMember(member: MemberState): SnapshotMember {
     tier: role?.tier ?? 'chat',
     status: member.status,
     tokens: Number.isFinite(member.tokens) ? member.tokens : 0,
-  }
-  const currentStage = member.currentStage
-  const sessionId = member.sessionId
-  const spawnError = member.spawnError
-  if (currentStage === undefined && sessionId === undefined && spawnError === undefined) return snapshot
-  return {
-    ...snapshot,
-    ...(currentStage === undefined ? {} : { currentStage }),
-    ...(sessionId === undefined ? {} : { sessionId }),
-    ...(spawnError === undefined ? {} : { spawnError }),
+    ...(member.currentStage === undefined ? {} : { currentStage: member.currentStage }),
+    ...(member.sessionId === undefined ? {} : { sessionId: member.sessionId }),
+    ...(member.spawnError === undefined ? {} : { spawnError: member.spawnError }),
+    ...(member.provider === undefined ? {} : { provider: member.provider }),
+    ...(member.model === undefined ? {} : { model: member.model }),
+    ...(member.reasoningEffort === undefined ? {} : { reasoningEffort: member.reasoningEffort }),
+    ...(startedAt === undefined ? {} : { startedAt }),
+    ...(endedAt === undefined ? {} : { endedAt }),
   }
 }
 
 /* ---------------------------------------------------------------- stages */
 
+/** A finite number from a possibly-sparse persisted field, or `undefined`. */
+function finiteNumber(value: number | undefined): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+/** Shallow structural copy of one gate verdict, omitting absent optional fields. */
+function projectGateResult(result: GateResult): GateResult {
+  return {
+    type: result.type,
+    ok: result.ok,
+    detail: result.detail,
+    at: result.at,
+    ...(result.exitCode === undefined ? {} : { exitCode: result.exitCode }),
+    ...(result.artifact === undefined ? {} : { artifact: result.artifact }),
+  }
+}
+
+/**
+ * Structural copy of one gate definition (recursive for `composite`).
+ *
+ * The snapshot must be a *value*, not a live view of the pipeline registry: the
+ * route serialises it and a caller mutating a returned array would otherwise
+ * edit the template every other factory reads. Copies are deterministic and do
+ * not alter the template.
+ */
+function projectGateDef(gate: GateDef): GateDef {
+  return {
+    type: gate.type,
+    ...(gate.artifact === undefined ? {} : { artifact: gate.artifact }),
+    ...(gate.requiredSections === undefined ? {} : { requiredSections: [...gate.requiredSections] }),
+    ...(gate.passWord === undefined ? {} : { passWord: gate.passWord }),
+    ...(gate.failWord === undefined ? {} : { failWord: gate.failWord }),
+    ...(gate.run === undefined ? {} : { run: gate.run }),
+    ...(gate.checks === undefined ? {} : { checks: gate.checks.map((child) => projectGateDef(child)) }),
+  }
+}
+
 /**
  * One pipeline row: the live status from the state record, the template facts
- * from the pipeline registry.
+ * from the pipeline registry, and the stage's own recorded history.
+ *
+ * `lastGate` and the optional lifecycle fields come from `factory.json` (proof
+ * of what actually happened); `gate` / `maxRounds` come from the template (what
+ * will be checked). Neither source is invented when absent.
  */
 function toSnapshotStage(pipeline: string, stage: StageStateRec): SnapshotStage {
   const template = getStage(pipeline, stage.id)
-  const snapshot: SnapshotStage = {
+  const failGoto = template?.failGoto
+  const attempts = finiteNumber(stage.attempts)
+  const startedAt = finiteNumber(stage.startedAt)
+  const endedAt = finiteNumber(stage.endedAt)
+  return {
     id: stage.id,
     name: template?.name ?? stage.id,
     status: stage.status,
     round: Number.isFinite(stage.round) ? stage.round : 0,
-    roles: template?.roles ?? [],
+    roles: template?.roles === undefined ? [] : [...template.roles],
     parallel: template?.parallel === true,
     humanApproval: template?.humanApproval === true,
     // A stage whose template disappeared still reports the gate it last ran;
     // with neither source there is nothing to report but the unknown marker —
     // `'checklist'` here would name a rule the record never contained.
     gateType: template?.gate.type ?? stage.lastGate?.type ?? UNKNOWN_GATE_TYPE,
+    ...(failGoto === undefined ? {} : { failGoto }),
+    ...(template === undefined ? {} : { maxRounds: template.maxRounds }),
+    ...(attempts === undefined ? {} : { attempts }),
+    ...(startedAt === undefined ? {} : { startedAt }),
+    ...(endedAt === undefined ? {} : { endedAt }),
+    ...(stage.lastGate === undefined ? {} : { lastGate: projectGateResult(stage.lastGate) }),
+    ...(template === undefined ? {} : { gate: projectGateDef(template.gate) }),
   }
-  const failGoto = template?.failGoto
-  if (failGoto === undefined) return snapshot
-  return { ...snapshot, failGoto }
 }
 
 /* ------------------------------------------------------------- side files */

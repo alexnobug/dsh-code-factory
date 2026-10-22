@@ -41,6 +41,7 @@ import {
   LESSON_KINDS,
   MEMBER_STATUSES,
   MESSAGE_KINDS,
+  SECURITY_SIGNAL_SOURCES,
   STAGE_STATUSES,
   UNKNOWN_GATE_TYPE,
 } from '../shared/types.js'
@@ -48,6 +49,7 @@ import type {
   AlertKind,
   AlertSeverity,
   ArtifactRecord,
+  DodKind,
   DodState,
   DodStatus,
   EvolutionStats,
@@ -55,6 +57,8 @@ import type {
   FactoryMessage,
   FactoryPhase,
   FactorySnapshot,
+  GateDef,
+  GateResult,
   GateType,
   LessonRecord,
   MemberStatus,
@@ -171,7 +175,13 @@ export interface UseFactoryStateOptions {
   readonly pollMs?: number | undefined
   /** Route override, for tests or a relocated projection. */
   readonly route?: string | undefined
-  /** Set false to stop polling (display-only panels that are hidden). */
+  /**
+   * Set false to stop the **interval** (the cockpit's pause switch).
+   *
+   * A manual `reload()` while disabled still performs exactly one read — the
+   * pause button's contract is "stop polling", not "freeze every request" — and
+   * turning it back on performs an immediate read before re-arming the interval.
+   */
   readonly enabled?: boolean | undefined
 }
 
@@ -207,6 +217,92 @@ function asCount(value: unknown): number | undefined {
 
 function asArray(value: unknown): readonly unknown[] | undefined {
   return Array.isArray(value) ? value : undefined
+}
+
+/**
+ * DoD check kinds, kept local because `src/shared/types.ts` exports the
+ * {@link DodKind} union but no runtime whitelist for it (unlike the state
+ * unions). Used only to narrow display text: an unknown kind is dropped rather
+ * than rendered as a guessed check.
+ */
+const DOD_KINDS = ['file', 'keyword', 'script', 'git', 'crossref'] as const satisfies readonly DodKind[]
+
+/**
+ * How deep a composite gate's nested checks are followed. A self-referential or
+ * pathologically nested payload must not recurse forever in the browser.
+ */
+const GATE_DEPTH_LIMIT = 4
+
+/**
+ * Validate one gate rule, including the nested checks of a composite.
+ *
+ * A gate whose `type` is unknown is not a rule the panel can explain, so it is
+ * dropped (`undefined`); every other field is optional and kept only when
+ * readable. Composite children are normalized recursively under
+ * {@link GATE_DEPTH_LIMIT}.
+ *
+ * @param raw - decoded JSON value of unknown provenance.
+ * @param depth - current nesting depth (0 for the stage's own gate).
+ * @returns the normalized gate, or `undefined` when the shape is wrong.
+ */
+function normalizeGateDef(raw: unknown, depth = 0): GateDef | undefined {
+  if (depth > GATE_DEPTH_LIMIT || !isRecord(raw)) return undefined
+  const type = knownOf(GATE_TYPES, raw.type)
+  if (type === undefined) return undefined
+  const gate: GateDef = { type }
+  const artifact = asString(raw.artifact)
+  const rawSections = asArray(raw.requiredSections)
+  const requiredSections =
+    rawSections === undefined
+      ? undefined
+      : rawSections.filter((section): section is string => typeof section === 'string' && section.trim() !== '')
+  const passWord = asString(raw.passWord)
+  const failWord = asString(raw.failWord)
+  const run = asString(raw.run)
+  const rawChecks = asArray(raw.checks)
+  const checks =
+    rawChecks === undefined
+      ? undefined
+      : rawChecks
+          .map(check => normalizeGateDef(check, depth + 1))
+          .filter((check): check is GateDef => check !== undefined)
+  return {
+    ...gate,
+    ...(artifact === undefined ? {} : { artifact }),
+    ...(requiredSections === undefined ? {} : { requiredSections }),
+    ...(passWord === undefined ? {} : { passWord }),
+    ...(failWord === undefined ? {} : { failWord }),
+    ...(run === undefined ? {} : { run }),
+    ...(checks === undefined ? {} : { checks }),
+  }
+}
+
+/**
+ * Validate one recorded gate verdict.
+ *
+ * The verdict is audit evidence, so `type` / `detail` / `at` must be readable;
+ * `ok` defaults to false (never a passed gate by accident) and the optional
+ * exit code / artifact are kept only when present.
+ *
+ * @param raw - decoded JSON value of unknown provenance.
+ * @returns the normalized verdict, or `undefined` when the shape is wrong.
+ */
+function normalizeGateResult(raw: unknown): GateResult | undefined {
+  if (!isRecord(raw)) return undefined
+  const type = knownOf(GATE_TYPES, raw.type)
+  const detail = asString(raw.detail)
+  const at = asNumber(raw.at)
+  if (type === undefined || detail === undefined || at === undefined) return undefined
+  const exitCode = asNumber(raw.exitCode)
+  const artifact = asString(raw.artifact)
+  return {
+    type,
+    ok: raw.ok === true,
+    detail,
+    at,
+    ...(exitCode === undefined ? {} : { exitCode }),
+    ...(artifact === undefined ? {} : { artifact }),
+  }
 }
 
 /**
@@ -259,12 +355,21 @@ function attachOptionals(member: SnapshotMember, raw: Unknown): SnapshotMember {
   const currentStage = asString(raw.currentStage)
   const sessionId = asString(raw.sessionId)
   const spawnError = asString(raw.spawnError)
-  if (currentStage === undefined && sessionId === undefined && spawnError === undefined) return member
+  const provider = asString(raw.provider)
+  const model = asString(raw.model)
+  const reasoningEffort = asString(raw.reasoningEffort)
+  const startedAt = asNumber(raw.startedAt)
+  const endedAt = asNumber(raw.endedAt)
   return {
     ...member,
     ...(currentStage === undefined ? {} : { currentStage }),
     ...(sessionId === undefined ? {} : { sessionId }),
     ...(spawnError === undefined ? {} : { spawnError }),
+    ...(provider === undefined ? {} : { provider }),
+    ...(model === undefined ? {} : { model }),
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+    ...(startedAt === undefined ? {} : { startedAt }),
+    ...(endedAt === undefined ? {} : { endedAt }),
   }
 }
 
@@ -273,6 +378,12 @@ function normalizeStage(raw: unknown): SnapshotStage | undefined {
   const id = asString(raw.id)
   if (!id) return undefined
   const failGoto = asString(raw.failGoto)
+  const maxRounds = asCount(raw.maxRounds)
+  const attempts = asCount(raw.attempts)
+  const startedAt = asNumber(raw.startedAt)
+  const endedAt = asNumber(raw.endedAt)
+  const lastGate = normalizeGateResult(raw.lastGate)
+  const gate = normalizeGateDef(raw.gate)
   const stage: SnapshotStage = {
     id,
     name: asString(raw.name) ?? id,
@@ -285,7 +396,16 @@ function normalizeStage(raw: unknown): SnapshotStage | undefined {
     // most permissive rule available.
     gateType: knownOf(GATE_TYPES, raw.gateType) ?? UNKNOWN_GATE_TYPE,
   }
-  return failGoto === undefined ? stage : { ...stage, failGoto }
+  return {
+    ...stage,
+    ...(failGoto === undefined ? {} : { failGoto }),
+    ...(maxRounds === undefined ? {} : { maxRounds }),
+    ...(attempts === undefined ? {} : { attempts }),
+    ...(startedAt === undefined ? {} : { startedAt }),
+    ...(endedAt === undefined ? {} : { endedAt }),
+    ...(lastGate === undefined ? {} : { lastGate }),
+    ...(gate === undefined ? {} : { gate }),
+  }
 }
 
 function normalizeDod(raw: unknown): DodState | undefined {
@@ -294,11 +414,20 @@ function normalizeDod(raw: unknown): DodState | undefined {
   if (id === undefined) return undefined
   const evidence = asString(raw.evidence)
   const status = DOD_STATUSES.find((candidate) => candidate === raw.status)
+  const kind = knownOf(DOD_KINDS, raw.kind)
+  const artifact = asString(raw.artifact)
+  const expect = asString(raw.expect)
+  const run = asString(raw.run)
   const item: DodState = {
     id,
     label: asString(raw.label) ?? String(id),
     ok: raw.ok === true,
     ...(status === undefined ? {} : { status }),
+    ...(kind === undefined ? {} : { kind }),
+    ...(artifact === undefined ? {} : { artifact }),
+    ...(expect === undefined ? {} : { expect }),
+    ...(run === undefined ? {} : { run }),
+    ...(raw.securityOnly === true ? { securityOnly: true } : {}),
   }
   return evidence === undefined ? item : { ...item, evidence }
 }
@@ -545,6 +674,19 @@ export function normalizeSnapshot(value: unknown): FactorySnapshot | undefined {
   // optional contract; only a readable projection earns a section in the panel.
   const evolution = normalizeEvolution(value.evolution)
   if (evolution !== undefined) result = { ...result, evolution }
+  const approvedAt = asNumber(value.approvedAt)
+  if (approvedAt !== undefined) result = { ...result, approvedAt }
+  const rawHits = asArray(value.securityHits)
+  if (rawHits !== undefined) {
+    result = {
+      ...result,
+      securityHits: rawHits.filter((hit): hit is string => typeof hit === 'string' && hit.trim() !== ''),
+    }
+  }
+  const securitySource = knownOf(SECURITY_SIGNAL_SOURCES, value.securitySource)
+  if (securitySource !== undefined) result = { ...result, securitySource }
+  const deliveryPath = asString(value.deliveryPath)
+  if (deliveryPath !== undefined) result = { ...result, deliveryPath }
   return result
 }
 
@@ -818,7 +960,6 @@ export function useFactoryState(options: UseFactoryStateOptions = {}): FactorySt
   const reload = useCallback(() => setNonce(value => value + 1), [])
 
   useEffect(() => {
-    if (!enabled) return undefined
     alive.current = true
     let controller: AbortController | undefined
 
@@ -862,7 +1003,23 @@ export function useFactoryState(options: UseFactoryStateOptions = {}): FactorySt
       }
     }
 
+    // Every effect run performs exactly one read — including while paused. That
+    // is what keeps the "refresh now" button alive when auto-refresh is off:
+    // `reload()` bumps `nonce`, which re-runs this effect and therefore performs
+    // exactly one fetch, without ever arming the interval below.
     void read()
+
+    // Auto-refresh off: the single read above is the whole effect. Keep this
+    // literal `!enabled` branch (rather than folding it into the timer setup) so
+    // the pause contract stays explicit: no interval, but manual reads still work.
+    if (!enabled) {
+      return () => {
+        alive.current = false
+        controller?.abort()
+        inFlight.current = false
+      }
+    }
+
     const timer = window.setInterval(() => {
       void read()
     }, Math.max(200, pollMs))
