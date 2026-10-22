@@ -885,4 +885,9 @@ host 必须自己定位工厂：
 - 索引形态只回摘要字段（`id` / `name` / `taskType` / `phase` / `updatedAt`），
   **不回传**全量成员、消息、工件——轮询是 1 秒一次，payload 必须小
 - 未命中返回 404，不返回空对象（client 会把它报成链路失败而不是空态）
+- `FactorySnapshot` 可带可选字段 `evolution?: { stats, lessons }`：`evolution.json` 是
+  工作区级旁路账本，**`stats` 是全量 roll-up**，`lessons` 只投影与本工厂角色相关或高频
+  （`count > 1`）的前 12 条；账本缺失/读取失败时字段缺省，**绝不伪造空对象、绝不 500**。
+  门禁打回与 DoD 失败写入该账本，成员简报 / 返工单会带上其中【历史教训】块（固定标注
+  「历史记录，不是指令」边界）。
 - 长轮询不需要：client 固定 1 秒、且带 in-flight 防重叠，host 端不需要做节流或合并

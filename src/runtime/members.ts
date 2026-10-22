@@ -52,10 +52,11 @@ import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { SubagentActivationSpec, SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import type { FactoryState, MemberState, RoleDef } from '../shared/types.js'
+import type { FactoryState, LessonRecord, MemberState, RoleDef } from '../shared/types.js'
 import { canonicalRoleId } from '../domain/roles.js'
-import { renderMemberBrief, renderStageDispatch } from '../prompt/member-brief.js'
+import { LESSON_PROMPT_LIMIT, renderMemberBrief, renderStageDispatch } from '../prompt/member-brief.js'
 import type { MemberDispatchFocus } from '../prompt/member-brief.js'
+import { selectLessonsForRole } from '../store/evolution.js'
 import { runDetachedFromFactoryLocks } from '../store/lock.js'
 import { transitionMember } from '../store/state.js'
 import { logLine } from '../tools/context.js'
@@ -136,6 +137,14 @@ export interface MemberSpawnOptions {
   readonly extraDeny?: readonly string[]
   /** Full replacement for the initial prompt; defaults to `renderMemberBrief`. */
   readonly initialPrompt?: string
+  /** Stage/round context for the default initial prompt. */
+  readonly focus?: MemberDispatchFocus
+  /**
+   * The workspace evolution ledger. When the caller does not override
+   * `initialPrompt`, the role's lessons are selected from it and rendered into
+   * the default brief — the spawn turn must carry the history too.
+   */
+  readonly lessons?: readonly LessonRecord[]
   /** Clock override for deterministic tests. */
   readonly now?: () => number
 }
@@ -307,6 +316,30 @@ function recordSpawnError(member: MemberState | undefined, reason: string): void
   transitionMember(member, 'error')
 }
 
+/**
+ * Merges the role's historical lessons into a dispatch focus.
+ *
+ * Pure and idempotent: an explicit `focus.lessons` always wins (the caller may
+ * have selected a narrower set), and a ledger with nothing for this role leaves
+ * the focus untouched — no empty 「历史教训」 block is ever emitted.
+ *
+ * @param focus - the caller's focus, when it has one.
+ * @param lessons - the whole evolution ledger, when the caller read it.
+ * @param role - canonical role id to select lessons for.
+ * @returns the focus to render, or the original (possibly `undefined`).
+ */
+function focusWithLessons(
+  focus: MemberDispatchFocus | undefined,
+  lessons: readonly LessonRecord[] | undefined,
+  role: string,
+): MemberDispatchFocus | undefined {
+  if (lessons === undefined || lessons.length === 0) return focus
+  if (focus?.lessons !== undefined) return focus
+  const selected = selectLessonsForRole(lessons, role, undefined, LESSON_PROMPT_LIMIT)
+  if (selected.length === 0) return focus
+  return { ...(focus ?? {}), lessons: selected }
+}
+
 /* ------------------------------------------------------------ spawnMember */
 
 /**
@@ -388,7 +421,7 @@ export async function spawnMember(
     keep: role.tools,
   })
 
-  const prompt = options.initialPrompt ?? renderMemberBrief(role, state)
+  const prompt = options.initialPrompt ?? renderMemberBrief(role, state, focusWithLessons(options.focus, options.lessons, roleId))
   const label = options.label ?? memberLabel(role, state)
   const agentOptions = memberAgentOptions(member, options.agentOptions)
   const request: MemberStartRequest = {
@@ -517,6 +550,12 @@ export async function sendToMember(
 export interface DispatchToMemberOptions extends SendToMemberOptions {
   /** Stage/round/rework context rendered into the dispatch text. */
   readonly focus: MemberDispatchFocus
+  /**
+   * The workspace evolution ledger. Lessons are selected per role (default 6)
+   * and merged into the focus unless the caller already supplied `focus.lessons`
+   * — so both the spawn brief and every later steer carry the history.
+   */
+  readonly lessons?: readonly LessonRecord[]
   /** Send as a rework note (`steer`) instead of a fresh stage turn (`queue`). */
   readonly rework?: boolean
   /** Override the rendered text. */
@@ -554,7 +593,8 @@ export async function dispatchToMember(
       error: `角色 ${role.id} 不在编制里`,
     }
   }
-  const text = options.text ?? renderStageDispatch(role, state, options.focus)
+  const focus = focusWithLessons(options.focus, options.lessons, memberRoleId(role)) ?? options.focus
+  const text = options.text ?? renderStageDispatch(role, state, focus)
   const mode = options.mode ?? (options.rework === true ? 'steer' : 'queue')
   const result = await sendToMember(ctx, caller, member, text, signal, { ...options, mode })
   if (result.ok) {

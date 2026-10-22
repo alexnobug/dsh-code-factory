@@ -3,10 +3,15 @@
  * and the per-turn summary card.
  *
  * Layout: the prototype's three columns (ROSTER / PIPELINE + WORK OUTPUT /
- * 实时动态·工件·DoD) projected onto real data. Everything on screen is a
- * projection of one `FactorySnapshot` read from the host route; nothing is
- * simulated. The prototype's 1x/2x/4x speed control is deliberately absent —
- * real members execute at exactly one speed.
+ * the always-on details column: live feed, artifacts, DoD, and the evolution
+ * ledger when the snapshot carries one) projected onto real data. Everything on
+ * screen is a projection of one `FactorySnapshot` read from the host route;
+ * nothing is simulated. The prototype's 1x/2x/4x speed control is deliberately
+ * absent — real members execute at exactly one speed.
+ *
+ * Roles are drawn, not illustrated: every avatar is a deterministic inline SVG
+ * (palette swatch + codename glyph + hashed ornament), so the panel needs no
+ * image assets and no network at all.
  *
  * WORK OUTPUT shows the selected role's **actual collaboration messages**
  * (dispatch / rejection / handoff / report) rather than a pre-written script;
@@ -29,6 +34,7 @@ import type {
   DodState,
   DodStatus,
   FactorySnapshot,
+  LessonRecord,
   MemberStatus,
   MessageKind,
   SnapshotAlert,
@@ -181,8 +187,6 @@ function IconRefresh(): ReactNode {
 
 /* -------------------------------------------------------------- utilities */
 
-type TabId = 'feed' | 'artifacts' | 'dod'
-
 /** Dispatch priority for auto-selecting the role whose output is most useful. */
 const MEMBER_RANK: Readonly<Record<MemberStatus, number>> = {
   working: 0,
@@ -326,13 +330,147 @@ function roleView(snapshot: FactorySnapshot, roleId: string, t: CodeFactoryTrans
       hint: t('feed.endpoint.unparsedHint'),
     }
   }
+  // Captains are parties of the factory but never roster members, so no host
+  // colour exists for them; the brand token is the one colour the panel already
+  // gives the captain (and what their avatar is required to wear).
   const title = roleId === 'captain' ? t('role.captain') : roleId === 'system' ? t('feed.kind.system') : roleId
-  return { id: roleId, title, codename: roleId.slice(0, 3).toUpperCase(), swatch: roleSwatch(roleId) }
+  return {
+    id: roleId,
+    title,
+    codename: roleId.slice(0, 3).toUpperCase(),
+    swatch: roleId === 'captain' ? TOKEN.brand : roleSwatch(roleId),
+  }
 }
 
 function stageName(snapshot: FactorySnapshot, stageId: string | undefined): string | undefined {
   if (!stageId) return undefined
   return snapshot.stages.find(stage => stage.id === stageId)?.name ?? stageId
+}
+
+/* --------------------------------------------------------------- avatars */
+
+/**
+ * Every role is drawn, not shipped.
+ *
+ * The cockpit must add an avatar to the roster, the work-output header, and
+ * every feed row without adding an asset pipeline: no images, no network, no
+ * dependency. So a role is a deterministic inline SVG — its palette swatch is
+ * the ring and plate, its codename is the glyph, and a hash of the role id
+ * picks one of four fixed ornaments. The hash keeps a role recognisable: the
+ * same `security_eng` reads the same in the roster and in the feed.
+ *
+ * Sizes are the three the layout actually uses (18 roster/feed, 24 lessons,
+ * 32 work header), not an arbitrary scale.
+ */
+type RoleAvatarSize = 18 | 24 | 32
+
+/** Stable, non-cryptographic hash: identity of the drawing, not a secret. */
+function avatarSeed(role: string): number {
+  let hash = 0
+  for (let index = 0; index < role.length; index += 1) {
+    hash = (hash * 31 + role.charCodeAt(index)) | 0
+  }
+  return Math.abs(hash)
+}
+
+/**
+ * The glyph: two codename letters (`PM`, `FE`, `QA`), or one when the codename
+ * is a single character. Punctuation is stripped so `???` (an unparsed
+ * endpoint) still yields a readable mark instead of an empty plate.
+ */
+function avatarGlyph(codename: string): string {
+  const letters = codename.replace(/[^0-9A-Za-z]/g, '')
+  return letters.length >= 2 ? letters.slice(0, 2).toUpperCase() : (letters.toUpperCase() || '?')
+}
+
+/** One of four fixed ornaments, chosen by {@link avatarSeed}. */
+function AvatarOrnament({ seed, color }: { readonly seed: number; readonly color: string }): ReactNode {
+  switch (seed % 4) {
+    case 0:
+      return (
+        <>
+          <circle cx="16" cy="16" r="11" fill="none" stroke={color} strokeOpacity="0.32" strokeWidth="1" strokeDasharray="2 3" />
+          <circle cx="16" cy="5.4" r="1.3" fill={color} opacity="0.5" />
+          <circle cx="16" cy="26.6" r="1.3" fill={color} opacity="0.5" />
+        </>
+      )
+    case 1:
+      return (
+        <>
+          <path d="M7 22.5 16 9.5l9 13" fill="none" stroke={color} strokeOpacity="0.3" strokeWidth="1.2" strokeLinecap="round" />
+          <circle cx="16" cy="9.5" r="1.5" fill={color} opacity="0.45" />
+        </>
+      )
+    case 2:
+      return (
+        <>
+          <path d="M8.5 24 24 8.5M8.5 16 16 8.5M16 24 24 16" fill="none" stroke={color} strokeOpacity="0.26" strokeWidth="1.1" strokeLinecap="round" />
+        </>
+      )
+    default:
+      return (
+        <>
+          <path d="M16 5.8 26 16 16 26.2 6 16z" fill="none" stroke={color} strokeOpacity="0.28" strokeWidth="1.1" strokeLinejoin="round" />
+        </>
+      )
+  }
+}
+
+/**
+ * One role avatar (inline SVG).
+ *
+ * Colour rules follow the panel's theme contract: the ring/plate come from the
+ * role swatch (a host colour or the prototype palette) and a `wash()` of it,
+ * and the glyph uses `roleInk()` through `currentColor` — so an engine without
+ * `color-mix()` falls back to the inherited label colour instead of drawing an
+ * invisible letter. No status token is used, because a role colour is
+ * decoration and must never read as a status.
+ *
+ * @param props - role id (stable seed), swatch, codename glyph, display title, edge size.
+ * @returns the avatar markup, hidden from assistive tech because every call
+ *   site already renders the role's name next to it.
+ */
+export function RoleAvatar({
+  role,
+  swatch,
+  codename,
+  title,
+  size = 24,
+}: {
+  readonly role: string
+  readonly swatch: string
+  readonly codename: string
+  readonly title: string
+  readonly size?: RoleAvatarSize
+}): ReactNode {
+  const glyph = avatarGlyph(codename)
+  return (
+    <svg
+      className="cf-avatar"
+      width={size}
+      height={size}
+      viewBox="0 0 32 32"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <title>{title}</title>
+      <circle cx="16" cy="16" r="15" fill={wash(swatch, 14)} stroke={swatch} strokeOpacity="0.72" strokeWidth="1.5" />
+      <AvatarOrnament seed={avatarSeed(role)} color={swatch} />
+      <text
+        x="16"
+        y="16.5"
+        textAnchor="middle"
+        dominantBaseline="middle"
+        fontSize={glyph.length > 1 ? 11 : 14}
+        fontWeight="700"
+        letterSpacing="0.4"
+        fill="currentColor"
+        style={{ color: roleInk(swatch) }}
+      >
+        {glyph}
+      </text>
+    </svg>
+  )
 }
 
 /* ------------------------------------------------------------ small parts */
@@ -388,7 +526,10 @@ function MessageRow({ snapshot, t, message, caret }: MessageRowProps): ReactNode
     <div className="cf-msg" style={meta}>
       <div className="cf-msg-meta cf-mono">
         <span>{formatClock(message.ts)}</span>
-        <span style={{ color: roleInk(from.swatch) }} title={from.hint}>{from.title}</span>
+        <span className="cf-msg-sender" title={from.hint}>
+          <RoleAvatar role={message.from} swatch={from.swatch} codename={from.codename} title={from.title} size={18} />
+          <span style={{ color: roleInk(from.swatch) }}>{from.title}</span>
+        </span>
         <span aria-hidden="true">→</span>
         <span style={{ color: roleInk(to.swatch) }} title={to.hint}>{to.title}</span>
         <span className="cf-chip" style={{ color: FEED_KIND_COLOR[kind], borderColor: wash(FEED_KIND_COLOR[kind], 40) }}>
@@ -505,6 +646,134 @@ function AlertStrip({
   )
 }
 
+/* ------------------------------------------------------------ evolution */
+
+/**
+ * How many lessons the right column shows.
+ *
+ * The host projection is already scoped to this factory's roster and its
+ * hottest mistakes; six is what fits beside the other always-on sections
+ * without turning the cockpit into a copy of the whole ledger archive.
+ */
+const EVOLUTION_LESSON_LIMIT = 6
+
+/**
+ * One cross-task lesson: who owns the fix, where it happened, how often, and
+ * whether a later round resolved it. The lesson text is the actionable half,
+ * kept to one ellipsised line; the full text is the row's tooltip.
+ *
+ * @param props - the surrounding snapshot (role/stage resolution), `t`, and the lesson.
+ * @returns the lesson card.
+ */
+function LessonCard({
+  snapshot,
+  t,
+  lesson,
+}: {
+  readonly snapshot: FactorySnapshot
+  readonly t: CodeFactoryTranslate
+  readonly lesson: LessonRecord
+}): ReactNode {
+  const owner = roleView(snapshot, lesson.role, t)
+  const stage = lesson.stageName || stageName(snapshot, lesson.stage) || lesson.stage
+  const resolved = lesson.resolvedAt !== undefined
+  return (
+    <div className={resolved ? 'cf-card cf-lesson cf-lesson-resolved' : 'cf-card cf-lesson'}>
+      <RoleAvatar role={lesson.role} swatch={owner.swatch} codename={owner.codename} title={owner.title} size={24} />
+      <div className="cf-card-main">
+        <div className="cf-lesson-meta cf-mono">
+          <span style={{ color: roleInk(owner.swatch) }}>{owner.title}</span>
+          <span className="cf-ellipsis" title={t('feed.stage', { stage })}>
+            {t('feed.stage', { stage })}
+          </span>
+          <span
+            className={lesson.count > 1 ? 'cf-lesson-count cf-mono' : 'cf-lesson-count cf-lesson-count-once cf-mono'}
+            title={t('evolution.countHint', { count: lesson.count })}
+          >
+            {t('evolution.count', { count: lesson.count })}
+          </span>
+          {resolved ? (
+            <span className="cf-chip cf-lesson-ok cf-mono">
+              <IconCheck />
+              {t('evolution.resolved')}
+            </span>
+          ) : null}
+        </div>
+        <div className="cf-card-name cf-ellipsis" title={lesson.text}>
+          {lesson.text}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * "Evolution · cross-task lessons": the ledger roll-up plus the hottest lessons,
+ * rendered only when the snapshot carries a readable projection.
+ *
+ * A workspace with an empty ledger is a legitimate state (the factory is the
+ * first task), so the section still renders and says so; an empty *view* over a
+ * non-empty ledger is a second, different state and gets its own copy. What is
+ * *not* shown is a section built from a projection the parser rejected — that
+ * is `undefined`, and the whole block disappears rather than inventing zero
+ * lessons.
+ *
+ * @param props - the snapshot whose `evolution` field is projected, plus `t`.
+ * @returns the section, or `null` when the snapshot carries no evolution view.
+ */
+function EvolutionSection({
+  snapshot,
+  t,
+}: {
+  readonly snapshot: FactorySnapshot
+  readonly t: CodeFactoryTranslate
+}): ReactNode {
+  const evolution = snapshot.evolution
+  if (!evolution) return null
+  const shown = evolution.lessons.slice(0, EVOLUTION_LESSON_LIMIT)
+  const hidden = evolution.lessons.length - shown.length
+  // Two different silences: a ledger with nothing in it, and an empty view over
+  // a ledger that does have lessons. The copy must not say "no lessons at all"
+  // right next to "总教训 4", so the filtered case names the workspace total.
+  const filtered = shown.length === 0 && evolution.stats.total > 0
+  return (
+    <section className="cf-right-section" aria-label={t('section.evolution')}>
+      <div className="cf-right-head cf-mono">
+        <span className="cf-col-title">{t('section.evolution')}</span>
+        <span className="cf-col-note">{t('section.evolutionNote', { count: evolution.lessons.length })}</span>
+      </div>
+      <div className="cf-pad">
+        <div className="cf-evo-stats cf-mono">
+          <span className="cf-evo-stat">{t('evolution.stat.total', { count: evolution.stats.total })}</span>
+          <span className="cf-evo-stat cf-evo-stat-recurring">
+            {t('evolution.stat.recurring', { count: evolution.stats.recurring })}
+          </span>
+          <span className="cf-evo-stat cf-evo-stat-resolved">
+            {t('evolution.stat.resolved', { count: evolution.stats.resolved })}
+          </span>
+        </div>
+        {shown.length === 0 ? (
+          <div className="cf-evo-empty">
+            <div className="cf-evo-empty-title">
+              {filtered ? t('evolution.emptyFiltered', { total: evolution.stats.total }) : t('evolution.empty')}
+            </div>
+            <div className="cf-evo-empty-body">
+              {filtered ? t('evolution.emptyFilteredBody') : t('evolution.emptyBody')}
+            </div>
+          </div>
+        ) : (
+          <>
+            {shown.map(lesson => (
+              <LessonCard key={lesson.id} snapshot={snapshot} t={t} lesson={lesson} />
+            ))}
+            {hidden > 0 ? <div className="cf-evo-more cf-mono">{t('evolution.more', { count: hidden })}</div> : null}
+          </>
+        )}
+      </div>
+    </section>
+  )
+}
+
 /* ------------------------------------------------------------- panel body */
 
 /** Props of {@link FactoryCockpitBody}: pure data in, markup out. */
@@ -530,12 +799,11 @@ export interface FactoryCockpitBodyProps {
  *
  * @param props - translation seat, snapshot, clock, and its completeness.
  * @returns the alert strip (when the snapshot carries any) above the ROSTER /
- *   PIPELINE + WORK OUTPUT / detail-tabs grid, or the "waiting for the full
- *   snapshot" notice while only a summary is known.
+ *   PIPELINE + WORK OUTPUT / always-on details column grid, or the "waiting for
+ *   the full snapshot" notice while only a summary is known.
  */
 export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpitBodyProps): ReactNode {
   const stats = aggregate(snapshot, now)
-  const [tab, setTab] = useState<TabId>('feed')
   const [choice, setChoice] = useState<{ factoryId: string; role: string } | undefined>(undefined)
 
   const selected = useMemo<SnapshotMember | undefined>(() => {
@@ -566,6 +834,7 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
   const activeStages = snapshot.stages.filter(stage => stage.status === 'active' || stage.status === 'gate')
   const progressColor = snapshot.phase === 'delivered' ? TOKEN.success : TOKEN.brand
   const liveWork = selected ? PULSING_MEMBER_STATUS[selected.status] : false
+  const selectedSwatch = selected ? roleSwatch(selected.role, selected.color) : ''
 
   // The three columns are hoisted into a local so the alert strip can be their
   // preceding sibling — a full-width flex child of `.cf-root`, not a fourth grid
@@ -597,7 +866,7 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
                   onClick={() => setChoice({ factoryId: snapshot.id, role: member.role })}
                 >
                   <div className="cf-role-top">
-                    <Led color={color} pulse={PULSING_MEMBER_STATUS[member.status]} />
+                    <RoleAvatar role={member.role} swatch={swatch} codename={member.codename} title={member.title} size={18} />
                     <span className="cf-role-name">{member.title}</span>
                     <span
                       className="cf-chip cf-mono"
@@ -607,8 +876,9 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
                     </span>
                   </div>
                   <div className="cf-role-meta cf-mono">
-                    <span style={{ color }}>
-                      {t(`member.status.${member.status}`)}
+                    <span className="cf-role-state" style={{ color }}>
+                      <Led color={color} pulse={PULSING_MEMBER_STATUS[member.status]} />
+                      <span>{t(`member.status.${member.status}`)}</span>
                     </span>
                     <span style={{ color: TOKEN.labelSecondary }}>
                       {t(member.tier === 'reasoner' ? 'roster.tier.reasoner' : 'roster.tier.chat')}
@@ -677,15 +947,17 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
           {selected ? (
             <>
               <div className="cf-work-head">
-                <div
-                  className="cf-work-tile cf-mono"
-                  style={{
-                    color: roleInk(roleSwatch(selected.role, selected.color)),
-                    borderColor: wash(roleSwatch(selected.role, selected.color), 55),
-                    background: wash(roleSwatch(selected.role, selected.color), 12),
-                  }}
-                >
-                  {selected.codename}
+                <div className="cf-work-avatar">
+                  <RoleAvatar
+                    role={selected.role}
+                    swatch={selectedSwatch}
+                    codename={selected.codename}
+                    title={selected.title}
+                    size={32}
+                  />
+                  <span className="cf-work-code cf-mono" style={{ color: roleInk(selectedSwatch) }}>
+                    {selected.codename}
+                  </span>
                 </div>
                 <div className="cf-work-id">
                   <div className="cf-work-name">
@@ -753,38 +1025,15 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
 
       {/* ----------------------------------------------------------- right */}
       <aside className="cf-col cf-right" aria-label={t('aria.detail')}>
-        <div className="cf-tabs" role="tablist" aria-label={t('aria.tabs')}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'feed'}
-            className={tab === 'feed' ? 'cf-tab cf-tab-on cf-mono' : 'cf-tab cf-mono'}
-            onClick={() => setTab('feed')}
-          >
-            {t('tabs.feed')}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'artifacts'}
-            className={tab === 'artifacts' ? 'cf-tab cf-tab-on cf-mono' : 'cf-tab cf-mono'}
-            onClick={() => setTab('artifacts')}
-          >
-            {t('tabs.artifacts', { count: snapshot.artifacts.length })}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'dod'}
-            className={tab === 'dod' ? 'cf-tab cf-tab-on cf-mono' : 'cf-tab cf-mono'}
-            onClick={() => setTab('dod')}
-          >
-            {t('tabs.dod')}
-          </button>
-        </div>
-
-        <div className="cf-fill cf-scroll">
-          {tab === 'feed' ? (
+        {/* One scroll container, three always-on sections: the column answers
+            "what is happening / what exists / what is still owed" without a tab
+            switch, and each section header sticks while its own rows scroll. */}
+        <div className="cf-right-scroll cf-scroll">
+          <section className="cf-right-section" aria-label={t('section.feed')}>
+            <div className="cf-right-head cf-mono">
+              <span className="cf-col-title">{t('section.feed')}</span>
+              <span className="cf-col-note">{t('section.feedNote', { count: snapshot.feed.length })}</span>
+            </div>
             <div className="cf-pad">
               {snapshot.feed.length === 0 ? (
                 <EmptyBlock title={t('feed.empty.title')} body={t('feed.empty.body')} />
@@ -795,11 +1044,14 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
                   .map(message => <MessageRow key={message.id} snapshot={snapshot} t={t} message={message} caret={false} />)
               )}
             </div>
-          ) : null}
+          </section>
 
-          {tab === 'artifacts' ? (
+          <section className="cf-right-section" aria-label={t('section.artifacts')}>
+            <div className="cf-right-head cf-mono">
+              <span className="cf-col-title" title={t('artifacts.title')}>{t('section.artifacts')}</span>
+              <span className="cf-col-note">{t('section.artifactsNote', { count: snapshot.artifacts.length })}</span>
+            </div>
             <div className="cf-pad">
-              <div className="cf-section-title cf-mono">{t('artifacts.title')}</div>
               {snapshot.artifacts.length === 0 ? (
                 <EmptyBlock title={t('artifacts.empty')} wide />
               ) : (
@@ -822,11 +1074,14 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
                 })
               )}
             </div>
-          ) : null}
+          </section>
 
-          {tab === 'dod' ? (
+          <section className="cf-right-section" aria-label={t('section.dod')}>
+            <div className="cf-right-head cf-mono">
+              <span className="cf-col-title" title={t('dod.title')}>{t('section.dod')}</span>
+              <span className="cf-col-note">{t('section.dodNote', { passed: stats.dodPassed, total: stats.dodTotal })}</span>
+            </div>
             <div className="cf-pad">
-              <div className="cf-section-title cf-mono">{t('dod.title')}</div>
               {snapshot.dod.length === 0 ? (
                 <EmptyBlock title={t('dod.empty')} wide />
               ) : (
@@ -855,11 +1110,13 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
                   )
                 })
               )}
-              <div className="cf-mono" style={{ textAlign: 'center', marginTop: 12, fontSize: 10, color: TOKEN.labelSecondary }}>
+              <div className="cf-dod-summary cf-mono">
                 {t('dod.passed', { passed: stats.dodPassed, total: stats.dodTotal })}
               </div>
             </div>
-          ) : null}
+          </section>
+
+          <EvolutionSection snapshot={snapshot} t={t} />
         </div>
       </aside>
     </div>

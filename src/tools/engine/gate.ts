@@ -13,16 +13,18 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import type { FactoryState, SecuritySignalSource, StageDef, GateAction } from '../../shared/types.js'
+import type { FactoryState, SecuritySignalSource, StageDef, GateAction, LessonKind } from '../../shared/types.js'
 import { getStage, resolveStageRoles, stageIndex, getPipeline, isFinalStage, stageIds } from '../../domain/pipeline.js'
 import { securitySignalForDocuments } from '../../domain/router.js'
 import { SECURITY_ROLE_ID, canonicalRoleId, getRole, roleTitle } from '../../domain/roles.js'
 import type { MemberDispatchFocus } from '../../prompt/member-brief.js'
+import { LESSON_PROMPT_LIMIT } from '../../prompt/member-brief.js'
 import { createWorkspaceArtifactReader } from '../../runtime/gates-runner.js'
 import { dispatchToMember, findMember } from '../../runtime/members.js'
 import { schedulerProbes, selectDispatchStage } from '../../runtime/scheduler.js'
+import { selectLessonsForRole } from '../../store/evolution.js'
 import { transitionStage } from '../../store/state.js'
-import { FactoryToolError, loadFactory, mutateFactory, requireCaptainOf, requireFactoryId, jsonText, logLine } from '../context.js'
+import { FactoryToolError, loadFactory, mutateFactory, readEvolutionLessons, requireCaptainOf, requireFactoryId, jsonText, logLine } from '../context.js'
 import type { ToolCallContext } from '../context.js'
 
 import { optional, recordAttempt, settleAttempts, postMail, captainNote, freshMemberRecords, gateRunnerFor, commandRows } from './plumbing.js'
@@ -218,6 +220,11 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
   const corrective = [...findings, ...readErrorFindings]
 
   const probes = schedulerProbes(call.plugin)
+  // Read the workspace ledger once, BEFORE the locked mutation. The reject path
+  // needs it for the rework turn (the members being woken must see the history),
+  // and the pass path needs it for the resolution stamp. The record of THIS
+  // rejection happens after the verdict so a ledger failure cannot affect it.
+  const lessonLedger = await readEvolutionLessons(call)
   const { value, state } = await mutateFactory(call, factoryId, async (current): Promise<StageVerdict> => {
     if (current.captainSessionId !== call.callerId) {
       throw new FactoryToolError(`code-factory: 只有队长能裁决工厂 ${factoryId} 的门禁。`)
@@ -289,7 +296,7 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
 
     // Wake the responsible role with a rework turn and an attempt entry, so a
     // following factory_dispatch will not hand out the same work twice.
-    const focus: MemberDispatchFocus = {
+    const baseFocus = {
       stageId: rollback.target,
       round: stageRec.round,
       rework: {
@@ -298,17 +305,25 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
         gateDetail: detail,
         ...(def.failGoto === undefined ? {} : { failGoto: def.failGoto }),
       },
-    }
+    } as const
     const woken: string[] = []
     for (const role of rollback.roles) {
       const roleDef = getRole(role)
       const member = findMember(current, role)
       if (roleDef === undefined || member?.sessionId === undefined || member.sessionId === '') continue
+      // Historical lessons of THIS role: the rework order must repeat the past
+      // mistakes the ledger remembers, not just this round's gate detail.
+      const roleLessons = selectLessonsForRole(lessonLedger, role, undefined, LESSON_PROMPT_LIMIT)
+      const focus: MemberDispatchFocus = {
+        ...baseFocus,
+        ...(roleLessons.length === 0 ? {} : { lessons: roleLessons }),
+      }
       const send = await dispatchToMember(call.plugin, call.caller, roleDef, current, call.signal, {
         focus,
         rework: true,
         mode: 'steer',
         now: () => call.store.now(),
+        lessons: lessonLedger,
       })
       if (!send.ok) continue
       woken.push(role)
@@ -332,6 +347,15 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
   const rollback = value.rollback
   const wokenRoles = value.woken
   const nextStageDef = action === 'advance' ? getPipeline(state.pipeline)[stageIndex(state.pipeline, def.id) + 1] : undefined
+
+  // Evolution ledger: a rejected gate becomes durable lessons for the responsible
+  // roles; a passed gate resolves this factory/stage's open lessons. Every failure
+  // here is reported and swallowed — the verdict above must never be affected.
+  const evolution = await recordGateEvolution(call, state, def, action, rollback, corrective, detail, gateOk)
+  const evolutionNote =
+    evolution.warning !== undefined
+      ? `[进化库] 写入失败（不影响裁决）: ${evolution.warning}`
+      : `[进化库] 已记录 ${evolution.recorded} 条教训 / 已标记 ${evolution.resolved} 条已解决`
 
   // Mailbox: the corrective list goes to every responsible role of the target
   // stage; the captain's own inbox gets the audit line.
@@ -365,7 +389,7 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
   await captainNote(
     call,
     factoryId,
-    `[门禁裁决] ${def.name}(${def.id}) → ${action}；第 ${round}/${def.maxRounds} 轮；${detail}`,
+    `[门禁裁决] ${def.name}(${def.id}) → ${action}；第 ${round}/${def.maxRounds} 轮；${detail}\n${evolutionNote}`,
     action === 'reject' ? 'reject' : 'system',
     { stage: def.id, round },
   )
@@ -374,6 +398,18 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
   const registered = await registerGateArtifacts(call, state, def, rollback?.roles[0] ?? def.roles[0] ?? 'captain')
 
   const notes: string[] = []
+  if (evolution.recorded > 0) {
+    notes.push(
+      `已记录 ${evolution.recorded} 条教训到进化库（工厂 ${factoryId}）`
+        + '—— 返工单与后续任务的成员简报会自动带上这些历史教训。',
+    )
+  }
+  if (evolution.resolved > 0) {
+    notes.push(`已标记 ${evolution.resolved} 条历史教训为已解决（工厂 ${factoryId} / 阶段 ${def.id}）。`)
+  }
+  if (evolution.warning !== undefined) {
+    notes.push(`教训库写入失败（已忽略，不影响门禁裁决）: ${evolution.warning}`)
+  }
   if (rec.status === 'passed' && runnerOutput !== undefined) {
     notes.push('该阶段此前已 passed：本次按当前工件重新核验，结论覆盖上一次。')
   }
@@ -460,6 +496,93 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
             : action === 'reject'
               ? `等 ${notified.map(roleTitle).join('、') || '责任角色'} 按整改清单返工并 factory_report，然后重新 factory_gate。`
               : '把门禁原话、整改清单与轮次用尽的事实报给用户，等人工决定（放宽范围 / 手工修复 / 终止）。',
+  }
+}
+/* ------------------------------------------- evolution ledger (lessons) */
+/**
+ * What one gate adjudication wrote to the workspace evolution ledger.
+ *
+ * `warning` is only set when the ledger itself failed. That is deliberately a
+ * *note*, not an error: the gate verdict was already persisted and delivered, so
+ * a broken lesson ledger must not turn a correct rejection into a crash.
+ */
+interface GateEvolutionReport {
+  readonly recorded: number
+  readonly resolved: number
+  readonly warning?: string
+}
+/**
+ * Turns one gate verdict into durable lessons (reject) or resolution stamps (pass).
+ *
+ * - **reject / escalate**: the corrective list (or, when there is none, the gate's
+ *   own verdict line) is recorded once per responsible role — `rollback.roles`
+ *   when the rollback resolved staffing, else the stage's declared roles. Each
+ *   record carries the stage, `stageName`, `gateType`, `factoryId` and
+ *   `taskType`; a `dod`-typed gate is recorded as `kind: 'dod'`.
+ * - **pass** (including the humanApproval `await_approval` verdict): every open
+ *   lesson of the SAME factory + stage (+ that stage's responsible roles) is
+ *   stamped `resolvedAt`. Scoped on purpose — see `EvolutionStore.resolve`.
+ *
+ * Never throws: any ledger failure is logged and reported in `warning`.
+ */
+async function recordGateEvolution(
+  call: ToolCallContext,
+  state: FactoryState,
+  def: StageDef,
+  action: GateAction,
+  rollback: RollbackReport | undefined,
+  corrective: readonly string[],
+  detail: string,
+  gateOk: boolean,
+): Promise<GateEvolutionReport> {
+  try {
+    if (gateOk) {
+      const stageDef = getStage(state.pipeline, def.id) ?? def
+      const staffing = resolveStageRoles(stageDef, state.members.map((member) => member.role))
+      const roles = [...new Set((staffing.assigned.length > 0 ? staffing.assigned : stageDef.roles).map(canonicalRoleId))]
+      if (roles.length === 0) return { recorded: 0, resolved: 0 }
+      const resolved = await call.store.evolution.resolve({
+        factoryId: state.id,
+        stage: def.id,
+        roles,
+        at: call.store.now(),
+      })
+      return { recorded: 0, resolved }
+    }
+    if (action !== 'reject' && action !== 'escalate') return { recorded: 0, resolved: 0 }
+
+    const target = rollback?.target ?? def.id
+    const targetDef = getStage(state.pipeline, target) ?? def
+    const roleSource = rollback !== undefined && rollback.roles.length > 0 ? rollback.roles : [...def.roles]
+    const roles = [...new Set(roleSource.map(canonicalRoleId))]
+    if (roles.length === 0) return { recorded: 0, resolved: 0 }
+    const gateType = def.gate.type
+    const kind: LessonKind = gateType === 'dod' ? 'dod' : 'gate'
+    const texts = (corrective.length > 0 ? corrective : [detail])
+      .map((text) => String(text).trim())
+      .filter((text) => text !== '')
+    if (texts.length === 0) return { recorded: 0, resolved: 0 }
+
+    const report = await call.store.evolution.record(
+      roles.flatMap((role) =>
+        texts.map((text) => ({
+          role,
+          stage: target,
+          stageName: targetDef.name,
+          gateType,
+          kind,
+          text,
+          detail,
+          factoryId: state.id,
+          taskType: state.taskType,
+        })),
+      ),
+    )
+    return { recorded: report.added + report.updated, resolved: 0 }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    logLine(call.plugin, 'warn', `进化教训库记录失败（已忽略，不影响门禁裁决）: ${message}`)
+    return { recorded: 0, resolved: 0, warning: message }
   }
 }
 /* ------------------------------------------- security re-evaluation (H4) */

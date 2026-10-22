@@ -205,6 +205,80 @@ export interface DodState {
   readonly evidence?: string
 }
 
+/* ------------------------------------------------------------- evolution */
+
+/**
+ * Where a lesson came from.
+ *
+ * - `gate` — a stage gate rejected the work (the corrective list is the lesson)
+ * - `dod`  — the final Definition-of-Done audit failed an item
+ */
+export type LessonKind = 'gate' | 'dod'
+
+/**
+ * One durable, cross-factory lesson learned in a workspace.
+ *
+ * The ledger is the plugin's *evolution* memory: a mistake that cost a rework
+ * round or failed a DoD item is recorded once, deduplicated by its normalised
+ * text, and then injected into the briefs/dispatches of later factories so the
+ * same mistake is not repeated. It is deliberately factory-agnostic: `factoryId`
+ * records where it was last seen, not who may read it.
+ */
+export interface LessonRecord {
+  /** Stable id (hash of the signature) so a repeat updates instead of duplicating. */
+  readonly id: string
+  /** Canonical role id the lesson is addressed to (the role that owns the fix). */
+  readonly role: string
+  /** Stage id the mistake happened in. */
+  readonly stage: string
+  /** Human-facing stage name, captured at record time (templates may change). */
+  readonly stageName?: string
+  /** Gate type (`checklist` / `keyword` / `script` / `composite` / `dod`) or `dod`. */
+  readonly gateType: string
+  readonly kind: LessonKind
+  /** The actionable lesson: what went wrong and what to do instead. */
+  readonly text: string
+  /** The gate's own verdict line, quoted for auditability. */
+  readonly detail?: string
+  /** How many times this exact lesson has been seen. Recurrence is the loud signal. */
+  readonly count: number
+  readonly firstAt: number
+  readonly lastAt: number
+  /** Set when a later round for the same factory/stage/role passed the gate. */
+  readonly resolvedAt?: number
+  /** The factory where the lesson was last seen (`` undefined `` for legacy rows). */
+  readonly factoryId?: string
+  /** Task family the factory was routed to, so lessons can be prioritised by context. */
+  readonly taskType?: string
+}
+
+/** Runtime whitelist for {@link LessonKind}. See {@link MEMBER_STATUSES}. */
+export const LESSON_KINDS = ['gate', 'dod'] as const satisfies readonly LessonKind[]
+
+/** Roll-up of the workspace's evolution ledger. */
+export interface EvolutionStats {
+  /** Distinct lessons kept (capped by the store). */
+  readonly total: number
+  /** Lessons seen more than once — the ones that keep costing rework. */
+  readonly recurring: number
+  /** Lessons a later round in the same factory resolved. */
+  readonly resolved: number
+  /** Newest `lastAt`, or absent when the ledger is empty. */
+  readonly lastAt?: number
+}
+
+/**
+ * The cockpit's read-only evolution projection.
+ *
+ * `lessons` is filtered to the factory's own roster and recent high-frequency
+ * mistakes, newest/hottest first — never the whole ledger, because the panel is
+ * a focus surface, not an archive.
+ */
+export interface EvolutionView {
+  readonly stats: EvolutionStats
+  readonly lessons: readonly LessonRecord[]
+}
+
 /* ----------------------------------------------------------------- state */
 
 /** Factory lifecycle. `staged` never has spawned members. */
@@ -589,6 +663,7 @@ type _GateTypesAreExhaustive = AssertNever<Exclude<GateType, (typeof GATE_TYPES)
 type _DodStatusesAreExhaustive = AssertNever<Exclude<DodStatus, (typeof DOD_STATUSES)[number]>>
 type _MessageKindsAreExhaustive = AssertNever<Exclude<MessageKind, (typeof MESSAGE_KINDS)[number]>>
 type _SecuritySignalSourcesAreExhaustive = AssertNever<Exclude<SecuritySignalSource, (typeof SECURITY_SIGNAL_SOURCES)[number]>>
+type _LessonKindsAreExhaustive = AssertNever<Exclude<LessonKind, (typeof LESSON_KINDS)[number]>>
 
 /**
  * One reason this factory is not green, with the single step that clears it.
@@ -639,6 +714,13 @@ export interface FactorySnapshot {
    * missed is the notification.
    */
   readonly alerts: readonly SnapshotAlert[]
+  /**
+   * The workspace's evolution memory, projected for this factory.
+   *
+   * Optional so a snapshot written by an older plugin (or a sparse fixture)
+   * still parses: absent means "no ledger read", not "no lessons ever".
+   */
+  readonly evolution?: EvolutionView
   readonly createdAt: number
   readonly updatedAt: number
 }

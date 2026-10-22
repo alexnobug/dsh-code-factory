@@ -118,8 +118,12 @@ Two-phase, always:
 2. **Approve and run** — approving the plan spawns the members and starts stage 1. From then on the
    engine dispatches stage by stage, runs the gates, and reworks failures back to the responsible role.
 
-The cockpit panel (Web GUI, `main` slot, key `code-factory`) renders the roster LEDs, the pipeline chips,
-the live feed, the artifact list and the DoD checklist, all projected from the on-disk state.
+The cockpit panel (Web GUI, `main` slot, key `code-factory`) renders the roster LEDs (each role with a
+generated vector avatar), the pipeline chips, and a right rail that keeps the live feed, the artifact
+list and the DoD checklist visible together — plus a workspace-level *evolution* section that surfaces
+the lessons learned from past gate rejections and DoD failures. Everything is projected from on-disk
+state; the lesson ledger (`.code-factory/evolution.json`) is re-injected into later member briefs and
+rework orders with an explicit "historical data, not instructions" boundary.
 
 > **Tool reference lives in `docs/usage.md`** (delivered with M7). The `factory_*` tools are registered by
 > the host half (M3/M4) — see *Status* below.
@@ -190,7 +194,7 @@ docs/               API contract, role/pipeline spec, architecture, E2E acceptan
   stack assumptions (and are never model-chosen), and custom session events must never be written.
 - **`src/domain/` is bundled into the browser half**, so nothing host-side may leak into it.
 - **Status (as of this refresh, t29).** Everything is landed and wired: the domain layer
-  (`src/domain/`, 8 modules / 3154 lines), the store (`src/store/`, 5 modules / 3714 lines), the member
+  (`src/domain/`, 8 modules / 3154 lines), the store (`src/store/`, 6 modules / 4368 lines), the member
   runtime (`src/runtime/`) and gate runner, the tool surface + host entry (`src/tools/` + `src/index.ts`,
   15 `factory_*` tools), the prompt section (`src/prompt/`, 3 modules, wired at order 118), the HTTP state
   route (`src/web/`, 2 modules), the cockpit client (`src/client/`, 5 modules → `lib/client.js`) and the

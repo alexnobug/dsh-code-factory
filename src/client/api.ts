@@ -38,6 +38,7 @@ import {
   DOD_STATUSES,
   FACTORY_PHASES,
   GATE_TYPES,
+  LESSON_KINDS,
   MEMBER_STATUSES,
   MESSAGE_KINDS,
   STAGE_STATUSES,
@@ -49,10 +50,13 @@ import type {
   ArtifactRecord,
   DodState,
   DodStatus,
+  EvolutionStats,
+  EvolutionView,
   FactoryMessage,
   FactoryPhase,
   FactorySnapshot,
   GateType,
+  LessonRecord,
   MemberStatus,
   MessageKind,
   SnapshotAlert,
@@ -185,6 +189,20 @@ function asString(value: unknown): string | undefined {
 
 function asNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+/**
+ * Accept a rendered counter: a whole, non-negative number.
+ *
+ * Counters are printed directly ("总教训 -1" / "×0.5" would be nonsense), so a
+ * finite number is not enough — a fractional or negative one is a shape we do
+ * not understand and is treated as unreadable rather than coerced.
+ *
+ * @param value - untrusted wire value.
+ * @returns the value when it is a non-negative integer, else `undefined`.
+ */
+function asCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined
 }
 
 function asArray(value: unknown): readonly unknown[] | undefined {
@@ -399,10 +417,98 @@ function normalizeList<T>(value: unknown, item: (raw: unknown) => T | undefined)
 }
 
 /**
+ * Validate one payload entry as an evolution lesson.
+ *
+ * The ledger is a durable file written by hosts of different plugin versions,
+ * so a row lacking its identity (`id` / `role` / `stage` / `text`) is dropped:
+ * it cannot name a role, a stage, or the action to take, so showing it would
+ * be a card that says nothing. Optional audit fields are kept only when the
+ * wire value is readable — never written back as an explicit `undefined`.
+ *
+ * @param raw - decoded JSON value of unknown provenance.
+ * @returns the normalized lesson, or `undefined` when the shape is wrong.
+ */
+function normalizeLesson(raw: unknown): LessonRecord | undefined {
+  if (!isRecord(raw)) return undefined
+  const id = asString(raw.id)
+  const role = asString(raw.role)
+  const stage = asString(raw.stage)
+  const text = asString(raw.text)
+  if (id === undefined || role === undefined || stage === undefined || text === undefined) return undefined
+  const lesson: LessonRecord = {
+    id,
+    role,
+    stage,
+    gateType: asString(raw.gateType) ?? '',
+    kind: knownOf(LESSON_KINDS, raw.kind) ?? 'gate',
+    text,
+    count: asNumber(raw.count) ?? 1,
+    firstAt: asNumber(raw.firstAt) ?? 0,
+    lastAt: asNumber(raw.lastAt) ?? 0,
+  }
+  const stageName = asString(raw.stageName)
+  const detail = asString(raw.detail)
+  const resolvedAt = asNumber(raw.resolvedAt)
+  const factoryId = asString(raw.factoryId)
+  const taskType = asString(raw.taskType)
+  return {
+    ...lesson,
+    ...(stageName === undefined ? {} : { stageName }),
+    ...(detail === undefined ? {} : { detail }),
+    ...(resolvedAt === undefined ? {} : { resolvedAt }),
+    ...(factoryId === undefined ? {} : { factoryId }),
+    ...(taskType === undefined ? {} : { taskType }),
+  }
+}
+
+/**
+ * Validate the evolution roll-up counters.
+ *
+ * The three counters are the only reason the section exists without lessons;
+ * a payload missing any of them — or carrying a negative/fractional one — is a
+ * shape we do not know how to render, so the whole projection is rejected (and
+ * the section omitted) rather than shown as zeroes that would read as "nothing
+ * was ever learned", or as a literal "-1 lessons".
+ *
+ * @param raw - decoded JSON value of unknown provenance.
+ * @returns the normalized stats, or `undefined` when the shape is wrong.
+ */
+function normalizeEvolutionStats(raw: unknown): EvolutionStats | undefined {
+  if (!isRecord(raw)) return undefined
+  const total = asCount(raw.total)
+  const recurring = asCount(raw.recurring)
+  const resolved = asCount(raw.resolved)
+  if (total === undefined || recurring === undefined || resolved === undefined) return undefined
+  const lastAt = asNumber(raw.lastAt)
+  return lastAt === undefined ? { total, recurring, resolved } : { total, recurring, resolved, lastAt }
+}
+
+/**
+ * Defensively parse the cockpit's read-only evolution projection.
+ *
+ * `evolution` is optional on the wire (an older host omits it entirely), and a
+ * malformed one must never blank the cockpit: anything unreadable becomes
+ * `undefined`, which the panel renders as "no evolution section" while the
+ * three columns keep working.
+ *
+ * @param raw - decoded JSON value of unknown provenance.
+ * @returns the normalized projection, or `undefined` when the shape is wrong.
+ */
+export function normalizeEvolution(raw: unknown): EvolutionView | undefined {
+  if (!isRecord(raw)) return undefined
+  const stats = normalizeEvolutionStats(raw.stats)
+  const lessons = asArray(raw.lessons)
+  if (stats === undefined || lessons === undefined) return undefined
+  return { stats, lessons: normalizeList(lessons, normalizeLesson) }
+}
+
+/**
  * Validate one payload entry as a factory snapshot.
  *
  * Strict on identity and phase (`id`, `phase`), lenient on the collections:
- * a single malformed member row must not blank the whole cockpit.
+ * a single malformed member row must not blank the whole cockpit. The optional
+ * `evolution` projection follows the same rule — unreadable becomes absent
+ * ({@link normalizeEvolution}), never a thrown poll or a blank panel.
  *
  * @param value - decoded JSON value of unknown provenance.
  * @returns the normalized snapshot, or `undefined` when the shape is wrong.
@@ -431,9 +537,15 @@ export function normalizeSnapshot(value: unknown): FactorySnapshot | undefined {
     updatedAt: asNumber(value.updatedAt) ?? createdAt,
   }
   const planReviewState = asString(value.planReviewState)
-  return planReviewState === 'awaiting_review' || planReviewState === 'awaiting_feedback'
-    ? { ...snapshot, planReviewState }
-    : snapshot
+  let result: FactorySnapshot = snapshot
+  if (planReviewState === 'awaiting_review' || planReviewState === 'awaiting_feedback') {
+    result = { ...result, planReviewState }
+  }
+  // Absent means "the host did not project the ledger", which is exactly the
+  // optional contract; only a readable projection earns a section in the panel.
+  const evolution = normalizeEvolution(value.evolution)
+  if (evolution !== undefined) result = { ...result, evolution }
+  return result
 }
 
 /**
@@ -514,6 +626,25 @@ export function normalizeFactories(value: unknown): readonly FactorySnapshot[] {
 /** Newest first, by the timestamp the header shows for each factory. */
 function sortNewestFirst(list: readonly FactorySnapshot[]): readonly FactorySnapshot[] {
   return [...list].sort((left, right) => (right.updatedAt || right.createdAt) - (left.updatedAt || left.createdAt))
+}
+
+/**
+ * Identity of the evolution projection for the poll's "nothing moved" check.
+ *
+ * `updatedAt` belongs to the factory record, but the lesson ledger is
+ * workspace-scoped: a lesson recorded (or resolved) while another factory runs
+ * changes what this panel projects without touching this factory's
+ * `updatedAt`. Folding the roll-up into the comparison keeps the evolution
+ * section live without dropping the last-known-good snapshot every tick.
+ *
+ * @param snapshot - the snapshot last accepted, when there is one.
+ * @returns a string that changes exactly when the projection's summary moves.
+ */
+function evolutionSignature(snapshot: FactorySnapshot | undefined): string {
+  const evolution = snapshot?.evolution
+  if (!evolution) return '—'
+  const { total, recurring, resolved, lastAt } = evolution.stats
+  return `${total}/${recurring}/${resolved}/${lastAt ?? 0}/${evolution.lessons.length}`
 }
 
 /* ------------------------------------------------------------ poll scope */
@@ -651,6 +782,7 @@ function mergeSuccess(previous: InternalState, read: ReadResult, at: number): In
     previous.complete === complete &&
     previous.snapshot?.id === snapshot?.id &&
     previous.snapshot?.updatedAt === snapshot?.updatedAt &&
+    evolutionSignature(previous.snapshot) === evolutionSignature(snapshot) &&
     previous.factories.length === factories.length
   return unchanged ? previous : reset
 }

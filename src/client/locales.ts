@@ -135,9 +135,22 @@ export const zh = {
   'pipeline.gate.unknownHint': '该阶段的门禁类型无法解析：流水线模板已缺失，也没有最后一次门禁记录',
 
   /* ---------------------------------------------------------------- tabs */
+  // The right column no longer switches tabs; these two keys stay so a stale
+  // registration or an outside consumer keeps compiling. The panel itself uses
+  // the always-on `section.*` titles below.
   'tabs.feed': '实时动态',
   'tabs.artifacts': '工件 {count}',
   'tabs.dod': 'DoD 验收',
+
+  /* ------------------------------------------------- right column sections */
+  'section.feed': '实时动态',
+  'section.feedNote': '{count} 条',
+  'section.artifacts': '工件',
+  'section.artifactsNote': '{count} 件',
+  'section.dod': 'DoD 验收',
+  'section.dodNote': '{passed}/{total} 通过',
+  'section.evolution': '进化 · 跨任务教训',
+  'section.evolutionNote': '{count} 条',
 
   /* ---------------------------------------------------------------- feed */
   'feed.empty.title': '等待第一条工厂事件',
@@ -169,6 +182,19 @@ export const zh = {
   'dod.itemFail': '未通过',
   'dod.itemSkip': '未触发',
   'dod.evidence': '证据',
+
+  /* ----------------------------------------------------------- evolution */
+  'evolution.stat.total': '总教训 {count}',
+  'evolution.stat.recurring': '反复出现 {count}',
+  'evolution.stat.resolved': '已解决 {count}',
+  'evolution.count': '×{count}',
+  'evolution.countHint': '同一教训已出现 {count} 次',
+  'evolution.resolved': '已解决',
+  'evolution.empty': '还没有教训记录',
+  'evolution.emptyBody': '门禁打回与 DoD 未通过会沉淀为跨任务教训，派发给后续任务时自动带上',
+  'evolution.emptyFiltered': '本工厂暂无相关教训（工作区共 {total} 条）',
+  'evolution.emptyFilteredBody': '工作区已有教训，但暂无与本厂角色/阶段匹配的条目；后续任务仍会带上这些经验',
+  'evolution.more': '还有 {count} 条',
 
   /* --------------------------------------------------------- empty states */
   'empty.title': '暂无工厂任务',
@@ -326,6 +352,15 @@ export const en: Record<CodeFactoryLocaleKey, string> = {
   'tabs.artifacts': 'Artifacts {count}',
   'tabs.dod': 'DoD',
 
+  'section.feed': 'Live feed',
+  'section.feedNote': '{count} events',
+  'section.artifacts': 'Artifacts',
+  'section.artifactsNote': '{count} files',
+  'section.dod': 'DoD checks',
+  'section.dodNote': '{passed}/{total} passed',
+  'section.evolution': 'Evolution · cross-task lessons',
+  'section.evolutionNote': '{count} lessons',
+
   'feed.empty.title': 'Waiting for the first factory event',
   'feed.empty.body': 'Once factory_plan stages a factory, collaboration events land here live',
   'feed.round': 'R{round}',
@@ -353,6 +388,18 @@ export const en: Record<CodeFactoryLocaleKey, string> = {
   'dod.itemFail': 'fail',
   'dod.itemSkip': 'n/a',
   'dod.evidence': 'Evidence',
+
+  'evolution.stat.total': 'Total {count}',
+  'evolution.stat.recurring': 'Recurring {count}',
+  'evolution.stat.resolved': 'Resolved {count}',
+  'evolution.count': '×{count}',
+  'evolution.countHint': 'Seen {count} times',
+  'evolution.resolved': 'resolved',
+  'evolution.empty': 'No lessons recorded yet',
+  'evolution.emptyBody': 'Gate rejections and failed DoD checks become cross-task lessons, injected into later dispatches automatically',
+  'evolution.emptyFiltered': 'No lessons match this factory yet ({total} in the workspace)',
+  'evolution.emptyFilteredBody': "The workspace has lessons, but none apply to this factory's roles or stages yet; later tasks still carry them",
+  'evolution.more': '{count} more',
 
   'empty.title': 'No factory yet',
   'empty.body': 'Ask the captain to call factory_plan in chat and the staged plan shows up here',

@@ -43,6 +43,7 @@ import type { Context } from '@deepseek-ai/cordis'
 
 import type { FactorySnapshot, FactoryState } from '../shared/types.js'
 import { FactoryStore, isFactoryState, isSafeFactoryId, type FactorySummary } from '../store/store.js'
+import { evolutionStats } from '../store/evolution.js'
 import { buildFactoryIndex, buildFactorySnapshot, DEFAULT_FEED_LIMIT, type FactoryIndexEntry } from './snapshot.js'
 
 /* ------------------------------------------------------------------ route */
@@ -351,11 +352,26 @@ export function registerFactoryStateRoute(ctx: Context, options: FactoryStateRou
 
   /** Full snapshot for an existing record, including its side files. */
   const snapshotOf = async (store: FactoryStore, state: FactoryState): Promise<FactorySnapshot> => {
-    const [artifacts, feed] = await Promise.all([
+    const [artifacts, feed, evolution] = await Promise.all([
       store.listArtifacts(state.id),
       store.readAllMessages(state.id, { limit: feedLimit }),
+      // Read the WHOLE ledger, not a pre-capped view: `buildFactorySnapshot`
+      // filters by this factory's roster + recurring mistakes and keeps 12, and a
+      // view capped here would let unrelated lessons evict the relevant ones
+      // before the filter ever runs. Any failure (unreadable/corrupt file)
+      // degrades to `undefined`, so the cockpit still renders the factory instead
+      // of answering 500 for a side file.
+      callQuietly(async () => {
+        const lessons = await store.evolution.read()
+        return { stats: evolutionStats(lessons), lessons }
+      }),
     ])
-    const snapshot = buildFactorySnapshot(state, { artifacts, feed, feedLimit })
+    const snapshot = buildFactorySnapshot(state, {
+      artifacts,
+      feed,
+      feedLimit,
+      ...(evolution === undefined ? {} : { evolution }),
+    })
     reportNewAlerts(snapshot)
     return snapshot
   }

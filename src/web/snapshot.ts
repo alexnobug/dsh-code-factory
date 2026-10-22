@@ -35,6 +35,7 @@
 
 import type {
   ArtifactRecord,
+  EvolutionView,
   FactoryMessage,
   FactoryPhase,
   FactorySnapshot,
@@ -46,14 +47,18 @@ import type {
 } from '../shared/types.js'
 import { UNKNOWN_GATE_TYPE } from '../shared/types.js'
 import { getStage } from '../domain/pipeline.js'
-import { getRole } from '../domain/roles.js'
+import { canonicalRoleId, getRole } from '../domain/roles.js'
 import { deriveAlerts } from '../domain/alerts.js'
+import { selectEvolutionLessons } from '../store/evolution.js'
 
 /** Default size of the projected message feed. */
 export const DEFAULT_FEED_LIMIT = 50
 
 /** Hard ceiling for `feedLimit`, so a bad config can never make the poll heavy. */
 export const MAX_FEED_LIMIT = 500
+
+/** Max lessons the cockpit evolution panel receives (the full ledger stays on disk). */
+export const EVOLUTION_SNAPSHOT_LIMIT = 12
 
 /** The side files the route reads and this module folds in. */
 export interface SnapshotSources {
@@ -63,6 +68,12 @@ export interface SnapshotSources {
   readonly feed?: readonly FactoryMessage[]
   /** How many of the newest messages to keep. Defaults to {@link DEFAULT_FEED_LIMIT}. */
   readonly feedLimit?: number
+  /**
+   * The workspace evolution ledger. **Absent means "no ledger read"** — the
+   * snapshot then omits `evolution` instead of fabricating an empty view (the
+   * client distinguishes "not read" from "no lessons ever").
+   */
+  readonly evolution?: EvolutionView
 }
 
 /**
@@ -102,7 +113,7 @@ export interface FactoryIndexSource {
  * @returns the snapshot the panel polls for.
  */
 export function buildFactorySnapshot(state: FactoryState, sources: SnapshotSources = {}): FactorySnapshot {
-  const snapshot: FactorySnapshot = {
+  let snapshot: FactorySnapshot = {
     id: state.id,
     name: state.name,
     brief: state.brief,
@@ -125,9 +136,25 @@ export function buildFactorySnapshot(state: FactoryState, sources: SnapshotSourc
     createdAt: state.createdAt,
     updatedAt: state.updatedAt,
   }
-  return state.planReviewState === undefined
-    ? snapshot
-    : { ...snapshot, planReviewState: state.planReviewState }
+  if (state.planReviewState !== undefined) {
+    snapshot = { ...snapshot, planReviewState: state.planReviewState }
+  }
+  if (sources.evolution !== undefined) {
+    // The ledger is workspace-wide; the panel only receives the lessons that are
+    // relevant HERE (this roster's roles + globally recurring mistakes). `stats`
+    // stays the full-ledger roll-up so the panel can say "N in the workspace".
+    snapshot = {
+      ...snapshot,
+      evolution: {
+        stats: sources.evolution.stats,
+        lessons: selectEvolutionLessons(sources.evolution.lessons, {
+          roles: state.members.map((member) => canonicalRoleId(member.role)),
+          limit: EVOLUTION_SNAPSHOT_LIMIT,
+        }),
+      },
+    }
+  }
+  return snapshot
 }
 
 /**

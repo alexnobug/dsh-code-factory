@@ -72,7 +72,7 @@ import { FACTORY_CSS } from './styles.js'
  * dictionaries — are what a headless check can assert against without a live
  * host. They cost nothing in the bundle: every one of them is already in it.
  */
-export { FactoryCockpit, FactoryCockpitBody, FactoryCockpitHeader, FactorySidebarEntry, FactoryTurnCard, cockpitPollTarget } from './FactoryCockpit.js'
+export { FactoryCockpit, FactoryCockpitBody, FactoryCockpitHeader, FactorySidebarEntry, FactoryTurnCard, RoleAvatar, cockpitPollTarget } from './FactoryCockpit.js'
 export type {
   FactoryCockpitBodyProps,
   FactoryCockpitHeaderProps,
@@ -90,6 +90,7 @@ export {
   factoryStateUrl,
   isFullSnapshot,
   namesFactory,
+  normalizeEvolution,
   normalizeFactories,
   normalizePayload,
   normalizeSnapshot,

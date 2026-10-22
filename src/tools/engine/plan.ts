@@ -17,9 +17,10 @@ import { getPipeline } from '../../domain/pipeline.js'
 import { DEFAULT_DEV_ROLE, normaliseRoster, sanitizeCap, teamFloor, trimToCap, assembleTeam, requiredRolesFor, securitySignal } from '../../domain/router.js'
 import { EXTRA_ROLES, ROLE_IDS, canonicalRoleId, isRoleId, SECURITY_ROLE_ID, TRIAD_BASE_ROLES, isDevRoleId, roleTitle } from '../../domain/roles.js'
 import { TASK_TYPE_IDS, getTaskType } from '../../domain/task-types.js'
-import { FactoryToolError, loadFactory, requireCaptainOf, requireFactoryId } from '../context.js'
+import { FactoryToolError, loadFactory, readEvolutionLessons, requireCaptainOf, requireFactoryId } from '../context.js'
 import type { ToolCallContext } from '../context.js'
 
+import { evolutionStats } from '../../store/evolution.js'
 import { optional, required, roleRow, freshStageRecords, freshMemberRecords, planPath, captainNote } from './plumbing.js'
 import type { PlanRoleRow } from './plumbing.js'
 
@@ -308,6 +309,23 @@ function projectPlan(
       '把任务类型、每个角色的职责与工件边界、阶段顺序与门禁（含 failGoto / maxRounds）呈现给用户，然后结束本轮等批准。',
   }
 }
+/**
+ * One planning note about the workspace's accumulated lessons.
+ *
+ * The plan is where the user decides whether to spend the effort; telling them
+ * "this workspace already recorded N mistakes of this kind" at that point is the
+ * cheapest possible moment to avoid repeating them. The ledger is only read —
+ * planning must never write lessons.
+ */
+async function evolutionPlanNotes(call: ToolCallContext): Promise<string[]> {
+  const lessons = await readEvolutionLessons(call)
+  if (lessons.length === 0) return []
+  const stats = evolutionStats(lessons)
+  return [
+    `进化库: 本工作区已有 ${stats.total} 条历史教训（其中 ${stats.recurring} 条反复出现、`
+      + `${stats.resolved} 条已解决）；批准后成员简报与返工单会自动带上本角色的历史教训。`,
+  ]
+}
 /** Finds an identical staged plan already owned by this captain (idempotency). */
 async function findIdenticalStagedPlan(
   call: ToolCallContext,
@@ -347,6 +365,7 @@ export async function planFactory(call: ToolCallContext, input: PlanFactoryInput
 
   const existing = await findIdenticalStagedPlan(call, brief, decision)
   const notes: string[] = []
+  notes.push(...(await evolutionPlanNotes(call)))
   if (existing !== undefined) {
     notes.push(`检测到完全相同的 staged 计划 ${existing.id}，直接复用（幂等）；如需修改请用 factory_edit_plan。`)
     return projectPlan(
@@ -501,12 +520,13 @@ export async function editFactoryPlan(call: ToolCallContext, input: EditPlanInpu
       + `编制: ${decision.team.map(roleTitle).join('、')}\n流水线: ${edited.pipeline}（${edited.stages.length} 阶段）\n${decision.reasons.join('\n')}`,
   )
 
+  const evolutionNotes = await evolutionPlanNotes(call)
   return {
     ...projectPlan(
       call,
       edited,
       { maxMembers: cap, reasons: decision.reasons, trimmed: decision.trimmed, trimmedRequired: decision.trimmedRequired, overCap: decision.overCap },
-      { reusedPlan: false, notes: ['修订后仍处于 awaiting_review：必须重新等待用户批准，再调用 factory_approve。'] },
+      { reusedPlan: false, notes: ['修订后仍处于 awaiting_review：必须重新等待用户批准，再调用 factory_approve。', ...evolutionNotes] },
     ),
     changedFields,
     editedAt: edited.updatedAt,

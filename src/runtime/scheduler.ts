@@ -96,6 +96,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {
   DispatchAttempt,
   FactoryState,
+  LessonRecord,
   MemberState,
   MemberStatus,
   RoleDef,
@@ -106,7 +107,8 @@ import { getPipeline, getStage, isFinalStage, resolveStageRoles } from '../domai
 import type { StageStaffing } from '../domain/pipeline.js'
 import { canonicalRoleId, getRole, roleTitle } from '../domain/roles.js'
 import type { MemberDispatchFocus, MemberReworkInstruction } from '../prompt/member-brief.js'
-import { renderMemberBrief } from '../prompt/member-brief.js'
+import { LESSON_PROMPT_LIMIT, renderMemberBrief } from '../prompt/member-brief.js'
+import { selectLessonsForRole } from '../store/evolution.js'
 import { transitionMember, transitionStage } from '../store/state.js'
 import { isUnresumableDeliveryError } from './compat.js'
 import type { MemberSpawnOptions, MemberSpawnResult } from './members.js'
@@ -833,6 +835,15 @@ export interface ApplyDispatchOptions {
   /** Artifacts upstream stages produced (rendered into the dispatch). */
   readonly upstreamArtifacts?: readonly string[]
   /**
+   * The workspace evolution ledger, read **once** by the engine before dispatch.
+   *
+   * Each dispatched role gets its own selected slice
+   * (`selectLessonsForRole`, default 6) rendered as the 「历史教训」 block into
+   * both the spawn brief and every later dispatch/steer text. Optional so an
+   * offline planner test never has to touch the ledger.
+   */
+  readonly lessons?: readonly LessonRecord[]
+  /**
    * Replace a member's session when a delivery proves it unresumable
    * (`NOT_RESUMABLE`). Default `true`: a dead child session is the one case where
    * retrying can never work, so the recovery creates a fresh one and records the
@@ -840,7 +851,6 @@ export interface ApplyDispatchOptions {
    */
   readonly replaceUnresumableSession?: boolean
 }
-
 /** One executed decision. */
 export interface AppliedDispatch {
   readonly role: string
@@ -947,11 +957,16 @@ export async function applyStageDispatch(
       })
       continue
     }
+    const roleLessons =
+      options.lessons === undefined
+        ? []
+        : selectLessonsForRole(options.lessons, decision.role, undefined, LESSON_PROMPT_LIMIT)
     const focus: MemberDispatchFocus = {
       stageId: decision.stageId,
       round: decision.action === 'rework' ? (decision.rework?.round ?? plan.round) : plan.round,
       ...(decision.rework !== undefined ? { rework: decision.rework } : {}),
       ...(options.upstreamArtifacts !== undefined ? { upstreamArtifacts: options.upstreamArtifacts } : {}),
+      ...(roleLessons.length === 0 ? {} : { lessons: roleLessons }),
     }
     const spawnFor = (extra: Partial<MemberSpawnOptions> = {}): Promise<MemberSpawnResult> =>
       spawnMember(ctx, caller, role, state, options.signal, {

@@ -12,14 +12,15 @@
  * @module dsh-code-factory/tools/engine/status
  */
 
-import type { MemberState, FactoryState, StageStateRec, ArtifactRecord } from '../../shared/types.js'
+import type { MemberState, FactoryState, StageStateRec, ArtifactRecord, LessonRecord } from '../../shared/types.js'
 import { UNKNOWN_GATE_TYPE } from '../../shared/types.js'
 import { getStage } from '../../domain/pipeline.js'
 import { canonicalRoleId, roleTitle } from '../../domain/roles.js'
 import { selectDispatchStage, memberExecutorVerdict, reconcileStrandedMembers, schedulerProbes } from '../../runtime/scheduler.js'
 import type { SchedulerInputs } from '../../runtime/scheduler.js'
+import { evolutionStats } from '../../store/evolution.js'
 import { mailboxStatus } from '../../store/store.js'
-import { loadFactory, requireFactoryId } from '../context.js'
+import { loadFactory, logLine, requireFactoryId } from '../context.js'
 import type { ToolCallContext } from '../context.js'
 
 import { optional, clip, optionalCount, roleRow, planPath, ledgerFor, findMemberFactoryForCall, findCaptainFactoryForCall } from './plumbing.js'
@@ -154,6 +155,33 @@ export interface ExecutorAudit {
   readonly uncertain: StaleMemberRow[]
   readonly note: string
 }
+/** One row of the workspace evolution summary shown by `factory_status`. */
+export interface StatusLessonRow {
+  readonly id: string
+  readonly role: string
+  readonly stage: string
+  readonly gateType: string
+  readonly kind: string
+  readonly text: string
+  readonly count: number
+  readonly lastAt: number
+  readonly resolvedAt?: number
+}
+/**
+ * Read-only summary of the workspace's evolution ledger.
+ *
+ * `total` / `recurring` / `resolved` / `lastAt` roll up the **whole** workspace
+ * ledger (that is what makes a recurring mistake visible), while `lessons` is
+ * only the newest 5 rows — the full archive lives in `.code-factory/evolution.json`,
+ * the tool result is a status row, not a dump.
+ */
+export interface StatusEvolutionRow {
+  readonly total: number
+  readonly recurring: number
+  readonly resolved: number
+  readonly lastAt?: number
+  readonly lessons: StatusLessonRow[]
+}
 /** Result of {@link readFactoryStatus}. */
 export interface StatusFactoryResult {
   readonly summary: string
@@ -181,6 +209,7 @@ export interface StatusFactoryResult {
   readonly feed?: FeedRow[]
   readonly factories?: FactoryIndexRow[]
   readonly executorAudit?: ExecutorAudit
+  readonly evolution?: StatusEvolutionRow
   readonly notes: string[]
   readonly nextAction: string
 }
@@ -267,6 +296,7 @@ export async function readFactoryStatus(call: ToolCallContext, input: StatusFact
   // probe (see `explainStaleMembers`), and it is computed before `nextAction` so the
   // advice can mention a stale roster instead of dismissing it as "a busy member".
   const executorAudit = explainStaleMembers(call, state)
+  const evolution = await summarizeEvolution(call)
   if (executorAudit.stale.length > 0) {
     notes.push(
       `成员状态已过期（执行者不在场）：${executorAudit.stale.map((row) => `${roleTitle(row.role)} ${row.status}`).join('、')}`
@@ -284,7 +314,10 @@ export async function readFactoryStatus(call: ToolCallContext, input: StatusFact
     summary:
       `工厂 ${state.id}（${state.name}）phase=${state.phase} 任务类型=${state.taskType} 流水线=${state.pipeline}；`
       + `阶段 ${state.stages.filter((stage) => stage.status === 'passed').length}/${state.stages.length} passed`
-      + `（当前 ${dispatchable?.rec.id ?? '无'}）；成员 ${state.members.length}；DoD ${dodRow === undefined ? '未跑' : `${dodRow.passed}/${dodRow.total}`}。`,
+      + `（当前 ${dispatchable?.rec.id ?? '无'}）；成员 ${state.members.length}；DoD ${dodRow === undefined ? '未跑' : `${dodRow.passed}/${dodRow.total}`}`
+      + (evolution === undefined || evolution.total === 0
+        ? '。'
+        : `；进化库 ${evolution.total} 条教训（${evolution.recurring} 反复 / ${evolution.resolved} 已解决）。`),
     scope: 'factory',
     workspace: call.workspace,
     stateDir: call.config.stateDir,
@@ -323,8 +356,54 @@ export async function readFactoryStatus(call: ToolCallContext, input: StatusFact
       ...(message.stage === undefined ? {} : { stage: message.stage }),
     })),
     executorAudit,
+    ...(evolution === undefined ? {} : { evolution }),
     notes,
     nextAction: nextActionFor(state, executorAudit.stale),
+  }
+}
+
+/* ---------------------------------------------------- evolution projection */
+
+/** One recent-lesson row (text clipped: a status row is not a transcript). */
+function statusLessonRow(lesson: LessonRecord): StatusLessonRow {
+  return {
+    id: lesson.id,
+    role: lesson.role,
+    stage: lesson.stage,
+    gateType: lesson.gateType,
+    kind: lesson.kind,
+    text: clip(lesson.text, 240),
+    count: lesson.count,
+    lastAt: lesson.lastAt,
+    ...(lesson.resolvedAt === undefined ? {} : { resolvedAt: lesson.resolvedAt }),
+  }
+}
+
+/**
+ * Reads the workspace evolution ledger for the status projection.
+ *
+ * Best-effort: an unreadable ledger omits the field instead of failing a status
+ * call (the caller only asked what the factory is doing). The 5 newest lessons
+ * are ordered by `lastAt` desc, `id` asc — deterministic even at equal stamps.
+ */
+async function summarizeEvolution(call: ToolCallContext): Promise<StatusEvolutionRow | undefined> {
+  try {
+    const lessons = await call.store.evolution.read()
+    const stats = evolutionStats(lessons)
+    const recent = [...lessons]
+      .sort((left, right) => right.lastAt - left.lastAt || left.id.localeCompare(right.id))
+      .slice(0, 5)
+    return {
+      total: stats.total,
+      recurring: stats.recurring,
+      resolved: stats.resolved,
+      ...(stats.lastAt === undefined ? {} : { lastAt: stats.lastAt }),
+      lessons: recent.map(statusLessonRow),
+    }
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    logLine(call.plugin, 'warn', `读取进化教训库失败（factory_status 省略 evolution 摘要）: ${detail}`)
+    return undefined
   }
 }
 /**

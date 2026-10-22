@@ -10,6 +10,7 @@
  * <root>/<factoryId>/inbox/<key>.jsonl      one FactoryMessage per line, append-only
  * <root>/<factoryId>/artifacts.json         { version, updatedAt, artifacts: ArtifactRecord[] }
  * <root>/archive/<factoryId>/…              archived factory, byte-identical layout
+ * <root>/evolution.json                     cross-factory lesson ledger (see store/evolution.ts)
  * ```
  *
  * Every path segment is derived through `sanitizeKey()` and re-checked with a
@@ -85,6 +86,7 @@ import {
 } from './atomic.js'
 import { withFactoryLock, type FactoryLockOptions } from './lock.js'
 import { withFactoryFileLock, type FactoryFileLockOptions } from './file-lock.js'
+import { EvolutionStore } from './evolution.js'
 import {
   FACTORY_SCHEMA_VERSION_LEGACY,
   FactoryError,
@@ -563,6 +565,15 @@ export class FactoryStore {
   readonly stateDir: string
   /** Injected filesystem face. */
   readonly primitives: FilePrimitives
+  /**
+   * The workspace's cross-factory evolution ledger (`<root>/evolution.json`).
+   *
+   * Shares this store's root, filesystem face and clock, so a workspace has
+   * exactly one in-process ledger instance — the same reason there is one store
+   * instance per (workspace, stateDir) in `tools/context.ts`. The ledger is a
+   * sibling of the factory directories: its lessons outlive any one factory.
+   */
+  readonly evolution: EvolutionStore
   /** Upper bound applied to every sanitised key. */
   readonly maxKeyLength: number | undefined
 
@@ -594,6 +605,11 @@ export class FactoryStore {
     this.warningHandler = options.onWarning
     this.maxKeyLength = options.maxKeyLength
     this.fileLockOptions = options.fileLock
+    this.evolution = new EvolutionStore(this.root, {
+      primitives: this.primitives,
+      now: this.clock,
+      onWarning: (code, message) => this.reportWarning(this.warningHandler, code, message),
+    })
   }
 
   /** Current time according to the injected clock. */

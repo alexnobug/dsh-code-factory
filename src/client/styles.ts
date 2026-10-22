@@ -122,24 +122,39 @@ export const ALERT_SEVERITY_COLOR: Readonly<Record<AlertSeverity, string>> = {
 /* -------------------------------------------------- role classification */
 
 /**
- * Prototype palette, used only when the host snapshot carries no colour for a
- * role. Purely decorative: never a status signal.
+ * Decorative palette keyed by the registry's **canonical** role ids.
+ *
+ * Keys mirror `src/domain/roles.ts` exactly — the canonical twelve plus the
+ * add-on jobs — so a lesson card for a role this factory never staffed still
+ * gets that role's own colour. Two non-roster parties (`captain` / `system`)
+ * are parties the feed can name but the roster never contains; the legacy
+ * `sec_eng` spelling is kept as the one alias still found in records written
+ * before the registry renamed the security job. Purely decorative: never a
+ * status signal.
  */
 export const FALLBACK_ROLE_COLORS: Readonly<Record<string, string>> = {
+  /* The two feed-only parties. */
   captain: '#22d3ee',
   system: '#94a3b8',
+  /* The canonical twelve (src/domain/roles.ts). */
   router: '#22d3ee',
   pm: '#60a5fa',
   ui_designer: '#e879f9',
   sys_arch: '#a78bfa',
   db_arch: '#818cf8',
   api_designer: '#38bdf8',
-  sec_eng: '#fbbf24',
+  security_eng: '#fbbf24',
   fe_dev: '#34d399',
   be_dev: '#2dd4bf',
   reviewer: '#fb923c',
   qa: '#f87171',
   devops: '#94a3b8',
+  /* Add-on jobs the registry can staff on request. */
+  perf: '#a3e635',
+  po: '#f0abfc',
+  tech_writer: '#7dd3fc',
+  /* Legacy spelling of `security_eng`, still present in old lesson records. */
+  sec_eng: '#fbbf24',
 }
 
 /** Resolve a role's decorative swatch from the snapshot, falling back to the palette. */
@@ -291,8 +306,13 @@ export const FACTORY_CSS = `
 .cf-role-on{background:${TOKEN.bgLayer2};border-left-color:${TOKEN.brand}}
 .cf-role-top{display:flex;align-items:center;gap:7px}
 .cf-role-name{flex:1 1 auto;min-width:0;font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cf-role-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;padding-left:15px;font-size:9px}
-.cf-role-note{margin-top:3px;padding-left:15px;font-size:9px;color:${TOKEN.labelSecondary};overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cf-role-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;padding-left:25px;font-size:9px}
+.cf-role-state{display:inline-flex;align-items:center;gap:5px;min-width:0}
+.cf-role-note{margin-top:3px;padding-left:25px;font-size:9px;color:${TOKEN.labelSecondary};overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cf-avatar{
+  display:block;flex:none;
+  font-family:ui-monospace,SFMono-Regular,'JetBrains Mono','Cascadia Mono',Menlo,Consolas,'Noto Sans SC',monospace;
+}
 .cf-led{width:8px;height:8px;border-radius:9999px;flex:none;background:currentColor}
 .cf-led-pulse{animation:cf-led-pulse 1.5s ease-in-out infinite}
 @keyframes cf-led-pulse{
@@ -326,10 +346,8 @@ export const FACTORY_CSS = `
 /* ----------------------------------------------------------- work output */
 .cf-work{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
 .cf-work-head{flex:none;display:flex;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid ${TOKEN.borderL1}}
-.cf-work-tile{
-  width:34px;height:34px;flex:none;border-radius:4px;display:flex;align-items:center;justify-content:center;
-  font-size:10px;font-weight:700;border:1px solid;
-}
+.cf-work-avatar{flex:none;display:flex;flex-direction:column;align-items:center;gap:3px}
+.cf-work-code{font-size:8px;letter-spacing:.1em;line-height:1;white-space:nowrap}
 .cf-work-id{flex:1 1 auto;min-width:0}
 .cf-work-name{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600}
 .cf-work-duties{font-size:9px;color:${TOKEN.labelSecondary};margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -342,6 +360,7 @@ export const FACTORY_CSS = `
 }
 @keyframes cf-ev-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
 .cf-msg-meta{display:flex;align-items:center;gap:8px;font-size:8px;letter-spacing:.1em;color:${TOKEN.labelSecondary};flex-wrap:wrap}
+.cf-msg-sender{display:inline-flex;align-items:center;gap:4px;min-width:0}
 .cf-msg-body{margin-top:3px;font-size:11.5px;line-height:1.6;white-space:pre-wrap;word-break:break-word;color:${TOKEN.labelPrimary}}
 .cf-cursor::after{content:'▊';margin-left:2px;color:${TOKEN.brand};animation:cf-cursor-blink .9s steps(1) infinite}
 @keyframes cf-cursor-blink{50%{opacity:0}}
@@ -349,17 +368,38 @@ export const FACTORY_CSS = `
 .cf-meter{flex:1 1 auto;height:4px;border-radius:2px;background:${TOKEN.bgLayer2};overflow:hidden;border:1px solid ${TOKEN.borderL1}}
 .cf-meter-fill{height:100%;transition:width .5s cubic-bezier(.22,1,.36,1)}
 
-/* ------------------------------------------------------------ right tabs */
-.cf-tabs{flex:none;display:flex;border-bottom:1px solid ${TOKEN.borderL1}}
-.cf-tab{
-  flex:1 1 0;padding:9px 6px;cursor:pointer;background:none;border:0;border-bottom:2px solid transparent;
-  font-size:10px;letter-spacing:.12em;color:${TOKEN.labelSecondary};font-family:inherit;
+/* ------------------------------------------------------------ right column
+   One scroll container holds all three always-on sections. Each header sticks
+   to the top of the scrollport while its own rows scroll under it; the section
+   boundary supplies the divider so a pinned header still reads as a header. */
+.cf-right-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden}
+.cf-right-section{display:flex;flex-direction:column;min-width:0}
+.cf-right-section + .cf-right-section{border-top:1px solid ${TOKEN.borderL1}}
+.cf-right-head{
+  position:sticky;top:0;z-index:2;flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:7px 12px;background:${TOKEN.bgLayer1};border-bottom:1px solid ${TOKEN.borderL1};
 }
-.cf-tab:hover{color:${TOKEN.labelPrimary}}
-.cf-tab:focus-visible{outline:2px solid ${TOKEN.brand};outline-offset:-2px}
-.cf-tab-on{color:${TOKEN.brand};border-bottom-color:${TOKEN.brand}}
 .cf-pad{padding:10px}
-.cf-section-title{font-size:9px;letter-spacing:.18em;color:${TOKEN.labelSecondary};margin-bottom:8px}
+.cf-dod-summary{text-align:center;margin-top:12px;font-size:10px;color:${TOKEN.labelSecondary}}
+
+/* --------------------------------------------------------------- evolution */
+.cf-evo-stats{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px}
+.cf-evo-stat{
+  padding:2px 7px;border-radius:3px;border:1px solid ${TOKEN.borderL1};
+  background:${TOKEN.bgLayer2};font-size:9px;color:${TOKEN.labelSecondary};white-space:nowrap;
+}
+.cf-evo-stat-recurring{border-color:${wash(TOKEN.warn, 40)};color:${TOKEN.warn}}
+.cf-evo-stat-resolved{border-color:${wash(TOKEN.success, 40)};color:${TOKEN.success}}
+.cf-lesson-resolved{border-color:${wash(TOKEN.success, 30)}}
+.cf-lesson-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:2px;font-size:8px;color:${TOKEN.labelSecondary}}
+.cf-lesson-meta .cf-ellipsis{min-width:0;max-width:130px}
+.cf-lesson-count{color:${TOKEN.warn};font-weight:700}
+.cf-lesson-count-once{color:${TOKEN.labelSecondary};font-weight:400}
+.cf-lesson-ok{color:${TOKEN.success};border-color:${wash(TOKEN.success, 45)}}
+.cf-evo-empty{padding:10px;border:1px dashed ${TOKEN.borderL1};border-radius:4px;color:${TOKEN.labelSecondary}}
+.cf-evo-empty-title{font-size:10px;color:${TOKEN.labelPrimary};margin-bottom:3px}
+.cf-evo-empty-body{font-size:9px;line-height:1.65}
+.cf-evo-more{font-size:9px;color:${TOKEN.labelSecondary};text-align:center;margin-top:2px}
 .cf-card{
   display:flex;align-items:flex-start;gap:9px;padding:7px 9px;border-radius:4px;
   background:${TOKEN.bgLayer2};border:1px solid ${TOKEN.borderL1};margin-bottom:6px;

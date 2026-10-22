@@ -20,7 +20,7 @@ import { FactoryToolError, loadFactory, mutateFactory, requireCaptainOf, require
 import type { ToolCallContext } from '../context.js'
 
 import { optional, required, captainNote, gateRunnerFor, commandRows } from './plumbing.js'
-import { dodStateStatus, dodRows } from './dod.js'
+import { DOD_LESSON_STAGE, dodStateStatus, dodRows, recordDodLessons, resolveDodLessons } from './dod.js'
 import type { CommandRow, DodItemRow } from './plumbing.js'
 
 /* -------------------------------------------------------------------- DoD */
@@ -83,14 +83,31 @@ export async function checkDod(call: ToolCallContext, input: DodCheckInput): Pro
     return audit.audit.summary
   })
 
+  // Evolution ledger: the failing DoD items become durable, role-addressed
+  // lessons so the missing README headings / tag / REVIEW conclusion come back
+  // in future briefs instead of costing another full audit round. Recording is
+  // best-effort by construction (`recordDodLessons` never throws).
+  const recordedLessons = await recordDodLessons(call, state, audit.audit.results)
+  // A green audit also proves the previously failing items were fixed: stamp
+  // this factory's open DoD lessons resolved. Same best-effort policy.
+  const resolvedLessons = value.ok ? await resolveDodLessons(call, state.id) : 0
+
   await captainNote(
     call,
     factoryId,
-    `[DoD 总验收] ${audit.detail}${value.missing.length > 0 ? `\n未达标: ${value.missing.join('；')}` : ''}`,
+    `[DoD 总验收] ${audit.detail}${value.missing.length > 0 ? `\n未达标: ${value.missing.join('；')}` : ''}`
+      + (recordedLessons > 0 ? `\n[进化库] 已记录 ${recordedLessons} 条 DoD 教训` : '')
+      + (resolvedLessons > 0 ? `\n[进化库] 已标记 ${resolvedLessons} 条 DoD 教训为已解决` : ''),
   )
 
   const refused = rows.filter((item) => item.needsExecution).map((item) => `#${item.id} ${item.label}`)
   const notes: string[] = []
+  if (recordedLessons > 0) {
+    notes.push(`已记录 ${recordedLessons} 条 DoD 教训到进化库——后续任务的成员简报会自动带上对应角色的历史教训。`)
+  }
+  if (resolvedLessons > 0) {
+    notes.push(`已标记 ${resolvedLessons} 条 DoD 教训为已解决（工厂 ${state.id} / stage ${DOD_LESSON_STAGE} 全绿）。`)
+  }
   if (audit.skipped.length > 0) notes.push(`跳过 securityOnly 条目 ${audit.skipped.join('、')}（本工厂未触发安全路径）。`)
   if (audit.git.error !== undefined) notes.push(`git 事实采集失败: ${audit.git.error}`)
   if (refused.length > 0) notes.push(`仍有待执行条目 ${refused.length} 条（无执行器 / 命令被白名单拒绝）：不算通过。`)

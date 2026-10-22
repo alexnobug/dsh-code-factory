@@ -47,7 +47,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 
-import type { FactoryState } from '../shared/types.js'
+import type { FactoryState, LessonRecord } from '../shared/types.js'
 import { FactoryStore, isSafeFactoryId } from '../store/store.js'
 
 /* --------------------------------------------------------------- constants */
@@ -222,6 +222,27 @@ export function requireCaptainOf(call: ToolCallContext, state: FactoryState): vo
       `code-factory: 只有工厂 ${state.id} 的队长（会话 ${state.captainSessionId}）能执行这个操作，`
         + `当前会话是 ${call.callerId}。队长职责请交回原会话，或让原队长用 factory_delete 结束它。`,
     )
+  }
+}
+
+/**
+ * Reads the workspace evolution ledger once, degrading to `[]` on any failure.
+ *
+ * Callers that inject lessons (approve / dispatch / rework / plan) read the
+ * ledger through this helper so a corrupt `evolution.json` can never turn a
+ * dispatch into an error: the history block is an optimisation for the members,
+ * not a precondition for the pipeline.
+ *
+ * @param call - the resolved tool call (carries the store and the logger).
+ * @returns the ledger rows in the store's deterministic order, or `[]`.
+ */
+export async function readEvolutionLessons(call: ToolCallContext): Promise<readonly LessonRecord[]> {
+  try {
+    return await call.store.evolution.read()
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    logLine(call.plugin, 'warn', `读取进化教训库失败（按无历史教训继续）: ${detail}`)
+    return []
   }
 }
 

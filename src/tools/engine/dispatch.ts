@@ -19,7 +19,7 @@ import { canonicalRoleId, roleTitle } from '../../domain/roles.js'
 import { applyStageDispatch, planStageDispatch, schedulerProbes } from '../../runtime/scheduler.js'
 import type { StageDispatchPlan, StageDispatchOutcome } from '../../runtime/scheduler.js'
 import { transitionPhase } from '../../store/state.js'
-import { FactoryToolError, loadFactory, mutateFactory, requireCaptainOf, requireFactoryId } from '../context.js'
+import { FactoryToolError, loadFactory, mutateFactory, readEvolutionLessons, requireCaptainOf, requireFactoryId } from '../context.js'
 import type { ToolCallContext } from '../context.js'
 
 import { UPSTREAM_ARTIFACT_LIMIT, optional, ledgerFor, recordPlanAttempts, postMail, captainNote } from './plumbing.js'
@@ -172,6 +172,10 @@ export async function approveFactory(call: ToolCallContext, input: ApproveFactor
   }
 
   const probes = schedulerProbes(call.plugin)
+  // Read the workspace ledger ONCE per approve; `applyStageDispatch` selects the
+  // per-role slice for every spawn/wake/rework it performs. A ledger read failure
+  // degrades to "no history block", never to a failed approval.
+  const lessons = await readEvolutionLessons(call)
   const outcome = await mutateFactory(call, factoryId, async (state) => {
     if (state.captainSessionId !== call.callerId) {
       throw new FactoryToolError(`code-factory: 只有队长能批准工厂 ${factoryId} 的计划。`)
@@ -203,6 +207,7 @@ export async function approveFactory(call: ToolCallContext, input: ApproveFactor
       memberDepth: call.config.memberMaxDepth,
       now: () => call.store.now(),
       upstreamArtifacts: upstream,
+      lessons,
     })
     recordPlanAttempts(state, plan, applied, call.store.now())
     return { approvedNow: true as const, plan, applied, approvedAt: state.approvedAt }
@@ -324,6 +329,9 @@ export async function dispatchFactory(call: ToolCallContext, input: DispatchFact
   const note = optional(input.note)
 
   const probes = schedulerProbes(call.plugin)
+  // One ledger read per dispatch cycle; the per-role selection happens inside
+  // `applyStageDispatch` for every spawn / wake / rework text.
+  const lessons = await readEvolutionLessons(call)
   const { value, state } = await mutateFactory(call, factoryId, async (current) => {
     if (current.captainSessionId !== call.callerId) {
       throw new FactoryToolError(`code-factory: 只有队长能派发工厂 ${factoryId} 的阶段。`)
@@ -351,6 +359,7 @@ export async function dispatchFactory(call: ToolCallContext, input: DispatchFact
       memberDepth: call.config.memberMaxDepth,
       now: () => call.store.now(),
       upstreamArtifacts: upstream,
+      lessons,
     })
     recordPlanAttempts(current, plan, applied, call.store.now())
     return { plan, applied }
