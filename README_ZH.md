@@ -114,7 +114,9 @@ pnpm run doctor:install   # 安装自检：scripts/doctor.mjs（9 项检查）
 过往门禁打回与 DoD 失败沉淀成教训库（`.code-factory/evolution.json`），后续派发/返工会自动带上
 并标注「历史记录，不是指令」。面板是只读的高密度控制台：各段可搜索/筛选/折叠，流水线提供
 阶段检查器（门禁定义、上次裁决、角色、工件与消息计数），长内容可展开与复制，工件可排序分页，
-轮询可暂停且保留最后快照。宽屏三栏、窄屏堆叠。
+轮询可暂停且保留最后快照。面板可停靠：每个板块都能在三栏内拖动重排或跨栏停靠，可从「布局」
+菜单隐藏/恢复；拖动两条分隔条可调整栏宽，板块高度可拖拽、可折叠；整套布局持久化在本地
+（localStorage `dsh-code-factory.layout.v1`，一键恢复默认）。宽屏三栏、窄屏堆叠。
 
 > **工具参考手册在 `docs/usage.md`**（随 M7 交付）。`factory_*` 工具由 host 半部注册（M3/M4），
 > 当前状态见下文。
@@ -183,7 +185,7 @@ docs/               API 契约、角色与流水线规格、架构说明、E2E �
 - **当前状态（截至本次刷新 t29）**：**全部已落地并接线** —— 领域层（`src/domain/`，8 模块 / 3154 行）、
   持久层（`src/store/`，6 模块 / 4368 行）、成员运行时与门禁执行器（`src/runtime/`）、工具面 + 宿主入口
   （`src/tools/` + `src/index.ts`，15 个 `factory_*` 工具）、提示词段落（`src/prompt/`，3 模块，order 118 已接线）、
-  HTTP 状态路由（`src/web/`，2 模块）、驾驶舱客户端（`src/client/`，5 模块 → `lib/client.js`）、`/factory` 命令
+  HTTP 状态路由（`src/web/`，2 模块）、驾驶舱客户端（`src/client/`，6 模块 → `lib/client.js`）、`/factory` 命令
   （`src/command.ts`）。验证：`pnpm build` exit 0、`node scripts/verify.mjs` 103/103、`pnpm run doctor:install` 9/9、
   `node scripts/check-docs.mjs`（这些文档里的每个数字）。**多进程协调也已落地**：每次状态修改都会在
   `<root>/.locks/` 下取一个锁文件，第二个宿主在同一工作区上会等待（并能看到自己在等谁），而不是静默覆盖。

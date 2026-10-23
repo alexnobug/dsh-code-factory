@@ -25,8 +25,8 @@
  * @module dsh-code-factory/client/FactoryCockpit
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties, DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 // Type-only: the framework's props-composition helpers. Erased at build time,
 // so `@deepseek-ai/dsh-client-ui-slots` never enters the bundle's require list.
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -48,6 +48,30 @@ import type {
 import { UNKNOWN_GATE_TYPE } from '../shared/types.js'
 import type { FactoryStateFeed, PollTarget } from './api.js'
 import { UNKNOWN_ENDPOINT, currentSessionId, useFactoryState, useNow } from './api.js'
+import type { PanelColumnId, PanelLayout, PanelModuleId } from './layout.js'
+import {
+  DEFAULT_COLUMN_WIDTHS,
+  MAX_COLUMN_WIDTH,
+  MAX_MODULE_HEIGHT,
+  MIN_COLUMN_WIDTH,
+  MIN_MODULE_HEIGHT,
+  PANEL_COLUMN_IDS,
+  PANEL_MODULE_IDS,
+  clearModuleHeight,
+  createDefaultLayout,
+  hideModule,
+  isPanelModuleId,
+  modulePlacement,
+  moveModule,
+  normaliseLayout,
+  readLayout,
+  setColumnWidth,
+  setModuleCollapsed,
+  setModuleHeight,
+  showModule,
+  toggleModuleCollapsed,
+  writeLayout,
+} from './layout.js'
 import type { CodeFactoryTranslate } from './locales.js'
 import {
   ALERT_SEVERITY_COLOR,
@@ -240,6 +264,15 @@ function IconPlay(): ReactNode {
   )
 }
 
+function IconLayout(): ReactNode {
+  return (
+    <svg width="11" height="11" viewBox="0 0 14 14" aria-hidden="true" style={{ flex: 'none' }}>
+      <rect x="1.5" y="1.5" width="11" height="11" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.1" />
+      <path d="M5.5 1.5v11M8.5 1.5v11" fill="none" stroke="currentColor" strokeWidth="1.1" />
+    </svg>
+  )
+}
+
 /* -------------------------------------------------------------- utilities */
 
 /** Dispatch priority for auto-selecting the role whose output is most useful. */
@@ -332,43 +365,6 @@ function fallbackCopy(text: string): void {
   } catch {
     // Silent by contract: the copy button must never surface an error dialog.
   }
-}
-
-/** Prefix for the panel's local preferences (section collapse memory). */
-const PREF_PREFIX = 'dsh-code-factory:'
-
-/** Read a boolean preference; SSR and private-browsing failures use the default. */
-function readBoolPref(key: string, fallback: boolean): boolean {
-  if (typeof window === 'undefined') return fallback
-  try {
-    const stored = window.localStorage.getItem(PREF_PREFIX + key)
-    return stored === null ? fallback : stored === '1'
-  } catch {
-    return fallback
-  }
-}
-
-/** Persist a boolean preference; a denied storage quota keeps the session value. */
-function writeBoolPref(key: string, value: boolean): void {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(PREF_PREFIX + key, value ? '1' : '0')
-  } catch {
-    // Storage can be unavailable (private mode / quota); the in-session state wins.
-  }
-}
-
-/** Boolean UI state that survives a reload, but never touches `window` on the server. */
-function useStoredFlag(key: string, fallback: boolean): [boolean, () => void] {
-  const [value, setValue] = useState(() => readBoolPref(key, fallback))
-  const toggle = useCallback(() => {
-    setValue(previous => {
-      const next = !previous
-      writeBoolPref(key, next)
-      return next
-    })
-  }, [key])
-  return [value, toggle]
 }
 
 interface Aggregate {
@@ -634,6 +630,24 @@ export function filterLessons(
     if (role !== undefined && role !== '' && role !== 'all' && lesson.role !== role) return false
     return true
   })
+}
+
+/**
+ * Resolve a lesson-role filter against the roles currently present.
+ *
+ * A role can leave the roster/ledger between snapshots. The `<select>` must
+ * never show "all roles" while the rows are still filtered by the stale id, so
+ * both the visible value and {@link filterLessons} use this resolved value.
+ *
+ * @param snapshot - snapshot supplying the roster and lesson roles.
+ * @param role - requested role id, or `'all'`.
+ * @returns the requested role when present, else `'all'`.
+ */
+export function resolveLessonRole(snapshot: FactorySnapshot, role: string): string {
+  if (role === 'all') return 'all'
+  if (snapshot.members.some(member => member.role === role)) return role
+  if ((snapshot.evolution?.lessons ?? []).some(lesson => lesson.role === role)) return role
+  return 'all'
 }
 
 /** One stage's responsible party, resolved against the roster for avatar colour. */
@@ -1351,22 +1365,22 @@ export interface EvolutionSectionProps {
   readonly onRole: (role: string) => void
 }
 
+/** Props of the exported {@link EvolutionContent} (a section body, no shell). */
+export interface EvolutionContentProps {
+  readonly snapshot: FactorySnapshot
+  readonly t: CodeFactoryTranslate
+  readonly filter: LessonFilterMode
+  readonly onFilter: (filter: LessonFilterMode) => void
+  readonly role: string
+  readonly onRole: (role: string) => void
+}
+
 /**
- * "Evolution · cross-task lessons": the ledger roll-up plus resolution/role
- * filters and the hottest lessons. Rendered only when the snapshot carries a
- * readable projection; the two empty states stay distinguishable (empty ledger
- * vs. filtered-out empty view), including the filtered-by-chip case.
+ * The evolution section body: stats, resolution/role filters, lesson cards and
+ * the two distinguishable empty states. The section header/collapse chrome is
+ * supplied by {@link SectionShell} (standalone) or by a dock module (board).
  */
-export function EvolutionSection({
-  snapshot,
-  t,
-  collapsed,
-  onToggleCollapsed,
-  filter,
-  onFilter,
-  role,
-  onRole,
-}: EvolutionSectionProps): ReactNode {
+export function EvolutionContent({ snapshot, t, filter, onFilter, role, onRole }: EvolutionContentProps): ReactNode {
   const [showAll, setShowAll] = useState(false)
   const evolution = snapshot.evolution
   useEffect(() => {
@@ -1382,92 +1396,114 @@ export function EvolutionSection({
   // A role can leave the roster/ledger between snapshots. The <select> must
   // never show "all roles" while the rows are still filtered by the stale id:
   // the displayed value and the filter are derived from the same variable.
-  const effectiveRole = role === 'all' || roleOptions.includes(role) ? role : 'all'
+  const effectiveRole = resolveLessonRole(snapshot, role)
   const filtered = filterLessons(evolution.lessons, filter, effectiveRole)
   const shown = showAll ? filtered : filtered.slice(0, EVOLUTION_LESSON_LIMIT)
   const hidden = filtered.length - shown.length
   const emptyLedger = evolution.lessons.length === 0
   return (
+    <div className="cf-pad">
+      <div className="cf-evo-stats cf-mono">
+        <span className="cf-evo-stat">{t('evolution.stat.total', { count: evolution.stats.total })}</span>
+        <span className="cf-evo-stat cf-evo-stat-recurring">
+          {t('evolution.stat.recurring', { count: evolution.stats.recurring })}
+        </span>
+        <span className="cf-evo-stat cf-evo-stat-resolved">
+          {t('evolution.stat.resolved', { count: evolution.stats.resolved })}
+        </span>
+      </div>
+      <div className="cf-evo-toolbar">
+        <div className="cf-chips">
+          {LESSON_FILTERS.map(option => (
+            <FilterChip
+              key={option}
+              active={filter === option}
+              label={
+                option === 'all'
+                  ? t('evolution.filter.all')
+                  : option === 'open'
+                    ? t('evolution.filter.open')
+                    : t('evolution.filter.resolved')
+              }
+              onClick={() => onFilter(option)}
+            />
+          ))}
+        </div>
+        <select
+          className="cf-tool-select"
+          aria-label={t('evolution.roleFilter')}
+          value={effectiveRole}
+          onChange={event => onRole(event.target.value)}
+        >
+          <option value="all">{t('evolution.roleAll')}</option>
+          {roleOptions.map(option => (
+            <option key={option} value={option}>
+              {roleView(snapshot, option, t).title}
+            </option>
+          ))}
+        </select>
+      </div>
+      {shown.length === 0 ? (
+        <div className="cf-evo-empty">
+          <div className="cf-evo-empty-title">
+            {emptyLedger
+              ? evolution.stats.total > 0
+                ? t('evolution.emptyFiltered', { total: evolution.stats.total })
+                : t('evolution.empty')
+              : t('evolution.noMatch')}
+          </div>
+          <div className="cf-evo-empty-body">
+            {emptyLedger ? (evolution.stats.total > 0 ? t('evolution.emptyFilteredBody') : t('evolution.emptyBody')) : t('evolution.noMatchBody')}
+          </div>
+        </div>
+      ) : (
+        <>
+          {shown.map(lesson => (
+            <LessonCard key={lesson.id} snapshot={snapshot} t={t} lesson={lesson} />
+          ))}
+          {hidden > 0 ? (
+            <button type="button" className="cf-showmore" onClick={() => setShowAll(true)}>
+              {t('evolution.showAll', { count: filtered.length })}
+            </button>
+          ) : null}
+          {showAll && filtered.length > EVOLUTION_LESSON_LIMIT ? (
+            <button type="button" className="cf-showmore" onClick={() => setShowAll(false)}>
+              {t('evolution.showLess')}
+            </button>
+          ) : null}
+        </>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Standalone evolution section (shell + content), kept for the offline checks
+ * that render each right-column section directly.
+ */
+export function EvolutionSection({
+  snapshot,
+  t,
+  collapsed,
+  onToggleCollapsed,
+  filter,
+  onFilter,
+  role,
+  onRole,
+}: EvolutionSectionProps): ReactNode {
+  if (!snapshot.evolution) return null
+  const lessons = snapshot.evolution.lessons
+  const count = filterLessons(lessons, filter, resolveLessonRole(snapshot, role)).length
+  return (
     <SectionShell
       t={t}
       id="evolution"
       title={t('section.evolution')}
-      note={t('section.evolutionNote', { count: filtered.length })}
+      note={t('section.evolutionNote', { count })}
       collapsed={collapsed}
       onToggle={onToggleCollapsed}
     >
-      <div className="cf-pad">
-        <div className="cf-evo-stats cf-mono">
-          <span className="cf-evo-stat">{t('evolution.stat.total', { count: evolution.stats.total })}</span>
-          <span className="cf-evo-stat cf-evo-stat-recurring">
-            {t('evolution.stat.recurring', { count: evolution.stats.recurring })}
-          </span>
-          <span className="cf-evo-stat cf-evo-stat-resolved">
-            {t('evolution.stat.resolved', { count: evolution.stats.resolved })}
-          </span>
-        </div>
-        <div className="cf-evo-toolbar">
-          <div className="cf-chips">
-            {LESSON_FILTERS.map(option => (
-              <FilterChip
-                key={option}
-                active={filter === option}
-                label={
-                  option === 'all'
-                    ? t('evolution.filter.all')
-                    : option === 'open'
-                      ? t('evolution.filter.open')
-                      : t('evolution.filter.resolved')
-                }
-                onClick={() => onFilter(option)}
-              />
-            ))}
-          </div>
-          <select
-            className="cf-tool-select"
-            aria-label={t('evolution.roleFilter')}
-            value={effectiveRole}
-            onChange={event => onRole(event.target.value)}
-          >
-            <option value="all">{t('evolution.roleAll')}</option>
-            {roleOptions.map(option => (
-              <option key={option} value={option}>
-                {roleView(snapshot, option, t).title}
-              </option>
-            ))}
-          </select>
-        </div>
-        {shown.length === 0 ? (
-          <div className="cf-evo-empty">
-            <div className="cf-evo-empty-title">
-              {emptyLedger
-                ? evolution.stats.total > 0
-                  ? t('evolution.emptyFiltered', { total: evolution.stats.total })
-                  : t('evolution.empty')
-                : t('evolution.noMatch')}
-            </div>
-            <div className="cf-evo-empty-body">
-              {emptyLedger ? (evolution.stats.total > 0 ? t('evolution.emptyFilteredBody') : t('evolution.emptyBody')) : t('evolution.noMatchBody')}
-            </div>
-          </div>
-        ) : (
-          <>
-            {shown.map(lesson => (
-              <LessonCard key={lesson.id} snapshot={snapshot} t={t} lesson={lesson} />
-            ))}
-            {hidden > 0 ? (
-              <button type="button" className="cf-showmore" onClick={() => setShowAll(true)}>
-                {t('evolution.showAll', { count: filtered.length })}
-              </button>
-            ) : null}
-            {showAll && filtered.length > EVOLUTION_LESSON_LIMIT ? (
-              <button type="button" className="cf-showmore" onClick={() => setShowAll(false)}>
-                {t('evolution.showLess')}
-              </button>
-            ) : null}
-          </>
-        )}
-      </div>
+      <EvolutionContent snapshot={snapshot} t={t} filter={filter} onFilter={onFilter} role={role} onRole={onRole} />
     </SectionShell>
   )
 }
@@ -1484,28 +1520,22 @@ export interface FeedSectionProps {
   readonly onKind: (kind: FeedKindFilter) => void
 }
 
-/** Live feed: complete chronological list, kind chips, search, copy, expand. */
-export function FeedSection({
-  snapshot,
-  t,
-  collapsed,
-  onToggleCollapsed,
-  query,
-  onQuery,
-  kind,
-  onKind,
-}: FeedSectionProps): ReactNode {
+/** Props of the exported {@link FeedContent} (a section body, no shell). */
+export interface FeedContentProps {
+  readonly snapshot: FactorySnapshot
+  readonly t: CodeFactoryTranslate
+  readonly query: string
+  readonly onQuery: (query: string) => void
+  readonly kind: FeedKindFilter
+  readonly onKind: (kind: FeedKindFilter) => void
+}
+
+/** Live feed body: chronological list, kind chips, search, copy, expand. */
+export function FeedContent({ snapshot, t, query, onQuery, kind, onKind }: FeedContentProps): ReactNode {
   const ordered = useMemo(() => snapshot.feed.slice().sort((left, right) => left.ts - right.ts), [snapshot.feed])
   const filtered = filterFeedMessages(ordered, { query, kind })
   return (
-    <SectionShell
-      t={t}
-      id="feed"
-      title={t('section.feed')}
-      note={t('section.feedNote', { count: filtered.length })}
-      collapsed={collapsed}
-      onToggle={onToggleCollapsed}
-    >
+    <>
       <div className="cf-toolbar">
         <SearchField
           t={t}
@@ -1525,6 +1555,31 @@ export function FeedSection({
           filtered.map(message => <MessageRow key={message.id} snapshot={snapshot} t={t} message={message} />)
         )}
       </div>
+    </>
+  )
+}
+
+/** Standalone feed section (shell + content), kept for direct offline rendering. */
+export function FeedSection({
+  snapshot,
+  t,
+  collapsed,
+  onToggleCollapsed,
+  query,
+  onQuery,
+  kind,
+  onKind,
+}: FeedSectionProps): ReactNode {
+  return (
+    <SectionShell
+      t={t}
+      id="feed"
+      title={t('section.feed')}
+      note={t('section.feedNote', { count: filterFeedMessages(snapshot.feed, { query, kind }).length })}
+      collapsed={collapsed}
+      onToggle={onToggleCollapsed}
+    >
+      <FeedContent snapshot={snapshot} t={t} query={query} onQuery={onQuery} kind={kind} onKind={onKind} />
     </SectionShell>
   )
 }
@@ -1545,25 +1600,36 @@ export interface ArtifactsSectionProps {
   readonly onClearStage: () => void
 }
 
+/** Props of the exported {@link ArtifactsContent} (a section body, no shell). */
+export interface ArtifactsContentProps {
+  readonly snapshot: FactorySnapshot
+  readonly t: CodeFactoryTranslate
+  readonly now: number
+  readonly query: string
+  readonly onQuery: (query: string) => void
+  readonly sort: ArtifactSortMode
+  readonly onSort: (sort: ArtifactSortMode) => void
+  readonly stageId: string | undefined
+  readonly onClearStage: () => void
+}
+
 /**
- * The artifact registry: search, sort, stage filter, owner avatar, path/size/ago,
- * click-to-expand full path + copy. A running factory can register ~180
- * artifacts, so the default view is a bounded preview with an explicit "show
- * all"; filtering/sorting resets the expansion window.
+ * The artifact registry body: search, sort, stage filter, owner avatar,
+ * path/size/ago, click-to-expand full path + copy. A running factory can
+ * register ~180 artifacts, so the default view is a bounded preview with an
+ * explicit "show all"; filtering/sorting resets the expansion window.
  */
-export function ArtifactsSection({
+export function ArtifactsContent({
   snapshot,
   t,
   now,
-  collapsed,
-  onToggleCollapsed,
   query,
   onQuery,
   sort,
   onSort,
   stageId,
   onClearStage,
-}: ArtifactsSectionProps): ReactNode {
+}: ArtifactsContentProps): ReactNode {
   const [showAll, setShowAll] = useState(false)
   const [openPath, setOpenPath] = useState<string | undefined>(undefined)
   useEffect(() => {
@@ -1574,15 +1640,7 @@ export function ArtifactsSection({
   const ordered = sortArtifacts(filtered, sort)
   const visible = showAll ? ordered : ordered.slice(0, ARTIFACT_PREVIEW_LIMIT)
   return (
-    <SectionShell
-      t={t}
-      id="artifacts"
-      title={t('section.artifacts')}
-      titleHint={t('artifacts.title')}
-      note={t('section.artifactsNote', { count: filtered.length })}
-      collapsed={collapsed}
-      onToggle={onToggleCollapsed}
-    >
+    <>
       <div className="cf-toolbar">
         <SearchField
           t={t}
@@ -1666,6 +1724,45 @@ export function ArtifactsSection({
           </>
         )}
       </div>
+    </>
+  )
+}
+
+/** Standalone artifacts section (shell + content), kept for direct offline rendering. */
+export function ArtifactsSection({
+  snapshot,
+  t,
+  now,
+  collapsed,
+  onToggleCollapsed,
+  query,
+  onQuery,
+  sort,
+  onSort,
+  stageId,
+  onClearStage,
+}: ArtifactsSectionProps): ReactNode {
+  return (
+    <SectionShell
+      t={t}
+      id="artifacts"
+      title={t('section.artifacts')}
+      titleHint={t('artifacts.title')}
+      note={t('section.artifactsNote', { count: filterArtifacts(snapshot.artifacts, { query, stageId }).length })}
+      collapsed={collapsed}
+      onToggle={onToggleCollapsed}
+    >
+      <ArtifactsContent
+        snapshot={snapshot}
+        t={t}
+        now={now}
+        query={query}
+        onQuery={onQuery}
+        sort={sort}
+        onSort={onSort}
+        stageId={stageId}
+        onClearStage={onClearStage}
+      />
     </SectionShell>
   )
 }
@@ -1680,15 +1777,16 @@ export interface DodSectionProps {
   readonly onFilter: (filter: DodFilter) => void
 }
 
-/** DoD checks: status chips with counts, progress bar, expandable definitions. */
-export function DodSection({
-  snapshot,
-  t,
-  collapsed,
-  onToggleCollapsed,
-  filter,
-  onFilter,
-}: DodSectionProps): ReactNode {
+/** Props of the exported {@link DodContent} (a section body, no shell). */
+export interface DodContentProps {
+  readonly snapshot: FactorySnapshot
+  readonly t: CodeFactoryTranslate
+  readonly filter: DodFilter
+  readonly onFilter: (filter: DodFilter) => void
+}
+
+/** DoD checks body: status chips with counts, progress bar, expandable definitions. */
+export function DodContent({ snapshot, t, filter, onFilter }: DodContentProps): ReactNode {
   const [openId, setOpenId] = useState<number | undefined>(undefined)
   const verdicts = snapshot.dod.map(item => dodVerdict(item))
   const passed = verdicts.filter(verdict => verdict === 'passed').length
@@ -1701,15 +1799,7 @@ export function DodSection({
   const filtered = filterDod(snapshot.dod, filter)
   const progress = snapshot.dod.length > 0 ? Math.round((passed / snapshot.dod.length) * 100) : 0
   return (
-    <SectionShell
-      t={t}
-      id="dod"
-      title={t('section.dod')}
-      titleHint={t('dod.title')}
-      note={t('section.dodNote', { passed, total: snapshot.dod.length })}
-      collapsed={collapsed}
-      onToggle={onToggleCollapsed}
-    >
+    <>
       <div className="cf-toolbar">
         <div className="cf-chips">
           {DOD_FILTERS.map(option => (
@@ -1797,6 +1887,24 @@ export function DodSection({
           })
         )}
       </div>
+    </>
+  )
+}
+
+/** Standalone DoD section (shell + content), kept for direct offline rendering. */
+export function DodSection({ snapshot, t, collapsed, onToggleCollapsed, filter, onFilter }: DodSectionProps): ReactNode {
+  const passed = snapshot.dod.filter(item => dodVerdict(item) === 'passed').length
+  return (
+    <SectionShell
+      t={t}
+      id="dod"
+      title={t('section.dod')}
+      titleHint={t('dod.title')}
+      note={t('section.dodNote', { passed, total: snapshot.dod.length })}
+      collapsed={collapsed}
+      onToggle={onToggleCollapsed}
+    >
+      <DodContent snapshot={snapshot} t={t} filter={filter} onFilter={onFilter} />
     </SectionShell>
   )
 }
@@ -1817,13 +1925,18 @@ export interface RosterPanelProps {
   readonly onSort: (sort: MemberSortMode) => void
 }
 
+/** Props of {@link RosterContent}: the roster body without the column chrome. */
+export type RosterContentProps = RosterPanelProps
+
 /**
- * The left column: search, status chips with counts, ordering, expandable rows.
+ * The roster body: search, status chips with counts, ordering, expandable rows.
  *
  * Selecting a row still drives WORK OUTPUT; the expand control is a sibling
- * button (never nested) so both actions stay keyboard-reachable.
+ * button (never nested) so both actions stay keyboard-reachable. The column
+ * title/head is supplied by the dock module (or by {@link RosterPanel} when it
+ * is rendered standalone by an offline check).
  */
-export function RosterPanel({
+export function RosterContent({
   snapshot,
   t,
   selectedRole,
@@ -1851,13 +1964,8 @@ export function RosterPanel({
     for (const member of snapshot.members) byStatus[member.status] += 1
     return byStatus
   }, [snapshot.members])
-  const active = counts.working + counts.rework
   return (
-    <aside className="cf-col cf-left" aria-label={t('aria.roster')}>
-      <div className="cf-col-head">
-        <span className="cf-col-title cf-mono">{t('roster.title')}</span>
-        <span className="cf-col-note cf-mono">{t('roster.active', { active, total: snapshot.members.length })}</span>
-      </div>
+    <>
       <div className="cf-roster-tools">
         <SearchField
           t={t}
@@ -2023,6 +2131,24 @@ export function RosterPanel({
           <span>{t('roster.legend.chat')}</span>
         </div>
       </div>
+    </>
+  )
+}
+
+/**
+ * Standalone left column (column chrome + content), kept for direct offline
+ * rendering by the checks that assert the roster column structure.
+ */
+export function RosterPanel(props: RosterPanelProps): ReactNode {
+  const { snapshot, t } = props
+  const active = snapshot.members.filter(member => member.status === 'working' || member.status === 'rework').length
+  return (
+    <aside className="cf-col cf-left" aria-label={t('aria.roster')}>
+      <div className="cf-col-head">
+        <span className="cf-col-title cf-mono">{t('roster.title')}</span>
+        <span className="cf-col-note cf-mono">{t('roster.active', { active, total: snapshot.members.length })}</span>
+      </div>
+      <RosterContent {...props} />
     </aside>
   )
 }
@@ -2215,6 +2341,750 @@ export function StageInspectorPanel({
   )
 }
 
+/* ----------------------------------------------------------- dockable board */
+
+/** Drag payload type for a panel module; `text/plain` carries a fallback id. */
+export const PANEL_MODULE_MIME = 'application/x-code-factory-module'
+
+/** Text PanelBoard renders in one module's header. */
+export interface PanelModuleMeta {
+  readonly title: string
+  readonly titleHint?: string
+}
+
+/** Props of the exported {@link DockModule} shell. */
+export interface DockModuleProps {
+  readonly t: CodeFactoryTranslate
+  readonly id: PanelModuleId
+  readonly title: string
+  readonly titleHint?: string
+  readonly note?: string
+  readonly collapsed: boolean
+  readonly height: number | undefined
+  readonly grow: boolean
+  /** Right-column modules keep the legacy `.cf-right-*` class contract. */
+  readonly legacySection: boolean
+  readonly dragging: boolean
+  readonly onToggleCollapsed: () => void
+  readonly onMove: (direction: 'up' | 'down' | 'left' | 'right') => void
+  readonly onHide: () => void
+  readonly onClearHeight: () => void
+  readonly onResizeHeight: (height: number) => void
+  readonly onDragStart: (event: ReactDragEvent<HTMLDivElement>) => void
+  readonly onDragEnd: () => void
+  readonly children: ReactNode
+}
+
+/**
+ * One dockable module shell: draggable header, fold button, per-module ⋯ menu,
+ * body (omitted while folded) and a bottom height grip.
+ *
+ * The shell owns its transient UI state (menu open, pointer-resize listeners)
+ * and receives the persisted layout through props; all mutations go back to the
+ * board via the callbacks. `legacySection` keeps the right column's historical
+ * `.cf-right-section` / `.cf-right-head` / `.cf-sec-toggle` / `cf-sec-<id>`
+ * contract that the offline checks assert.
+ */
+export function DockModule({
+  t,
+  id,
+  title,
+  titleHint,
+  note,
+  collapsed,
+  height,
+  grow,
+  legacySection,
+  dragging,
+  onToggleCollapsed,
+  onMove,
+  onHide,
+  onClearHeight,
+  onResizeHeight,
+  onDragStart,
+  onDragEnd,
+  children,
+}: DockModuleProps): ReactNode {
+  const [menuOpen, setMenuOpen] = useState(false)
+  const rootRef = useRef<HTMLElement | null>(null)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+  const resizeCleanup = useRef<(() => void) | undefined>(undefined)
+
+  useEffect(() => {
+    if (!menuOpen || typeof window === 'undefined') return undefined
+    const onPointerDown = (event: PointerEvent) => {
+      const root = menuRef.current
+      if (root !== null && !root.contains(event.target as Node | null)) setMenuOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false)
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [menuOpen])
+
+  useEffect(
+    () => () => {
+      resizeCleanup.current?.()
+    },
+    [],
+  )
+
+  const currentHeight = (): number => {
+    if (height !== undefined) return height
+    const measured = rootRef.current?.getBoundingClientRect().height
+    return typeof measured === 'number' && measured > 0 ? measured : MIN_MODULE_HEIGHT
+  }
+
+  const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (typeof window === 'undefined') return
+    event.preventDefault()
+    const startY = event.clientY
+    const startHeight = currentHeight()
+    const move = (moveEvent: PointerEvent) => {
+      onResizeHeight(startHeight + moveEvent.clientY - startY)
+    }
+    const cleanup = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', cleanup)
+      resizeCleanup.current = undefined
+    }
+    resizeCleanup.current = cleanup
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', cleanup)
+  }
+
+  const handleResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault()
+      const step = event.key === 'ArrowUp' ? -24 : 24
+      const next = currentHeight() + step
+      onResizeHeight(Math.min(MAX_MODULE_HEIGHT, Math.max(MIN_MODULE_HEIGHT, next)))
+      return
+    }
+    if (event.key === 'Home') {
+      event.preventDefault()
+      onResizeHeight(MIN_MODULE_HEIGHT)
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      onResizeHeight(MAX_MODULE_HEIGHT)
+    }
+  }
+
+  const handleDragStart = (event: ReactDragEvent<HTMLDivElement>) => {
+    event.dataTransfer.effectAllowed = 'move'
+    try {
+      event.dataTransfer.setData(PANEL_MODULE_MIME, id)
+      event.dataTransfer.setData('text/plain', id)
+    } catch {
+      // Some embedded webviews restrict custom payload types; text/plain above
+      // is the fallback the board also reads on drop.
+    }
+    onDragStart(event)
+  }
+
+  const headClass = legacySection ? 'cf-right-head cf-mono' : 'cf-module-head cf-mono'
+  const toggleClass = legacySection ? 'cf-sec-toggle' : 'cf-module-toggle'
+  const bodyId = `cf-sec-${id}`
+  return (
+    <section
+      ref={rootRef}
+      className={legacySection ? 'cf-right-section' : 'cf-module'}
+      style={!collapsed && height !== undefined ? ({ flex: '0 0 auto', height: `${height}px` } as CSSProperties) : undefined}
+      aria-label={title}
+      data-cf-module={id}
+      data-grow={grow ? 'true' : 'false'}
+      data-collapsed={collapsed ? 'true' : 'false'}
+      data-dragging={dragging ? 'true' : 'false'}
+    >
+      <div
+        className={headClass}
+        draggable
+        title={t('layout.dragHint')}
+        onDragStart={handleDragStart}
+        onDragEnd={onDragEnd}
+      >
+        <span className="cf-module-grip" aria-hidden="true">⠿</span>
+        <button
+          type="button"
+          className={toggleClass}
+          aria-expanded={!collapsed}
+          aria-controls={collapsed ? undefined : bodyId}
+          title={t('aria.sectionToggle', { section: title })}
+          onClick={onToggleCollapsed}
+        >
+          <IconChevron open={!collapsed} />
+          <span className="cf-col-title" title={titleHint}>
+            {title}
+          </span>
+        </button>
+        {note ? <span className="cf-col-note">{note}</span> : null}
+        <div className="cf-module-menu-root" ref={menuRef}>
+          <button
+            type="button"
+            className="cf-icon-btn"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            aria-label={t('layout.menu')}
+            title={t('layout.menu')}
+            onClick={() => setMenuOpen(value => !value)}
+          >
+            ⋯
+          </button>
+          {menuOpen ? (
+            <div className="cf-module-menu" role="menu" aria-label={t('layout.menu')}>
+              <button type="button" role="menuitem" onClick={() => { onMove('up'); setMenuOpen(false) }}>
+                {`↑ ${t('layout.moveUp', { module: title })}`}
+              </button>
+              <button type="button" role="menuitem" onClick={() => { onMove('down'); setMenuOpen(false) }}>
+                {`↓ ${t('layout.moveDown', { module: title })}`}
+              </button>
+              <button type="button" role="menuitem" onClick={() => { onMove('left'); setMenuOpen(false) }}>
+                {`← ${t('layout.moveLeft', { module: title })}`}
+              </button>
+              <button type="button" role="menuitem" onClick={() => { onMove('right'); setMenuOpen(false) }}>
+                {`→ ${t('layout.moveRight', { module: title })}`}
+              </button>
+              <div className="cf-module-menu-sep" aria-hidden="true" />
+              <button type="button" role="menuitem" onClick={() => { onToggleCollapsed(); setMenuOpen(false) }}>
+                {collapsed ? t('layout.unfold') : t('layout.fold')}
+              </button>
+              {height !== undefined ? (
+                <button type="button" role="menuitem" onClick={() => { onClearHeight(); setMenuOpen(false) }}>
+                  {t('layout.customHeight')}
+                </button>
+              ) : null}
+              <div className="cf-module-menu-sep" aria-hidden="true" />
+              <button type="button" role="menuitem" onClick={() => { onHide(); setMenuOpen(false) }}>
+                {t('layout.hideModule', { module: title })}
+              </button>
+            </div>
+          ) : null}
+        </div>
+      </div>
+      {collapsed ? null : legacySection ? (
+        <div className="cf-sec-body" id={bodyId}>
+          <div className="cf-module-body">{children}</div>
+        </div>
+      ) : (
+        <div className="cf-module-body" id={bodyId}>
+          {children}
+        </div>
+      )}
+      {collapsed ? null : (
+        <div
+          className="cf-module-resize"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label={t('layout.heightHint')}
+          aria-valuemin={MIN_MODULE_HEIGHT}
+          aria-valuemax={MAX_MODULE_HEIGHT}
+          aria-valuenow={height === undefined ? undefined : Math.round(height)}
+          tabIndex={0}
+          title={t('layout.heightHint')}
+          onPointerDown={handleResizePointerDown}
+          onKeyDown={handleResizeKeyDown}
+          onDoubleClick={onClearHeight}
+        />
+      )}
+    </section>
+  )
+}
+
+/** One column-width splitter: pointer drag, arrow keys, double-click reset. */
+function ColumnSplitter({
+  t,
+  side,
+  value,
+  onChange,
+  onReset,
+}: {
+  readonly t: CodeFactoryTranslate
+  readonly side: 'left' | 'right'
+  readonly value: number
+  readonly onChange: (width: number) => void
+  readonly onReset: () => void
+}): ReactNode {
+  const cleanupRef = useRef<(() => void) | undefined>(undefined)
+  useEffect(
+    () => () => {
+      cleanupRef.current?.()
+    },
+    [],
+  )
+  const handlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (typeof window === 'undefined') return
+    event.preventDefault()
+    const board = event.currentTarget.parentElement
+    const rect = board?.getBoundingClientRect()
+    if (rect === undefined) return
+    const move = (moveEvent: PointerEvent) => {
+      onChange(side === 'left' ? moveEvent.clientX - rect.left : rect.right - moveEvent.clientX)
+    }
+    const cleanup = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', cleanup)
+      cleanupRef.current = undefined
+    }
+    cleanupRef.current = cleanup
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', cleanup)
+  }
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    event.preventDefault()
+    const delta = event.key === 'ArrowRight' ? 16 : -16
+    // The left splitter grows the left column to the right; the right splitter
+    // grows the right column to the left.
+    onChange(value + (side === 'left' ? delta : -delta))
+  }
+  return (
+    <button
+      type="button"
+      className="cf-splitter"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={side === 'left' ? t('layout.resizeLeft') : t('layout.resizeRight')}
+      aria-valuenow={value}
+      aria-valuemin={MIN_COLUMN_WIDTH}
+      aria-valuemax={MAX_COLUMN_WIDTH}
+      title={t('layout.resizeHint')}
+      onPointerDown={handlePointerDown}
+      onKeyDown={handleKeyDown}
+      onDoubleClick={onReset}
+    />
+  )
+}
+
+/** Resolve the localized header title for one module. */
+function panelModuleTitle(t: CodeFactoryTranslate, id: PanelModuleId): string {
+  switch (id) {
+    case 'roster':
+      return t('roster.title')
+    case 'pipeline':
+      return t('pipeline.title')
+    case 'inspector':
+      return t('inspector.title')
+    case 'work':
+      return t('work.title')
+    case 'feed':
+      return t('section.feed')
+    case 'artifacts':
+      return t('section.artifacts')
+    case 'dod':
+      return t('section.dod')
+    case 'evolution':
+      return t('section.evolution')
+    default:
+      return id
+  }
+}
+
+/** Optional title tooltip text for one module (the long registry names). */
+function panelModuleHint(t: CodeFactoryTranslate, id: PanelModuleId): string | undefined {
+  if (id === 'artifacts') return t('artifacts.title')
+  if (id === 'dod') return t('dod.title')
+  return undefined
+}
+
+/** Props of the exported {@link PanelBoard}: layout in, modules out. */
+export interface PanelBoardProps {
+  readonly t: CodeFactoryTranslate
+  readonly layout: PanelLayout
+  readonly onChangeLayout: (layout: PanelLayout) => void
+  /** Render one module's body; the board supplies only the module chrome. */
+  readonly renderModule: (moduleId: PanelModuleId) => ReactNode
+  /** Optional header note (counts) for one module. */
+  readonly moduleNote?: (moduleId: PanelModuleId) => string | undefined
+}
+
+/**
+ * The three-column dockable board.
+ *
+ * Owns only layout mechanics: HTML5 drag/drop (same-column reorder and
+ * cross-column docking), the two column-width splitters, and the mapping from a
+ * persisted {@link PanelLayout} to {@link DockModule} shells. Content rendering
+ * is injected through `renderModule`, so the board is SSR-renderable with any
+ * layout and any module bodies.
+ */
+export function PanelBoard({ t, layout, onChangeLayout, renderModule, moduleNote }: PanelBoardProps): ReactNode {
+  const [dragging, setDragging] = useState<PanelModuleId | undefined>(undefined)
+  const [dropTarget, setDropTarget] = useState<{ readonly column: PanelColumnId; readonly index: number } | undefined>(undefined)
+  const boardRef = useRef<HTMLDivElement | null>(null)
+
+  const commit = (next: PanelLayout): void => onChangeLayout(next)
+
+  const moveByDirection = (moduleId: PanelModuleId, direction: 'up' | 'down' | 'left' | 'right'): void => {
+    const placement = modulePlacement(layout, moduleId)
+    if (placement === undefined || placement === 'hidden') return
+    const index = layout.columns[placement].indexOf(moduleId)
+    if (direction === 'up') {
+      if (index > 0) commit(moveModule(layout, moduleId, placement, index - 1))
+      return
+    }
+    if (direction === 'down') {
+      if (index >= 0 && index < layout.columns[placement].length - 1) commit(moveModule(layout, moduleId, placement, index + 1))
+      return
+    }
+    const target: PanelColumnId | undefined =
+      direction === 'left'
+        ? placement === 'right' ? 'mid' : placement === 'mid' ? 'left' : undefined
+        : placement === 'left' ? 'mid' : placement === 'mid' ? 'right' : undefined
+    if (target !== undefined) commit(moveModule(layout, moduleId, target))
+  }
+
+  /** Insertion index drawn from the pointer's half-of-module position. */
+  const computeDropIndex = (column: PanelColumnId, clientY: number): number => {
+    const modules = layout.columns[column]
+    const board = boardRef.current
+    if (board === null) return modules.length
+    const columnElement = board.querySelector<HTMLElement>(`[data-cf-column="${column}"]`)
+    if (columnElement === null) return modules.length
+    const elements = [...columnElement.querySelectorAll<HTMLElement>('[data-cf-module]')]
+    for (let index = 0; index < elements.length; index += 1) {
+      const rect = elements[index].getBoundingClientRect()
+      if (clientY < rect.top + rect.height / 2) return index
+    }
+    return modules.length
+  }
+
+  /**
+   * Drop a dragged module at a *visual* insertion index.
+   *
+   * `layout.moveModule` removes the module first and then inserts at `index`, so
+   * a same-column move to a later visual position must shift the index back by
+   * one (without this, dragging a module below itself lands it back in place).
+   * Cross-column and upward moves need no correction.
+   */
+  const dropModule = (moduleId: PanelModuleId, column: PanelColumnId, visualIndex: number): void => {
+    commit(planModuleDrop(layout, moduleId, column, visualIndex))
+  }
+
+  const columnDragHandlers = (column: PanelColumnId) => ({
+    onDragOver: (event: ReactDragEvent<HTMLElement>) => {
+      // `dragging` is state and may not have rendered yet on the first dragover;
+      // the dataTransfer type is the synchronous signal that this is our drag.
+      const carriesModule = dragging !== undefined || Array.from(event.dataTransfer.types).includes(PANEL_MODULE_MIME)
+      if (!carriesModule) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'move'
+      const index = computeDropIndex(column, event.clientY)
+      setDropTarget(previous =>
+        previous !== undefined && previous.column === column && previous.index === index ? previous : { column, index },
+      )
+    },
+    onDrop: (event: ReactDragEvent<HTMLElement>) => {
+      event.preventDefault()
+      let raw = ''
+      try {
+        raw = event.dataTransfer.getData(PANEL_MODULE_MIME) || event.dataTransfer.getData('text/plain')
+      } catch {
+        raw = ''
+      }
+      const moduleId = isPanelModuleId(raw) ? raw : dragging
+      const index = computeDropIndex(column, event.clientY)
+      if (moduleId !== undefined) dropModule(moduleId, column, index)
+      setDragging(undefined)
+      setDropTarget(undefined)
+    },
+  })
+
+  const renderColumn = (column: PanelColumnId): ReactNode => {
+    const modules = layout.columns[column]
+    const isOver = dragging !== undefined && dropTarget?.column === column
+    const stack = (
+      <div className="cf-board-stack">
+        {modules.length === 0 && !isOver ? <div className="cf-board-empty">{t('layout.emptyColumn')}</div> : null}
+        {isOver && modules.length === 0 ? <div className="cf-drop-line" aria-hidden="true" /> : null}
+        {modules.map((moduleId, index) => (
+          <Fragment key={moduleId}>
+            {isOver && dropTarget?.index === index ? <div className="cf-drop-line" aria-hidden="true" /> : null}
+            <DockModule
+              t={t}
+              id={moduleId}
+              title={panelModuleTitle(t, moduleId)}
+              titleHint={panelModuleHint(t, moduleId)}
+              note={moduleNote?.(moduleId)}
+              collapsed={layout.collapsed[moduleId] === true}
+              height={layout.heights[moduleId]}
+              grow={moduleId !== 'pipeline'}
+              legacySection={column === 'right'}
+              dragging={dragging === moduleId}
+              onToggleCollapsed={() => commit(toggleModuleCollapsed(layout, moduleId))}
+              onMove={direction => moveByDirection(moduleId, direction)}
+              onHide={() => commit(hideModule(layout, moduleId))}
+              onClearHeight={() => commit(clearModuleHeight(layout, moduleId))}
+              onResizeHeight={next => commit(setModuleHeight(layout, moduleId, next))}
+              onDragStart={() => {
+                setDragging(moduleId)
+                setDropTarget(undefined)
+              }}
+              onDragEnd={() => {
+                setDragging(undefined)
+                setDropTarget(undefined)
+              }}
+            >
+              {renderModule(moduleId)}
+            </DockModule>
+          </Fragment>
+        ))}
+        {isOver && dropTarget?.index === modules.length && modules.length > 0 ? <div className="cf-drop-line" aria-hidden="true" /> : null}
+      </div>
+    )
+    const handlers = columnDragHandlers(column)
+    const overClass = isOver ? ' cf-board-col-over' : ''
+    if (column === 'left') {
+      return (
+        <aside className={`cf-col cf-left${overClass}`} aria-label={t('aria.roster')} data-cf-column="left" {...handlers}>
+          {stack}
+        </aside>
+      )
+    }
+    if (column === 'mid') {
+      return (
+        <section className={`cf-col cf-mid${overClass}`} aria-label={t('aria.pipeline')} data-cf-column="mid" {...handlers}>
+          {stack}
+        </section>
+      )
+    }
+    return (
+      <aside className={`cf-col cf-right${overClass}`} aria-label={t('aria.detail')} data-cf-column="right" {...handlers}>
+        <div className="cf-right-scroll cf-scroll">{stack}</div>
+      </aside>
+    )
+  }
+
+  const boardStyle = {
+    '--cf-left-w': `${layout.widths.left}px`,
+    '--cf-right-w': `${layout.widths.right}px`,
+  } as unknown as CSSProperties
+  return (
+    <div
+      ref={boardRef}
+      className="cf-body cf-board"
+      style={boardStyle}
+      onDragLeave={(event: ReactDragEvent<HTMLDivElement>) => {
+        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+        setDropTarget(undefined)
+      }}
+    >
+      {renderColumn('left')}
+      <ColumnSplitter
+        t={t}
+        side="left"
+        value={layout.widths.left}
+        onChange={width => commit(setColumnWidth(layout, 'left', width))}
+        onReset={() => commit(setColumnWidth(layout, 'left', DEFAULT_COLUMN_WIDTHS.left))}
+      />
+      {renderColumn('mid')}
+      <ColumnSplitter
+        t={t}
+        side="right"
+        value={layout.widths.right}
+        onChange={width => commit(setColumnWidth(layout, 'right', width))}
+        onReset={() => commit(setColumnWidth(layout, 'right', DEFAULT_COLUMN_WIDTHS.right))}
+      />
+      {renderColumn('right')}
+    </div>
+  )
+}
+
+/**
+ * Plan one dock drop for a *visual* insertion index.
+ *
+ * `layout.moveModule` removes the module first and then inserts at `index`, so
+ * a same-column move to a later visual position must shift the index back by
+ * one (without this, dragging a module below itself lands it back in place).
+ * Cross-column and upward moves need no correction. Exported so the HTML5 drop
+ * handler and the offline checks share one implementation.
+ *
+ * @param layout - current layout.
+ * @param moduleId - dragged module.
+ * @param column - target column.
+ * @param visualIndex - insertion index as seen by the user (0..length).
+ * @returns the new layout (or an equal one for a no-op).
+ */
+export function planModuleDrop(
+  layout: PanelLayout,
+  moduleId: PanelModuleId,
+  column: PanelColumnId,
+  visualIndex: number,
+): PanelLayout {
+  let index = visualIndex
+  if (modulePlacement(layout, moduleId) === column) {
+    const sourceIndex = layout.columns[column].indexOf(moduleId)
+    if (sourceIndex !== -1 && sourceIndex < index) index -= 1
+  }
+  return moveModule(layout, moduleId, column, index)
+}
+
+/** Props of the exported {@link LayoutMenu}. */
+export interface LayoutMenuProps {
+  readonly t: CodeFactoryTranslate
+  readonly layout: PanelLayout
+  readonly onChangeLayout: (layout: PanelLayout) => void
+}
+
+/** Expand every folded module in one layout, without touching positions. */
+function expandAllModules(layout: PanelLayout): PanelLayout {
+  return PANEL_MODULE_IDS.reduce(
+    (next, moduleId) => (next.collapsed[moduleId] === true ? setModuleCollapsed(next, moduleId, false) : next),
+    layout,
+  )
+}
+
+/**
+ * The header's layout popover: per-column module controls (visibility, ↑↓←→,
+ * fold), the hidden-module restore list, expand-all and reset. Escape and an
+ * outside pointer both close it; every control is a real keyboard-reachable
+ * button/checkbox.
+ */
+export function LayoutMenu({ t, layout, onChangeLayout }: LayoutMenuProps): ReactNode {
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return undefined
+    const onPointerDown = (event: PointerEvent) => {
+      const root = rootRef.current
+      if (root !== null && !root.contains(event.target as Node | null)) setOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
+  const moduleLabel = (moduleId: PanelModuleId): string => t(`module.${moduleId}`)
+  const moveColumn = (moduleId: PanelModuleId, column: PanelColumnId): void => onChangeLayout(moveModule(layout, moduleId, column))
+  return (
+    <div className="cf-layout-menu-root" ref={rootRef}>
+      <button
+        type="button"
+        className={open ? 'cf-btn cf-btn-on cf-mono' : 'cf-btn cf-mono'}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={t('aria.layoutMenu')}
+        title={t('layout.open')}
+        onClick={() => setOpen(value => !value)}
+      >
+        <IconLayout />
+        {t('layout.title')}
+      </button>
+      {open ? (
+        <div className="cf-layout-pop" role="dialog" aria-label={t('aria.layoutMenu')}>
+          {PANEL_COLUMN_IDS.map(column => (
+            <div className="cf-layout-group" key={column}>
+              <div className="cf-layout-heading cf-mono">{t(`layout.column.${column}`)}</div>
+              {layout.columns[column].map((moduleId, index) => {
+                const collapsed = layout.collapsed[moduleId] === true
+                const label = moduleLabel(moduleId)
+                return (
+                  <div className="cf-layout-row" key={moduleId}>
+                    <input
+                      type="checkbox"
+                      checked
+                      aria-label={t('layout.hideModule', { module: label })}
+                      title={t('layout.hideModule', { module: label })}
+                      onChange={() => onChangeLayout(hideModule(layout, moduleId))}
+                    />
+                    <span className="cf-layout-name" title={label}>{label}</span>
+                    <button
+                      type="button"
+                      className="cf-icon-btn"
+                      disabled={index === 0}
+                      aria-label={t('layout.moveUp', { module: label })}
+                      title={t('layout.moveUp', { module: label })}
+                      onClick={() => onChangeLayout(moveModule(layout, moduleId, column, index - 1))}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      className="cf-icon-btn"
+                      disabled={index === layout.columns[column].length - 1}
+                      aria-label={t('layout.moveDown', { module: label })}
+                      title={t('layout.moveDown', { module: label })}
+                      onClick={() => onChangeLayout(moveModule(layout, moduleId, column, index + 1))}
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      className="cf-icon-btn"
+                      disabled={column === 'left'}
+                      aria-label={t('layout.moveLeft', { module: label })}
+                      title={t('layout.moveLeft', { module: label })}
+                      onClick={() => moveColumn(moduleId, column === 'right' ? 'mid' : 'left')}
+                    >
+                      ←
+                    </button>
+                    <button
+                      type="button"
+                      className="cf-icon-btn"
+                      disabled={column === 'right'}
+                      aria-label={t('layout.moveRight', { module: label })}
+                      title={t('layout.moveRight', { module: label })}
+                      onClick={() => moveColumn(moduleId, column === 'left' ? 'mid' : 'right')}
+                    >
+                      →
+                    </button>
+                    <button
+                      type="button"
+                      className="cf-icon-btn"
+                      aria-pressed={collapsed}
+                      aria-label={collapsed ? t('layout.unfoldModule', { module: label }) : t('layout.foldModule', { module: label })}
+                      title={collapsed ? t('layout.unfold') : t('layout.fold')}
+                      onClick={() => onChangeLayout(toggleModuleCollapsed(layout, moduleId))}
+                    >
+                      {collapsed ? '▸' : '▾'}
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          ))}
+          <div className="cf-layout-group">
+            <div className="cf-layout-heading cf-mono">{t('layout.hidden')}</div>
+            {layout.hidden.length === 0 ? (
+              <div className="cf-layout-muted">{t('layout.noHidden')}</div>
+            ) : (
+              layout.hidden.map(moduleId => (
+                <div className="cf-layout-hidden-row" key={moduleId}>
+                  <span className="cf-layout-name">{moduleLabel(moduleId)}</span>
+                  <button
+                    type="button"
+                    className="cf-tool-btn"
+                    aria-label={t('layout.showModule', { module: moduleLabel(moduleId) })}
+                    onClick={() => onChangeLayout(showModule(layout, moduleId))}
+                  >
+                    {t('layout.show')}
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="cf-layout-footer">
+            <button type="button" className="cf-tool-btn" onClick={() => onChangeLayout(expandAllModules(layout))}>
+              {t('layout.expandAll')}
+            </button>
+            <button type="button" className="cf-tool-btn cf-tool-btn-danger" onClick={() => onChangeLayout(createDefaultLayout())}>
+              {t('layout.reset')}
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 /* ------------------------------------------------------------- panel body */
 
 /** Props of {@link FactoryCockpitBody}: pure data in, markup out. */
@@ -2230,20 +3100,37 @@ export interface FactoryCockpitBodyProps {
    * that would read as "this factory has no members".
    */
   readonly complete: boolean
+  /**
+   * First-frame board layout override for offline checks. The default is
+   * {@link readLayout} (SSR-safe: no window → default layout). A layout passed
+   * here is never persisted; only user-driven changes are.
+   */
+  readonly initialLayout?: PanelLayout
+  /** Controlled layout (the cockpit header owns the same object). */
+  readonly layout?: PanelLayout
+  /** Layout-change sink for the controlled mode; absent means the body owns it. */
+  readonly onChangeLayout?: (layout: PanelLayout) => void
 }
 
 /**
- * The three columns, as a pure projection of one snapshot.
+ * The three dockable columns, as a pure projection of one snapshot.
  *
- * Exported separately from {@link FactoryCockpit} so the layout can be rendered
+ * Exported separately from {@link FactoryCockpit} so the board can be rendered
  * against a fixture without a host (offline verification, story-style specs).
  *
- * @param props - translation seat, snapshot, clock, and its completeness.
- * @returns the alert strip (when the snapshot carries any) above the ROSTER /
- *   PIPELINE + WORK OUTPUT / always-on details column grid, or the "waiting for
- *   the full snapshot" notice while only a summary is known.
+ * @param props - translation seat, snapshot, clock, completeness, and layout override/control.
+ * @returns the alert strip above the dockable board, or the "waiting for the
+ *   full snapshot" notice while only a summary is known.
  */
-export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpitBodyProps): ReactNode {
+export function FactoryCockpitBody({
+  t,
+  snapshot,
+  now,
+  complete,
+  initialLayout,
+  layout,
+  onChangeLayout,
+}: FactoryCockpitBodyProps): ReactNode {
   const stats = aggregate(snapshot, now)
   const [choice, setChoice] = useState<{ factoryId: string; role: string } | undefined>(undefined)
   const [selectedStageId, setSelectedStageId] = useState<string | undefined>(undefined)
@@ -2264,11 +3151,31 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
   const [dodFilter, setDodFilter] = useState<DodFilter>('all')
   const [lessonFilter, setLessonFilter] = useState<LessonFilterMode>('all')
   const [lessonRole, setLessonRole] = useState('all')
-  // Collapsed sections survive a reload; SSR never touches localStorage.
-  const [feedCollapsed, toggleFeedCollapsed] = useStoredFlag('section-feed', false)
-  const [artifactsCollapsed, toggleArtifactsCollapsed] = useStoredFlag('section-artifacts', false)
-  const [dodCollapsed, toggleDodCollapsed] = useStoredFlag('section-dod', false)
-  const [evolutionCollapsed, toggleEvolutionCollapsed] = useStoredFlag('section-evolution', false)
+  // The board layout: controlled by the cockpit when provided, otherwise local
+  // (offline checks pass `initialLayout`; a normal mount reads the persisted one).
+  const [internalLayout, setInternalLayout] = useState<PanelLayout>(() => normaliseLayout(initialLayout ?? readLayout()))
+  const activeLayout = layout === undefined ? internalLayout : normaliseLayout(layout)
+
+  const commitLayout = useCallback(
+    (next: PanelLayout) => {
+      const normal = normaliseLayout(next)
+      if (onChangeLayout !== undefined) {
+        onChangeLayout(normal)
+        return
+      }
+      setInternalLayout(normal)
+    },
+    [onChangeLayout],
+  )
+
+  // Persist only locally-owned, user-driven layouts; `initialLayout` is a test /
+  // first-frame override and must never be written back over the stored one. The
+  // write is debounced so pointer-resizing does not hit localStorage per frame.
+  useEffect(() => {
+    if (layout !== undefined || initialLayout !== undefined || typeof window === 'undefined') return undefined
+    const timer = window.setTimeout(() => writeLayout(internalLayout), 50)
+    return () => window.clearTimeout(timer)
+  }, [internalLayout, layout, initialLayout])
 
   const selected = useMemo<SnapshotMember | undefined>(() => {
     const wanted = choice && choice.factoryId === snapshot.id ? snapshot.members.find(m => m.role === choice.role) : undefined
@@ -2325,6 +3232,8 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
   const liveWork = selected ? PULSING_MEMBER_STATUS[selected.status] : false
   const selectedSwatch = selected ? roleSwatch(selected.role, selected.color) : ''
   const workFiltering = workQuery.trim() !== '' || workKind !== 'all' || workUnread || effectiveStageId !== undefined
+  const activeMembers = snapshot.members.filter(member => member.status === 'working' || member.status === 'rework').length
+  const passedDod = snapshot.dod.filter(item => dodVerdict(item) === 'passed').length
   const handleSelectStage = (stageId: string): void => {
     if (selectedStageId === stageId) {
       setSelectedStageId(undefined)
@@ -2334,66 +3243,59 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
     setSelectedStageId(stageId)
   }
 
-  // The three columns are hoisted into a local so the alert strip can be their
-  // preceding sibling — a full-width flex child of `.cf-root`, not a fourth grid
-  // item — without reindenting the grid itself.
-  const columns = (
-    <div className="cf-body">
-      {/* ------------------------------------------------------------ left */}
-      <RosterPanel
-        snapshot={snapshot}
-        t={t}
-        selectedRole={selected?.role}
-        onSelectRole={role => setChoice({ factoryId: snapshot.id, role })}
-        query={rosterQuery}
-        onQuery={setRosterQuery}
-        statusFilter={rosterStatus}
-        onStatusFilter={setRosterStatus}
-        sort={rosterSort}
-        onSort={setRosterSort}
-      />
-
-      {/* ---------------------------------------------------------- middle */}
-      <section className="cf-col cf-mid" aria-label={t('aria.pipeline')}>
-        <div className="cf-pipe">
-          <div className="cf-pipe-head">
-            <span className="cf-col-title cf-mono">{t('pipeline.title')}</span>
-            <span className="cf-col-note cf-mono">
-              {snapshot.pipeline || t('format.none')} · {t('pipeline.subtitle')}
-            </span>
-          </div>
-          {snapshot.stages.length === 0 ? (
-            <EmptyBlock title={t('pipeline.empty')} />
-          ) : (
-            <div className="cf-pipe-track cf-scroll" role="list">
-              {snapshot.stages.map((stage, index) => (
-                <div key={stage.id} role="listitem" style={{ display: 'flex', alignItems: 'center', flex: 'none' }}>
-                  {index > 0 ? <PipelineConnector previous={snapshot.stages[index - 1]} /> : null}
-                  <StageChip
-                    stage={stage}
-                    t={t}
-                    snapshot={snapshot}
-                    selected={selectedStageId === stage.id}
-                    onSelect={() => handleSelectStage(stage.id)}
-                  />
-                </div>
-              ))}
+  const renderModule = (moduleId: PanelModuleId): ReactNode => {
+    switch (moduleId) {
+      case 'roster':
+        return (
+          <RosterContent
+            snapshot={snapshot}
+            t={t}
+            selectedRole={selected?.role}
+            onSelectRole={role => setChoice({ factoryId: snapshot.id, role })}
+            query={rosterQuery}
+            onQuery={setRosterQuery}
+            statusFilter={rosterStatus}
+            onStatusFilter={setRosterStatus}
+            sort={rosterSort}
+            onSort={setRosterSort}
+          />
+        )
+      case 'pipeline':
+        return (
+          <div className="cf-pipe">
+            {snapshot.stages.length === 0 ? (
+              <EmptyBlock title={t('pipeline.empty')} />
+            ) : (
+              <div className="cf-pipe-track cf-scroll" role="list">
+                {snapshot.stages.map((stage, index) => (
+                  <div key={stage.id} role="listitem" style={{ display: 'flex', alignItems: 'center', flex: 'none' }}>
+                    {index > 0 ? <PipelineConnector previous={snapshot.stages[index - 1]} /> : null}
+                    <StageChip
+                      stage={stage}
+                      t={t}
+                      snapshot={snapshot}
+                      selected={selectedStageId === stage.id}
+                      onSelect={() => handleSelectStage(stage.id)}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="cf-pipe-legend cf-mono">
+              <span className="cf-pipe-legend-item">
+                <IconBranch /> {t('pipeline.legend.parallel')}
+              </span>
+              <span className="cf-pipe-legend-item">
+                <IconShield /> {t('pipeline.legend.approval')}
+              </span>
+              <span className="cf-pipe-legend-item">
+                <span className="cf-led" style={{ color: TOKEN.error }} /> {t('pipeline.legend.rework')}
+              </span>
             </div>
-          )}
-          <div className="cf-pipe-legend cf-mono">
-            <span className="cf-pipe-legend-item">
-              <IconBranch /> {t('pipeline.legend.parallel')}
-            </span>
-            <span className="cf-pipe-legend-item">
-              <IconShield /> {t('pipeline.legend.approval')}
-            </span>
-            <span className="cf-pipe-legend-item">
-              <span className="cf-led" style={{ color: TOKEN.error }} /> {t('pipeline.legend.rework')}
-            </span>
           </div>
-        </div>
-
-        {inspector ? (
+        )
+      case 'inspector':
+        return inspector ? (
           <StageInspectorPanel
             snapshot={snapshot}
             t={t}
@@ -2406,131 +3308,127 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
               setStageOnly(false)
             }}
           />
-        ) : null}
-
-        <div className="cf-work">
-          {selected ? (
-            <>
-              <div className="cf-work-head">
-                <div className="cf-work-avatar">
-                  <RoleAvatar
-                    role={selected.role}
-                    swatch={selectedSwatch}
-                    codename={selected.codename}
-                    title={selected.title}
-                    size={32}
-                  />
-                  <span className="cf-work-code cf-mono" style={{ color: roleInk(selectedSwatch) }}>
-                    {selected.codename}
-                  </span>
-                </div>
-                <div className="cf-work-id">
-                  <div className="cf-work-name">
-                    <span>{selected.title}</span>
-                    <span
-                      className="cf-chip cf-mono"
-                      style={{ color: MEMBER_STATUS_COLOR[selected.status], borderColor: wash(MEMBER_STATUS_COLOR[selected.status], 45) }}
-                    >
-                      {t(`member.status.${selected.status}`)}
+        ) : (
+          <div className="cf-module-empty cf-mono">{t('inspector.empty')}</div>
+        )
+      case 'work':
+        return (
+          <div className="cf-work">
+            {selected ? (
+              <>
+                <div className="cf-work-head">
+                  <div className="cf-work-avatar">
+                    <RoleAvatar
+                      role={selected.role}
+                      swatch={selectedSwatch}
+                      codename={selected.codename}
+                      title={selected.title}
+                      size={32}
+                    />
+                    <span className="cf-work-code cf-mono" style={{ color: roleInk(selectedSwatch) }}>
+                      {selected.codename}
                     </span>
                   </div>
-                  <div className="cf-work-duties">{selected.duties || t('format.none')}</div>
+                  <div className="cf-work-id">
+                    <div className="cf-work-name">
+                      <span>{selected.title}</span>
+                      <span
+                        className="cf-chip cf-mono"
+                        style={{ color: MEMBER_STATUS_COLOR[selected.status], borderColor: wash(MEMBER_STATUS_COLOR[selected.status], 45) }}
+                      >
+                        {t(`member.status.${selected.status}`)}
+                      </span>
+                    </div>
+                    <div className="cf-work-duties">{selected.duties || t('format.none')}</div>
+                  </div>
+                  <div className="cf-work-side cf-mono">
+                    <span>
+                      {t('roster.model')}: {selected.model ?? t(selected.tier === 'reasoner' ? 'roster.tier.reasoner' : 'roster.tier.chat')}
+                    </span>
+                    {selected.provider ? <span>{t('roster.details.provider')}: {selected.provider}</span> : null}
+                    {selected.reasoningEffort ? <span>{t('roster.details.effort')}: {selected.reasoningEffort}</span> : null}
+                    {selected.sessionId ? <span>{t('work.session')}: {selected.sessionId.slice(0, 12)}</span> : null}
+                    <span>{t('work.messages', { count: messages.length })}</span>
+                  </div>
                 </div>
-                <div className="cf-work-side cf-mono">
-                  <span>
-                    {t('roster.model')}: {selected.model ?? t(selected.tier === 'reasoner' ? 'roster.tier.reasoner' : 'roster.tier.chat')}
-                  </span>
-                  {selected.provider ? <span>{t('roster.details.provider')}: {selected.provider}</span> : null}
-                  {selected.reasoningEffort ? <span>{t('roster.details.effort')}: {selected.reasoningEffort}</span> : null}
-                  {selected.sessionId ? <span>{t('work.session')}: {selected.sessionId.slice(0, 12)}</span> : null}
-                  <span>{t('work.messages', { count: messages.length })}</span>
+                <div className="cf-toolbar">
+                  <SearchField
+                    t={t}
+                    value={workQuery}
+                    onChange={setWorkQuery}
+                    placeholder={t('work.search')}
+                    ariaLabel={t('work.search')}
+                  />
+                  <FeedKindChips t={t} kind={workKind} onKind={setWorkKind} />
+                  <FilterChip active={workUnread} label={t('work.unreadOnly')} onClick={() => setWorkUnread(value => !value)} />
+                  {effectiveStageId !== undefined ? (
+                    <button type="button" className="cf-tool-btn cf-tool-btn-on" onClick={() => setStageOnly(false)}>
+                      {t('inspector.stageFilter', { stage: stageName(snapshot, effectiveStageId) ?? effectiveStageId })} ×
+                    </button>
+                  ) : null}
                 </div>
-              </div>
-              <div className="cf-toolbar">
-                <SearchField
-                  t={t}
-                  value={workQuery}
-                  onChange={setWorkQuery}
-                  placeholder={t('work.search')}
-                  ariaLabel={t('work.search')}
-                />
-                <FeedKindChips t={t} kind={workKind} onKind={setWorkKind} />
-                <FilterChip active={workUnread} label={t('work.unreadOnly')} onClick={() => setWorkUnread(value => !value)} />
-                {effectiveStageId !== undefined ? (
-                  <button type="button" className="cf-tool-btn cf-tool-btn-on" onClick={() => setStageOnly(false)}>
-                    {t('inspector.stageFilter', { stage: stageName(snapshot, effectiveStageId) ?? effectiveStageId })} ×
-                  </button>
+                <div className="cf-stream cf-scroll">
+                  <div className="cf-stream-head cf-mono">{t('work.title')}</div>
+                  {roleMessages.length === 0 ? (
+                    <EmptyBlock title={t('work.streamEmpty')} body={t('work.empty.body')} />
+                  ) : messages.length === 0 ? (
+                    <EmptyBlock title={t('work.filteredEmptyTitle')} body={t('work.filteredEmptyBody')} />
+                  ) : (
+                    messages.map((message, index) => (
+                      <MessageRow
+                        key={message.id}
+                        snapshot={snapshot}
+                        t={t}
+                        message={message}
+                        caret={liveWork && !workFiltering && index === messages.length - 1}
+                      />
+                    ))
+                  )}
+                </div>
+                {selected.spawnError ? (
+                  <div className="cf-halt cf-mono" style={{ color: TOKEN.error }}>
+                    {t('work.spawnError')}: {selected.spawnError}
+                  </div>
                 ) : null}
+              </>
+            ) : (
+              <div className="cf-fill cf-scroll">
+                <EmptyBlock title={t('work.none')} body={t('work.empty.body')} />
               </div>
-              <div className="cf-stream cf-scroll">
-                <div className="cf-stream-head cf-mono">{t('work.title')}</div>
-                {roleMessages.length === 0 ? (
-                  <EmptyBlock title={t('work.streamEmpty')} body={t('work.empty.body')} />
-                ) : messages.length === 0 ? (
-                  <EmptyBlock title={t('work.filteredEmptyTitle')} body={t('work.filteredEmptyBody')} />
-                ) : (
-                  messages.map((message, index) => (
-                    <MessageRow
-                      key={message.id}
-                      snapshot={snapshot}
-                      t={t}
-                      message={message}
-                      caret={liveWork && !workFiltering && index === messages.length - 1}
-                    />
-                  ))
-                )}
+            )}
+            <div className="cf-halt cf-mono">
+              <span>
+                {t('header.progress')} {stats.overall}%
+              </span>
+              <div className="cf-meter" role="progressbar" aria-label={t('aria.progress', { percent: stats.overall })} aria-valuenow={stats.overall} aria-valuemin={0} aria-valuemax={100}>
+                <div className="cf-meter-fill" style={{ width: `${stats.overall}%`, background: progressColor }} />
               </div>
-              {selected.spawnError ? (
-                <div className="cf-halt cf-mono" style={{ color: TOKEN.error }}>
-                  {t('work.spawnError')}: {selected.spawnError}
-                </div>
-              ) : null}
-            </>
-          ) : (
-            <div className="cf-fill cf-scroll">
-              <EmptyBlock title={t('work.none')} body={t('work.empty.body')} />
+              <span>
+                {t('header.tokens')} {formatTokens(stats.tokens)}
+              </span>
+              <span>
+                {activeStages.length > 0 ? `${activeStages[0]?.name ?? ''}` : t('format.none')}
+              </span>
             </div>
-          )}
-          <div className="cf-halt cf-mono">
-            <span>
-              {t('header.progress')} {stats.overall}%
-            </span>
-            <div className="cf-meter" role="progressbar" aria-label={t('aria.progress', { percent: stats.overall })} aria-valuenow={stats.overall} aria-valuemin={0} aria-valuemax={100}>
-              <div className="cf-meter-fill" style={{ width: `${stats.overall}%`, background: progressColor }} />
-            </div>
-            <span>
-              {t('header.tokens')} {formatTokens(stats.tokens)}
-            </span>
-            <span>
-              {activeStages.length > 0 ? `${activeStages[0]?.name ?? ''}` : t('format.none')}
-            </span>
           </div>
-        </div>
-      </section>
-
-      {/* ----------------------------------------------------------- right */}
-      <aside className="cf-col cf-right" aria-label={t('aria.detail')}>
-        {/* One scroll container, four collapsible sections: the column answers
-            "what is happening / what exists / what is still owed / what was
-            learned" without a tab switch, and each section header sticks while
-            its own rows scroll under it. */}
-        <div className="cf-right-scroll cf-scroll">
-          <FeedSection
+        )
+      case 'feed':
+        return (
+          <FeedContent
             snapshot={snapshot}
             t={t}
-            collapsed={feedCollapsed}
-            onToggleCollapsed={toggleFeedCollapsed}
             query={feedQuery}
             onQuery={setFeedQuery}
             kind={feedKind}
             onKind={setFeedKind}
           />
-          <ArtifactsSection
+        )
+      case 'artifacts':
+        return (
+          <ArtifactsContent
             snapshot={snapshot}
             t={t}
             now={now}
-            collapsed={artifactsCollapsed}
-            onToggleCollapsed={toggleArtifactsCollapsed}
             query={artifactQuery}
             onQuery={setArtifactQuery}
             sort={artifactSort}
@@ -2538,36 +3436,81 @@ export function FactoryCockpitBody({ t, snapshot, now, complete }: FactoryCockpi
             stageId={effectiveStageId}
             onClearStage={() => setStageOnly(false)}
           />
-          <DodSection
+        )
+      case 'dod':
+        return <DodContent snapshot={snapshot} t={t} filter={dodFilter} onFilter={setDodFilter} />
+      case 'evolution':
+        return (
+          <EvolutionContent
             snapshot={snapshot}
             t={t}
-            collapsed={dodCollapsed}
-            onToggleCollapsed={toggleDodCollapsed}
-            filter={dodFilter}
-            onFilter={setDodFilter}
-          />
-          <EvolutionSection
-            snapshot={snapshot}
-            t={t}
-            collapsed={evolutionCollapsed}
-            onToggleCollapsed={toggleEvolutionCollapsed}
             filter={lessonFilter}
             onFilter={setLessonFilter}
             role={lessonRole}
             onRole={setLessonRole}
           />
-        </div>
-      </aside>
-    </div>
-  )
+        )
+      default:
+        return null
+    }
+  }
+
+  const moduleNote = (moduleId: PanelModuleId): string | undefined => {
+    switch (moduleId) {
+      case 'roster':
+        return t('roster.active', { active: activeMembers, total: snapshot.members.length })
+      case 'pipeline':
+        return `${snapshot.pipeline || t('format.none')} · ${t('pipeline.subtitle')}`
+      case 'inspector':
+        return inspector ? inspector.stage.name : t('format.none')
+      case 'work':
+        return selected ? t('work.messages', { count: messages.length }) : t('format.none')
+      case 'feed':
+        return t('section.feedNote', { count: filterFeedMessages(snapshot.feed, { query: feedQuery, kind: feedKind }).length })
+      case 'artifacts':
+        return t('section.artifactsNote', {
+          count: filterArtifacts(snapshot.artifacts, { query: artifactQuery, stageId: effectiveStageId }).length,
+        })
+      case 'dod':
+        return t('section.dodNote', { passed: passedDod, total: snapshot.dod.length })
+      case 'evolution':
+        return t('section.evolutionNote', {
+          count: filterLessons(snapshot.evolution?.lessons ?? [], lessonFilter, resolveLessonRole(snapshot, lessonRole)).length,
+        })
+      default:
+        return undefined
+    }
+  }
+
+  // The evolution module only exists when the snapshot carries the projection;
+  // the layout keeps it (so it comes back when the host projects a ledger again)
+  // but the board is rendered without it, preserving the old "no evolution → no
+  // section at all" behaviour that the offline checks pin.
+  const displayLayout: PanelLayout =
+    snapshot.evolution !== undefined
+      ? activeLayout
+      : {
+          ...activeLayout,
+          columns: {
+            left: activeLayout.columns.left.filter(id => id !== 'evolution'),
+            mid: activeLayout.columns.mid.filter(id => id !== 'evolution'),
+            right: activeLayout.columns.right.filter(id => id !== 'evolution'),
+          },
+        }
 
   return (
     <>
-      {/* Above the columns and full width: the panel's only channel for telling
+      {/* Above the board and full width: the panel's only channel for telling
           someone that the pipeline is waiting on them. `AlertStrip` renders
           nothing at all when the snapshot carries no alerts. */}
       <AlertStrip t={t} alerts={snapshot.alerts} />
-      {columns}
+      <PanelBoard
+        t={t}
+        layout={displayLayout}
+        onChangeLayout={commitLayout}
+        renderModule={renderModule}
+        moduleNote={moduleNote}
+      />
     </>
   )
 }
@@ -2606,6 +3549,10 @@ export interface FactoryCockpitHeaderProps {
   readonly paused?: boolean
   /** Toggles the automatic poller; absent in an offline fixture, where the control is inert. */
   readonly onTogglePause?: () => void
+  /** Current board layout; with {@link onChangeLayout} present the header shows the layout menu. */
+  readonly layout?: PanelLayout
+  /** Persist a layout change from the header menu. */
+  readonly onChangeLayout?: (layout: PanelLayout) => void
 }
 
 /** Per-scope chip colour. `picked` is amber: an override of the session scope. */
@@ -2638,6 +3585,8 @@ export function FactoryCockpitHeader({
   scope,
   paused = false,
   onTogglePause,
+  layout,
+  onChangeLayout,
 }: FactoryCockpitHeaderProps): ReactNode {
   const [briefOpen, setBriefOpen] = useState(false)
   const [hitsOpen, setHitsOpen] = useState(false)
@@ -2829,6 +3778,9 @@ export function FactoryCockpitHeader({
               ))}
             </select>
           ) : null}
+          {layout !== undefined && onChangeLayout !== undefined ? (
+            <LayoutMenu t={t} layout={layout} onChangeLayout={onChangeLayout} />
+          ) : null}
           <button
             type="button"
             className={paused ? 'cf-btn cf-btn-on cf-mono' : 'cf-btn cf-mono'}
@@ -2920,6 +3872,16 @@ export function FactoryCockpit(props: FactoryCockpitProps): ReactNode {
   // Auto-refresh is a user-controlled switch: pausing stops the interval, and
   // resuming schedules an immediate read (never waits for the next tick).
   const [paused, setPaused] = useState(false)
+  // Dockable-board layout: read once (SSR-safe default), shared by the header's
+  // layout menu and the board itself so both always show the same arrangement.
+  const [layout, setLayout] = useState<PanelLayout>(() => readLayout())
+  // Persist user-driven layout changes with a short debounce: pointer-resizing a
+  // column or module would otherwise write localStorage on every frame.
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const timer = window.setTimeout(() => writeLayout(layout), 50)
+    return () => window.clearTimeout(timer)
+  }, [layout])
   /**
    * The session this panel speaks for.
    *
@@ -2968,9 +3930,19 @@ export function FactoryCockpit(props: FactoryCockpitProps): ReactNode {
         scope={scope}
         paused={paused}
         onTogglePause={togglePause}
+        layout={layout}
+        onChangeLayout={setLayout}
       />
       {snapshot ? (
-        <FactoryCockpitBody key={snapshot.id} t={t} snapshot={snapshot} now={now} complete={feed.complete} />
+        <FactoryCockpitBody
+          key={snapshot.id}
+          t={t}
+          snapshot={snapshot}
+          now={now}
+          complete={feed.complete}
+          layout={layout}
+          onChangeLayout={setLayout}
+        />
       ) : (
         <div className="cf-fill cf-scroll">
           <EmptyBlock

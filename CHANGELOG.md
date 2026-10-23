@@ -81,6 +81,13 @@
   `kind/artifact/expect/run/securityOnly`；工厂 `approvedAt/securityHits/securitySource/
   deliveryPath`。服务端投影对模板数组/门禁对象做值拷贝，避免客户端污染流水线注册表。
   （本次提交）
+- **驾驶舱升级为 Photoshop 式可停靠面板。** 8 个板块（编制/流水线/阶段检查器/工作输出/
+  实时动态/工件/DoD/进化）可在三栏内拖动重排、跨栏停靠、隐藏与恢复；两条栏宽分隔条可
+  拖动（双击复位、键盘步进），板块高度可拖拽、可折叠，布局全部持久化到
+  localStorage（`dsh-code-factory.layout.v1`），支持一键恢复默认。新增
+  `src/client/layout.ts` 纯布局模型（默认/容错校验/夹紧/缺失模块还原/存储降级），
+  拖动落点对同栏向后移动做了 index-1 修正；仍保留右列既有 DOM 契约与旧验收。
+  （本次提交）
 
 ### 已知边界
 

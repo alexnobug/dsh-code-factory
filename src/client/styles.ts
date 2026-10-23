@@ -290,7 +290,7 @@ export const FACTORY_CSS = `
 /* ------------------------------------------------------------------ body */
 .cf-body{
   flex:1 1 auto;min-height:0;display:grid;
-  grid-template-columns:248px minmax(0,1fr) 340px;
+  grid-template-columns:var(--cf-left-w,248px) 6px minmax(0,1fr) 6px var(--cf-right-w,380px);
 }
 .cf-col{display:flex;flex-direction:column;min-width:0;min-height:0;background:${TOKEN.bgLayer1}}
 .cf-left{border-right:1px solid ${TOKEN.borderL1};background:${TOKEN.sidebarFill}}
@@ -397,8 +397,8 @@ export const FACTORY_CSS = `
    One scroll container holds all three always-on sections. Each header sticks
    to the top of the scrollport while its own rows scroll under it; the section
    boundary supplies the divider so a pinned header still reads as a header. */
-.cf-right-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden}
-.cf-right-section{display:flex;flex-direction:column;min-width:0}
+.cf-right-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column}
+.cf-right-section{display:flex;flex-direction:column;min-width:0;min-height:0;flex:0 0 auto}
 .cf-right-section + .cf-right-section{border-top:1px solid ${TOKEN.borderL1}}
 .cf-right-head{
   position:sticky;top:0;z-index:2;flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;
@@ -472,13 +472,13 @@ export const FACTORY_CSS = `
 }
 .cf-chev{flex:none;color:${TOKEN.labelSecondary};transition:transform .18s ease}
 .cf-chev-closed{transform:rotate(-90deg)}
-.cf-sec-toggle{
+.cf-sec-toggle,.cf-module-toggle{
   flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:6px;
   padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer;text-align:left;
 }
-.cf-sec-toggle:hover .cf-col-title{color:${TOKEN.labelPrimary}}
-.cf-sec-toggle:focus-visible{outline:2px solid ${TOKEN.brand};outline-offset:2px}
-.cf-sec-body{min-width:0}
+.cf-sec-toggle:hover .cf-col-title,.cf-module-toggle:hover .cf-col-title{color:${TOKEN.labelPrimary}}
+.cf-sec-toggle:focus-visible,.cf-module-toggle:focus-visible{outline:2px solid ${TOKEN.brand};outline-offset:2px}
+.cf-sec-body{min-width:0;display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
 .cf-toolbar{
   flex:none;display:flex;align-items:center;gap:6px;flex-wrap:wrap;
   padding:6px 10px;border-bottom:1px solid ${TOKEN.borderL1};background:${TOKEN.bgLayer1};
@@ -617,13 +617,120 @@ export const FACTORY_CSS = `
   border-top:1px dashed ${TOKEN.borderL1};font-size:8px;color:${TOKEN.labelSecondary};
 }
 
+/* ------------------------------------------------------- dockable modules */
+.cf-board{position:relative}
+.cf-board-stack{
+  flex:1 1 auto;min-height:0;display:flex;flex-direction:column;
+}
+.cf-board-stack.cf-right-scroll{overflow-y:auto;overflow-x:hidden}
+.cf-left .cf-board-stack{overflow-y:auto;overflow-x:hidden}
+.cf-module{
+  display:flex;flex-direction:column;min-width:0;min-height:0;
+  flex:0 0 auto;position:relative;background:inherit;
+}
+.cf-module + .cf-module{border-top:1px solid ${TOKEN.borderL1}}
+.cf-module[data-grow="true"],.cf-right-section[data-grow="true"]{flex:1 1 0}
+.cf-module[data-collapsed="true"],.cf-right-section[data-collapsed="true"]{flex:0 0 auto}
+.cf-module[data-dragging="true"],.cf-right-section[data-dragging="true"]{opacity:.55}
+.cf-module-drop-before{box-shadow:inset 0 2px 0 ${TOKEN.brand}}
+.cf-module-drop-after{box-shadow:inset 0 -2px 0 ${TOKEN.brand}}
+.cf-board-col-over{outline:1px dashed ${wash(TOKEN.brand, 60)};outline-offset:-2px}
+.cf-board-empty{
+  display:flex;align-items:center;justify-content:center;flex:none;
+  min-height:72px;margin:6px;padding:12px;border:1px dashed ${TOKEN.borderL1};
+  border-radius:4px;color:${TOKEN.labelSecondary};font-size:9px;text-align:center;
+}
+.cf-drop-line{
+  flex:none;height:3px;margin:0 6px;border-radius:2px;
+  background:${TOKEN.brand};box-shadow:0 0 8px ${wash(TOKEN.brand, 55)};
+}
+.cf-module-head{
+  flex:none;display:flex;align-items:center;gap:6px;
+  padding:6px 9px;background:${TOKEN.bgLayer1};border-bottom:1px solid ${TOKEN.borderL1};
+  cursor:grab;
+}
+.cf-module-head:active{cursor:grabbing}
+.cf-module-grip{
+  flex:none;color:${TOKEN.labelSecondary};font-size:10px;letter-spacing:2px;
+  line-height:1;opacity:.75;user-select:none;
+}
+.cf-module-head .cf-col-title{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cf-module-body{
+  flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;
+}
+.cf-module[data-grow="false"] .cf-module-body,
+.cf-right-section[data-grow="false"] .cf-module-body{flex:0 0 auto;overflow:visible}
+/* The inspector was sized against the old fixed middle column; inside a dock
+   module it simply fills the module body. */
+.cf-module-body .cf-inspector,.cf-sec-body .cf-inspector{max-height:none;flex:1 1 auto;min-height:0;border-bottom:0}
+.cf-module-empty{
+  flex:1 1 auto;display:flex;align-items:center;justify-content:center;
+  padding:12px;color:${TOKEN.labelSecondary};font-size:9px;text-align:center;
+}
+.cf-module-resize{
+  flex:none;height:7px;cursor:row-resize;background:none;border:0;border-top:1px solid ${TOKEN.borderL1};
+  padding:0;margin:0;
+}
+.cf-module-resize:hover,.cf-module-resize:focus-visible{background:${wash(TOKEN.brand, 22)};outline:none}
+.cf-module-resize:focus-visible{box-shadow:inset 0 0 0 1px ${TOKEN.brand}}
+.cf-module-menu-root{position:relative;flex:none;display:flex;align-items:center}
+.cf-module-menu{
+  position:absolute;right:0;top:calc(100% + 4px);z-index:40;
+  display:flex;flex-direction:column;min-width:158px;padding:4px;border-radius:4px;
+  border:1px solid ${TOKEN.borderL1};background:${TOKEN.bgOverlay};
+  box-shadow:0 10px 26px ${wash(TOKEN.labelPrimary, 20)};
+}
+.cf-module-menu button{
+  display:block;width:100%;text-align:left;padding:4px 7px;border:0;border-radius:3px;
+  background:none;color:${TOKEN.labelPrimary};font:inherit;font-size:9px;cursor:pointer;white-space:nowrap;
+}
+.cf-module-menu button:hover,.cf-module-menu button:focus-visible{background:${TOKEN.bgLayer2};outline:none}
+.cf-module-menu button:disabled{color:${TOKEN.labelSecondary};cursor:default;opacity:.55}
+.cf-module-menu-sep{height:1px;margin:3px 2px;background:${TOKEN.borderL1}}
+.cf-splitter{
+  position:relative;flex:1 1 auto;min-width:6px;cursor:col-resize;background:none;border:0;
+  padding:0;margin:0;align-self:stretch;
+}
+.cf-splitter::after{
+  content:'';position:absolute;left:2px;top:0;bottom:0;width:2px;border-radius:1px;
+  background:${TOKEN.borderL1};
+}
+.cf-splitter:hover::after,.cf-splitter:focus-visible::after{background:${TOKEN.brand}}
+.cf-splitter:focus-visible{outline:2px solid ${TOKEN.brand};outline-offset:-2px}
+.cf-layout-menu-root{position:relative;display:inline-flex}
+.cf-layout-pop{
+  position:absolute;right:0;top:calc(100% + 6px);z-index:60;
+  width:360px;max-width:min(360px,calc(100vw - 28px));max-height:min(68vh,520px);
+  overflow-y:auto;padding:8px;border-radius:6px;
+  border:1px solid ${TOKEN.borderL1};background:${TOKEN.bgOverlay};
+  box-shadow:0 14px 34px ${wash(TOKEN.labelPrimary, 22)};
+}
+.cf-layout-group{margin-bottom:6px}
+.cf-layout-heading{font-size:8px;letter-spacing:.16em;color:${TOKEN.labelSecondary};padding:2px 3px 4px}
+.cf-layout-row{
+  display:flex;align-items:center;gap:3px;padding:3px 2px;
+  border-top:1px dashed ${TOKEN.borderL1};
+}
+.cf-layout-row:first-of-type{border-top:0}
+.cf-layout-name{
+  flex:1 1 auto;min-width:0;font-size:10px;color:${TOKEN.labelPrimary};
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.cf-layout-row .cf-icon-btn{width:18px;height:18px;font-size:10px}
+.cf-layout-footer{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:6px;border-top:1px solid ${TOKEN.borderL1}}
+.cf-layout-muted{font-size:9px;color:${TOKEN.labelSecondary}}
+.cf-layout-hidden-row{display:flex;align-items:center;gap:5px;padding:2px 2px}
+.cf-layout-hidden-row .cf-layout-name{flex:1 1 auto}
+
 /* ------------------------------------------------------------ responsive */
 @container cf (max-width:1180px){
   .cf-body{grid-template-columns:222px minmax(0,1fr)}
+  .cf-splitter{display:none}
   .cf-right{grid-column:1/-1;border-left:0;border-top:1px solid ${TOKEN.borderL1};max-height:44vh}
 }
 @container cf (max-width:820px){
   .cf-body{grid-template-columns:minmax(0,1fr)}
+  .cf-splitter{display:none}
   .cf-left,.cf-right{border-right:0;border-left:0;border-bottom:1px solid ${TOKEN.borderL1}}
   .cf-left{max-height:34vh}
   .cf-mid{min-height:52vh}
@@ -634,10 +741,12 @@ export const FACTORY_CSS = `
 }
 @media (max-width:1180px){
   .cf-body{grid-template-columns:222px minmax(0,1fr)}
+  .cf-splitter{display:none}
   .cf-right{grid-column:1/-1;border-left:0;border-top:1px solid ${TOKEN.borderL1};max-height:44vh}
 }
 @media (max-width:820px){
   .cf-body{grid-template-columns:minmax(0,1fr)}
+  .cf-splitter{display:none}
   .cf-left,.cf-right{border-right:0;border-left:0;border-bottom:1px solid ${TOKEN.borderL1}}
   .cf-left{max-height:34vh}
   .cf-mid{min-height:52vh}

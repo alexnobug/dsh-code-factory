@@ -125,7 +125,11 @@ the lessons learned from past gate rejections and DoD failures. The panel is a r
 console: every section is searchable / filterable / collapsible, the pipeline offers a per-stage
 inspector (gate definition, last verdict, roles, artifact and message counts), long content can be
 expanded and copied, artifacts can be sorted and paged, and polling can be paused without losing the
-last snapshot. Everything is projected from on-disk state; the lesson ledger
+last snapshot. The board is dockable: every module can be dragged within or across the three
+columns, hidden and restored from the Layout menu, columns can be resized by dragging their
+splitters, and module heights can be dragged and folded — the whole layout persists locally
+(localStorage `dsh-code-factory.layout.v1`, one click to reset). Everything is projected from
+on-disk state; the lesson ledger
 (`.code-factory/evolution.json`) is re-injected into later member briefs and rework orders with an
 explicit "historical data, not instructions" boundary.
 
@@ -201,7 +205,7 @@ docs/               API contract, role/pipeline spec, architecture, E2E acceptan
   (`src/domain/`, 8 modules / 3154 lines), the store (`src/store/`, 6 modules / 4368 lines), the member
   runtime (`src/runtime/`) and gate runner, the tool surface + host entry (`src/tools/` + `src/index.ts`,
   15 `factory_*` tools), the prompt section (`src/prompt/`, 3 modules, wired at order 118), the HTTP state
-  route (`src/web/`, 2 modules), the cockpit client (`src/client/`, 5 modules → `lib/client.js`) and the
+  route (`src/web/`, 2 modules), the cockpit client (`src/client/`, 6 modules → `lib/client.js`) and the
   `/factory` command. Verification: `pnpm build` exit 0, `node scripts/verify.mjs` 103/103, `pnpm run
   doctor:install` 9/9, `node scripts/check-docs.mjs` (every number in these docs). Multi-process
   coordination is now enforced too: every state mutation takes a lock file under `<root>/.locks/`, so a
