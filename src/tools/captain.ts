@@ -31,6 +31,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ParameterPropertySpec, ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
 
 import { TASK_TYPE_IDS } from '../domain/task-types.js'
+import { IMPROVEMENT_STATUSES, IMPROVEMENT_TARGETS } from '../shared/types.js'
 import { CAPTAIN_TOOL_NAMES } from '../runtime/tool-surface.js'
 import {
   approveFactory,
@@ -339,7 +340,46 @@ const STATUS_LESSON_ROWS = {
   },
 } as const satisfies ValueSchemaSpec
 
-/** Workspace evolution summary: full-ledger roll-up + the newest 5 lessons. */
+/** One derived plugin-improvement proposal row (`target` / `status` are closed sets). */
+const STATUS_IMPROVEMENT_ROWS = {
+  type: 'array',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      id: { type: 'string', required: true },
+      title: { type: 'string', required: true },
+      target: { type: 'string', required: true, enum: IMPROVEMENT_TARGETS },
+      targetFile: { type: 'string' },
+      suggestion: { type: 'string', required: true },
+      rationale: { type: 'string', required: true },
+      role: { type: 'string' },
+      stage: { type: 'string' },
+      evidenceCount: { type: 'number', required: true },
+      status: { type: 'string', required: true, enum: IMPROVEMENT_STATUSES },
+      lastAt: { type: 'number', required: true },
+    },
+  },
+} as const satisfies ValueSchemaSpec
+
+/** Derived improvement backlog: whole-backlog roll-up + the hottest 5 proposals. */
+const IMPROVEMENTS_SUMMARY = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    total: { type: 'number', required: true },
+    open: { type: 'number', required: true },
+    validated: { type: 'number', required: true },
+    proposals: { ...STATUS_IMPROVEMENT_ROWS, required: true },
+  },
+} as const satisfies ValueSchemaSpec
+
+/**
+ * Workspace evolution summary: full-ledger roll-up + the newest 5 lessons, plus
+ * the derived plugin-improvement backlog. `improvements` is optional on purpose:
+ * the engine omits it when the derivation fails (never a fabricated empty
+ * backlog), and the status summary stays silent when nothing qualified.
+ */
 const EVOLUTION_SUMMARY = {
   type: 'object',
   additionalProperties: false,
@@ -349,6 +389,7 @@ const EVOLUTION_SUMMARY = {
     resolved: { type: 'number', required: true },
     lastAt: { type: 'number' },
     lessons: { ...STATUS_LESSON_ROWS, required: true },
+    improvements: IMPROVEMENTS_SUMMARY,
   },
 } as const satisfies ValueSchemaSpec
 
@@ -684,6 +725,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
           + '执行者不在场的 stranded 成员；`uncertain` = 无法判定，无可用探针）。'
           + '本工具不写盘、不派发、不唤醒任何成员。不带参数时列出本工作区的工厂索引，并回退到当前会话自己的工厂。'
           + '`evolution` 是工作区进化教训库的只读摘要（total / recurring / resolved / lastAt + 最近 5 条）：门禁打回与 DoD 失败会自动入库。'
+          + '其中跨任务反复出现的教训会提炼成插件改进建议（`evolution.improvements`：目标文件 / 具体建议 / 是否已验证），供规划与复盘时落实。'
           + '何时用：每次做推进决定之前——不要凭记忆推进流水线；nextAction 会按当前阶段状态给出唯一正确的下一步。',
         parameters: {
           factoryId: { type: 'string', description: '要查看的工厂 id；省略则取当前会话（队长或成员）所属的工厂。' },

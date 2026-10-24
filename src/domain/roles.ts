@@ -1,13 +1,21 @@
 /**
- * roles.ts — the 12-job role registry.
+ * roles.ts — the role registry.
  *
- * 1:1 port of the prototype's 角色注册表 (实施方案 §1.2 角色表 /
- * `app/src/lib/data.ts` AGENTS): same twelve jobs, same codenames, tiers,
- * colours and duties. Role ids follow the prototype table **except the security
- * job**, which this registry calls `security_eng` because the router rule and
- * the task contract name it that way — the prototype's `sec_eng` stays valid
- * through {@link ROLE_ALIASES}, and {@link PROTOTYPE_ROLE_ID_ALIASES} records
- * the full mapping so the deviation is explicit rather than accidental.
+ * The **canonical 12** are a 1:1 port of the prototype's 角色注册表 (实施方案
+ * §1.2 角色表 / `app/src/lib/data.ts` AGENTS): same twelve jobs, same codenames,
+ * tiers, colours and duties. Role ids follow the prototype table **except the
+ * security job**, which this registry calls `security_eng` because the router
+ * rule and the task contract name it that way — the prototype's `sec_eng` stays
+ * valid through {@link ROLE_ALIASES}, and {@link PROTOTYPE_ROLE_ID_ALIASES}
+ * records the full mapping so the deviation is explicit rather than accidental.
+ *
+ * Two groups sit outside that canonical 12:
+ *  - {@link EXTRA_ROLES} — optional add-ons (`perf` / `po` / `tech_writer`) the
+ *    cap trims first;
+ *  - {@link SPECIALIST_ROLES} — platform-specific frontend jobs
+ *    (`web_dev` / `flutter_dev` / `mini_program_dev`) that the router assigns
+ *    automatically into the frontend slot, with the generic `fe_dev` kept as the
+ *    back-compat fallback.
  *
  * Every other spelling used by the Kimi skeleton, the captain protocol or early
  * docs (`security_eng`, `architect`, `frontend_dev`, `backend_dev`, `DBA`, …) is
@@ -299,13 +307,75 @@ export const EXTRA_ROLES: readonly RoleDef[] = [
   }),
 ]
 
+/**
+ * Frontend specialists: platform-specific implementation jobs.
+ *
+ * They are **not** part of the canonical 12 (the prototype roster table stays
+ * untouched) and they are not add-ons that get trimmed first either: the router
+ * *auto-assigns* exactly one of them into the frontend slot (`fe_dev`) after
+ * detecting the platform, and `ROLE_FALLBACKS` resolves the pipeline's generic
+ * `fe_dev` stage slot to whichever specialist the team actually has.
+ *
+ * `fe_dev` survives as the generic/back-compat frontend role — an explicit old
+ * roster, an old `factory.json` member row, and a brief whose platform cannot be
+ * pinned down all still resolve to it.
+ */
+export const SPECIALIST_ROLES: readonly RoleDef[] = [
+  role({
+    id: 'web_dev',
+    title: 'Web前端工程师',
+    codename: 'WEB',
+    tier: 'reasoner',
+    color: '#10b981',
+    duties: 'Web 页面与组件实现 · 响应式适配 · 构建自检。按 UI 稿与 API 契约开发。',
+    outputs: ['src/frontend/'],
+    ironRules: [
+      '禁止擅改接口契约；契约有疑义时用 factory_block 上报',
+      '只写 src/frontend/ 子树，越界写入判失败',
+      '必须做响应式适配（移动端 / 桌面端断点），并真实执行构建命令、把退出码写进上报证据',
+    ],
+  }),
+  role({
+    id: 'flutter_dev',
+    title: 'Flutter工程师',
+    codename: 'FT',
+    tier: 'reasoner',
+    color: '#06b6d4',
+    duties: 'Flutter 应用实现 · Dart / Widget 组合 · 平台通道与构建自检。',
+    outputs: ['lib/', 'test/'],
+    ironRules: [
+      '禁止擅改接口契约；契约有疑义时用 factory_block 上报',
+      '只写 lib/ 与 test/ 子树，越界写入判失败',
+      'Dart 代码必须通过 flutter analyze / flutter test（或等价命令），真实退出码写进上报证据；平台通道须说明两端实现',
+    ],
+  }),
+  role({
+    id: 'mini_program_dev',
+    title: '小程序工程师',
+    codename: 'MP',
+    tier: 'reasoner',
+    color: '#ec4899',
+    duties: '小程序页面与组件实现 · 包体积控制 · 真机自检。按目标框架的平台限制开发。',
+    outputs: ['miniprogram/'],
+    ironRules: [
+      '禁止擅改接口契约；契约有疑义时用 factory_block 上报',
+      '只写 miniprogram/ 子树，越界写入判失败',
+      '必须说明目标框架（原生 / uni-app / Taro）并遵守其限制（包体积、真机预览、不可用 DOM/BOM）',
+    ],
+  }),
+]
+
 /* ---------------------------------------------------------------- indexes */
 
 /** Canonical id → definition (12 entries). */
 export const ROLE_BY_ID: Readonly<Record<string, RoleDef>> = indexRoles(ROLES)
 
-/** Canonical id plus add-on id → definition (15 entries). */
-export const ALL_ROLE_BY_ID: Readonly<Record<string, RoleDef>> = indexRoles([...ROLES, ...EXTRA_ROLES])
+/** Canonical id plus add-on and specialist id → definition (18 entries). */
+export const ALL_ROLE_BY_ID: Readonly<Record<string, RoleDef>> = indexRoles([
+  ...ROLES,
+  ...EXTRA_ROLES,
+  ...SPECIALIST_ROLES,
+])
 
 /** Canonical ids in roster order. */
 export const ROLE_IDS: readonly string[] = ROLES.map((def) => def.id)
@@ -371,6 +441,25 @@ export const ROLE_ALIASES: Readonly<Record<string, string>> = {
   技术文档工程师: 'tech_writer',
   性能工程师: 'perf',
   产品负责人: 'po',
+  // 前端平台细分：旧拼写仍然有效（canonicalRoleId 会先转小写，故中文键也用小写）。
+  前端开发: 'fe_dev',
+  web前端工程师: 'web_dev',
+  flutter工程师: 'flutter_dev',
+  小程序工程师: 'mini_program_dev',
+  // 前端平台 specialist 的英文别名
+  web_frontend: 'web_dev',
+  webdev: 'web_dev',
+  frontend_web: 'web_dev',
+  flutter: 'flutter_dev',
+  dart: 'flutter_dev',
+  dart_dev: 'flutter_dev',
+  mini_program: 'mini_program_dev',
+  miniprogram: 'mini_program_dev',
+  weapp: 'mini_program_dev',
+  wechat_mini: 'mini_program_dev',
+  mp_dev: 'mini_program_dev',
+  // 平台简写也能直接作为角色输入（与「小程序工程师」等价）
+  小程序: 'mini_program_dev',
 }
 
 /**
@@ -408,6 +497,16 @@ export const SECURITY_ROLE_ID = 'security_eng'
 /** Every id that denotes the security specialist. */
 export const SECURITY_ROLE_IDS: readonly string[] = [SECURITY_ROLE_ID, 'sec_eng']
 
+/**
+ * The generic frontend role: a stage slot and a back-compat id, not the default
+ * assignment any more. New rosters get one of {@link FRONTEND_SPECIALIST_ROLE_IDS}
+ * and resolve the pipeline's `fe_dev` slot through `ROLE_FALLBACKS`.
+ */
+export const GENERIC_FRONTEND_ROLE_ID = 'fe_dev'
+
+/** Platform-specific frontend specialists, in detection preference order. */
+export const FRONTEND_SPECIALIST_ROLE_IDS: readonly string[] = ['web_dev', 'flutter_dev', 'mini_program_dev']
+
 /** Suffix that marks an implementation job (`fe_dev`, `be_dev`, …). */
 export const DEV_ROLE_SUFFIX = '_dev'
 
@@ -423,12 +522,15 @@ export const TRIAD_BASE_ROLES: readonly string[] = ['pm', 'qa']
 export const ROLE_FALLBACKS: Readonly<Record<string, readonly string[]>> = {
   pm: [],
   router: [],
-  ui_designer: ['fe_dev', 'pm'],
+  ui_designer: ['web_dev', 'flutter_dev', 'mini_program_dev', 'fe_dev', 'pm'],
   sys_arch: ['be_dev', 'pm'],
   db_arch: ['be_dev', 'sys_arch', 'pm'],
   api_designer: ['sys_arch', 'be_dev', 'pm'],
-  fe_dev: ['be_dev'],
-  be_dev: ['fe_dev'],
+  fe_dev: ['web_dev', 'flutter_dev', 'mini_program_dev', 'be_dev'],
+  web_dev: ['fe_dev', 'be_dev'],
+  flutter_dev: ['fe_dev', 'be_dev'],
+  mini_program_dev: ['fe_dev', 'be_dev'],
+  be_dev: ['web_dev', 'flutter_dev', 'mini_program_dev', 'fe_dev'],
   reviewer: ['qa', 'pm'],
   security_eng: ['reviewer', 'qa'],
   qa: ['reviewer'],
@@ -499,7 +601,7 @@ export function validateRoleRegistry(): RegistryAudit {
     errors.push(`规范岗位应为 ${CANONICAL_ROLE_COUNT} 个，实际 ${ROLES.length} 个`)
   }
   const seen = new Set<string>()
-  for (const def of [...ROLES, ...EXTRA_ROLES]) {
+  for (const def of [...ROLES, ...EXTRA_ROLES, ...SPECIALIST_ROLES]) {
     if (seen.has(def.id)) errors.push(`角色 id 重复: ${def.id}`)
     seen.add(def.id)
     for (const field of ['id', 'title', 'codename', 'color', 'duties', 'systemPrompt'] as const) {
@@ -512,6 +614,21 @@ export function validateRoleRegistry(): RegistryAudit {
         errors.push(`${def.id}: 工件路径必须是工作区相对 POSIX 路径: ${path}`)
       }
     }
+  }
+  // Frontend specialists are deliberately NOT canonical (the prototype table has
+  // 12 rows), but every declared one must exist and every registered one must be
+  // declared — the two lists are asserted against each other instead of trusted.
+  if (SPECIALIST_ROLES.length !== FRONTEND_SPECIALIST_ROLE_IDS.length) {
+    errors.push(
+      `前端 specialist 列表与注册表数量不一致: ${FRONTEND_SPECIALIST_ROLE_IDS.length} vs ${SPECIALIST_ROLES.length}`,
+    )
+  }
+  for (const id of FRONTEND_SPECIALIST_ROLE_IDS) {
+    if (ROLE_BY_ID[id]) errors.push(`前端 specialist ${id} 不能属于规范 12 岗位`)
+    if (getRole(id) === undefined) errors.push(`前端 specialist ${id} 未注册`)
+  }
+  if (ROLE_BY_ID[GENERIC_FRONTEND_ROLE_ID] === undefined) {
+    errors.push(`通用前端回退岗位 ${GENERIC_FRONTEND_ROLE_ID} 必须是规范岗位`)
   }
   for (const [alias, target] of Object.entries(ROLE_ALIASES)) {
     if (ROLE_BY_ID[alias]) errors.push(`别名 ${alias} 与规范 id 冲突`)

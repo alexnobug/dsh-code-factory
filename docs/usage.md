@@ -104,7 +104,7 @@
 | `factory_approve` | staged → running，按需唤醒成员（**唯一 spawn 入口**） | `factoryId*` | 用户明确说「可以 / 批准 / 开始」之后 | `decisions` / `spawned` / `missingRoles` + `nextAction` | 是（`alreadyApproved=true`，不重复 spawn） |
 | `factory_dispatch` | 推进当前阶段：算出"现在谁有活"并派发 | `factoryId*`、`stageId`、`findings[]`、`note` | 刚批准之后；阶段通过或被打回之后要往下走时 | 每个角色的决策（spawn / wake / rework / wait / skip / escalate）+ `nextAction` | 是（不重复派发；当前没有派发项时返回 `wait`） |
 | `factory_gate` | 对当前阶段做门禁裁决 | `factoryId*`、`stageId`、`findings[]`、`humanConfirm`、`minCommits` | 成员 `factory_report(status=done)` 之后；或阶段停在门禁要解封时 | `action`（advance / reject / escalate / await_approval / delivered）+ `detail` + `round` / `maxRounds` + `dod` | 否（裁决会推进/回退阶段并改轮次） |
-| `factory_status` | 只读读磁盘真相 | `factoryId`、`sessionId`、`feedLimit` | **每次做推进决定之前**；不确定状态时 | 工厂 / 成员 / 阶段 / DoD / 工件 / 未读 / feed + `executorAudit` + `nextAction` | 是（不写盘、不派发、不唤醒） |
+| `factory_status` | 只读读磁盘真相 | `factoryId`、`sessionId`、`feedLimit` | **每次做推进决策之前**；不确定状态时；复盘/规划前顺带查看 `evolution.improvements`（反复教训 → 插件改进建议） | 工厂 / 成员 / 阶段 / DoD / 工件 / 未读 / feed + `executorAudit` + `evolution`（含 `improvements`：total/open/validated + 前 5 条建议）+ `nextAction` | 是（不写盘、不派发、不唤醒） |
 | `factory_message` | 往某个收件人的邮箱写一条消息，默认同时投递 | `factoryId*`、`to*`、`content*`、`kind`、`stage`、`round`、`deliver` | 给成员补指令或背景；给自己（`to=captain`）留审计记录 | `messageId`、`delivered`、`via` / `mode`、`error` | 否（每次新增一条消息） |
 | `factory_dod_check` | 跑 DoD 总验收并把结果写进 `factory.json` | `factoryId*`、`minCommits` | 交付之前必跑；也可用来查看"还差哪几条" | `ok` / `passed` / `failed` / `pending` + `items` + `commands` + `missing` | 基本幂等（刷新同一批结果；会真实重跑命令） |
 | `factory_halt` | 暂停工厂（磁盘状态保留） | `factoryId*`、`reason` | 用户说「先停一下」或需要人工介入时 | `phase=halted`、`interrupted` / `failed` | 是（`alreadyHalted=true`） |

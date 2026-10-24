@@ -89,6 +89,9 @@ export {
   FeedContent,
   FeedSection,
   FilterChip,
+  IMPROVEMENT_FILTERS,
+  IMPROVEMENT_PREVIEW_LIMIT,
+  ImprovementsPanel,
   LayoutMenu,
   MessageRow,
   PANEL_MODULE_MIME,
@@ -102,8 +105,10 @@ export {
   filterArtifacts,
   filterDod,
   filterFeedMessages,
+  filterImprovements,
   filterLessons,
   filterMembers,
+  improvementProposals,
   planModuleDrop,
   resolveLessonRole,
   sortArtifacts,
@@ -129,6 +134,8 @@ export type {
   FeedFilterOptions,
   FeedKindFilter,
   FeedSectionProps,
+  ImprovementFilterMode,
+  ImprovementsPanelProps,
   LayoutMenuProps,
   LessonFilterMode,
   MemberSortMode,
@@ -189,6 +196,7 @@ export {
   namesFactory,
   normalizeEvolution,
   normalizeFactories,
+  normalizeImprovement,
   normalizePayload,
   normalizeSnapshot,
   useFactoryState,
@@ -217,6 +225,13 @@ export {
   roleSwatch,
   wash,
 } from './styles.js'
+export {
+  IMPROVEMENT_LIMIT,
+  IMPROVEMENT_MIN_EVIDENCE,
+  deriveImprovements,
+  improvementStats,
+} from '../domain/improvements.js'
+export type { ImprovementStats, ImprovementTargetDecision } from '../domain/improvements.js'
 
 /**
  * Required services, as bare cordis service keys.

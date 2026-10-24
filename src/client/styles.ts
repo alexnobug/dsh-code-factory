@@ -124,9 +124,9 @@ export const ALERT_SEVERITY_COLOR: Readonly<Record<AlertSeverity, string>> = {
 /**
  * Decorative palette keyed by the registry's **canonical** role ids.
  *
- * Keys mirror `src/domain/roles.ts` exactly — the canonical twelve plus the
- * add-on jobs — so a lesson card for a role this factory never staffed still
- * gets that role's own colour. Two non-roster parties (`captain` / `system`)
+ * Keys mirror `src/domain/roles.ts` exactly — the registry roster (including the
+ * frontend specialists) plus the add-on jobs — so a lesson card for a role this
+ * factory never staffed still gets that role's own colour. Two non-roster parties (`captain` / `system`)
  * are parties the feed can name but the roster never contains; the legacy
  * `sec_eng` spelling is kept as the one alias still found in records written
  * before the registry renamed the security job. Purely decorative: never a
@@ -153,6 +153,13 @@ export const FALLBACK_ROLE_COLORS: Readonly<Record<string, string>> = {
   perf: '#a3e635',
   po: '#f0abfc',
   tech_writer: '#7dd3fc',
+  /* Frontend specialists (the split of the old `fe_dev` job). These MUST match
+     `src/domain/roles.ts` exactly: the host colour wins when the snapshot carries
+     one, and this palette is the fallback for lesson rows whose role this factory
+     never staffed (old snapshots / cross-factory lessons). */
+  web_dev: '#10b981',
+  flutter_dev: '#06b6d4',
+  mini_program_dev: '#ec4899',
   /* Legacy spelling of `security_eng`, still present in old lesson records. */
   sec_eng: '#fbbf24',
 }
@@ -527,14 +534,14 @@ export const FACTORY_CSS = `
 .cf-icon-btn:hover{color:${TOKEN.labelPrimary};border-color:${TOKEN.borderL1};background:${TOKEN.bgLayer2}}
 .cf-icon-btn:focus-visible{outline:2px solid ${TOKEN.brand};outline-offset:1px}
 .cf-icon-btn-on{color:${TOKEN.brand};border-color:${wash(TOKEN.brand, 40)};background:${wash(TOKEN.brand, 10)}}
-.cf-copy{
+.cf-copy,.cf-improvement-copy{
   display:inline-flex;align-items:center;gap:3px;padding:0 5px;border-radius:3px;cursor:pointer;
   border:1px solid ${TOKEN.borderL2};background:none;color:${TOKEN.labelSecondary};
   font:inherit;font-size:8px;line-height:16px;white-space:nowrap;
 }
-.cf-copy:hover{color:${TOKEN.brand};border-color:${TOKEN.brand}}
-.cf-copy:focus-visible{outline:2px solid ${TOKEN.brand};outline-offset:1px}
-.cf-copy-done{color:${TOKEN.success};border-color:${wash(TOKEN.success, 45)}}
+.cf-copy:hover,.cf-improvement-copy:hover{color:${TOKEN.brand};border-color:${TOKEN.brand}}
+.cf-copy:focus-visible,.cf-improvement-copy:focus-visible{outline:2px solid ${TOKEN.brand};outline-offset:1px}
+.cf-copy-done,.cf-improvement-copy-done{color:${TOKEN.success};border-color:${wash(TOKEN.success, 45)}}
 .cf-kv{display:flex;align-items:baseline;gap:6px;min-width:0}
 .cf-kv-k{flex:none;color:${TOKEN.labelSecondary};font-size:8px;letter-spacing:.08em;min-width:58px}
 .cf-kv-v{min-width:0;color:${TOKEN.labelPrimary};font-size:9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -616,6 +623,62 @@ export const FACTORY_CSS = `
   display:flex;flex-direction:column;gap:2px;margin-top:4px;padding-top:4px;
   border-top:1px dashed ${TOKEN.borderL1};font-size:8px;color:${TOKEN.labelSecondary};
 }
+
+/* ------------------------------------------------- plugin improvements */
+.cf-improvements{margin-top:10px;padding-top:8px;border-top:1px solid ${TOKEN.borderL1}}
+.cf-improvements-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.cf-improvements-title{font-size:9px;letter-spacing:.22em;color:${TOKEN.labelSecondary}}
+.cf-improvements-note{font-size:9px;color:${TOKEN.labelSecondary}}
+.cf-improvement-toolbar{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-bottom:6px}
+.cf-improvement{
+  display:flex;align-items:flex-start;gap:8px;padding:7px 9px;margin-bottom:6px;
+  border:1px solid ${TOKEN.borderL1};border-radius:4px;background:${TOKEN.bgLayer1};
+}
+.cf-improvement-main{flex:1 1 auto;min-width:0}
+.cf-improvement-status{
+  display:inline-flex;align-items:center;padding:0 5px;border-radius:3px;border:1px solid;
+  font-size:8px;white-space:nowrap;
+}
+.cf-improvement-toggle{
+  align-self:flex-start;margin:0;padding:0;border:0;background:none;cursor:pointer;
+  color:${TOKEN.brand};font:inherit;font-size:8px;letter-spacing:.06em;
+}
+.cf-improvement-toggle:hover{text-decoration:underline}
+.cf-improvement-toggle:focus-visible{outline:2px solid ${TOKEN.brand};outline-offset:1px}
+.cf-improvement-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.cf-improvement-title{
+  flex:1 1 auto;min-width:0;font-size:10px;font-weight:600;color:${TOKEN.labelPrimary};
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.cf-improvement-evidence{font-size:8px;font-weight:700;color:${TOKEN.warn};white-space:nowrap}
+.cf-improvement-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px;font-size:8px;color:${TOKEN.labelSecondary}}
+.cf-improvement-target{display:flex;align-items:baseline;gap:6px;min-width:0;margin-top:4px}
+.cf-improvement-target-label{flex:none;font-size:8px;letter-spacing:.08em;color:${TOKEN.labelSecondary}}
+.cf-improvement-target-none{font-size:8px;color:${TOKEN.labelSecondary}}
+.cf-improvement-file{
+  min-width:0;font-size:8px;color:${TOKEN.labelPrimary};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+.cf-improvement-suggestion{
+  margin-top:3px;font-size:10px;line-height:1.55;color:${TOKEN.labelPrimary};
+  white-space:pre-wrap;word-break:break-word;
+}
+.cf-improvement-clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cf-improvement-rationale{
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+  margin-top:3px;font-size:8px;line-height:1.5;color:${TOKEN.labelSecondary};
+}
+.cf-improvement-actions{display:flex;align-items:center;gap:6px;margin-top:4px}
+.cf-improvement-empty{
+  padding:7px 9px;border:1px dashed ${TOKEN.borderL1};border-radius:4px;
+  font-size:9px;color:${TOKEN.labelSecondary};
+}
+.cf-improvement-more{
+  display:block;width:100%;margin:3px 0 2px;padding:4px 8px;border-radius:3px;cursor:pointer;
+  border:1px dashed ${TOKEN.borderL1};background:none;color:${TOKEN.brand};font:inherit;font-size:9px;
+}
+.cf-improvement-more:hover{background:${TOKEN.bgLayer2}}
+.cf-improvement-more:focus-visible{outline:2px solid ${TOKEN.brand};outline-offset:1px}
 
 /* ------------------------------------------------------- dockable modules */
 .cf-board{position:relative}

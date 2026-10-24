@@ -27,15 +27,30 @@
  * {@link capFor} — so a shortfall is said out loud and never quietly absorbed by
  * `ROLE_FALLBACKS` at dispatch time.
  *
+ * ## Frontend platform | 前端细分
+ *
+ * `web_fullstack` (and any family that lists a frontend slot) declares the
+ * generic `fe_dev` slot. {@link assembleTeam} detects the platform from the brief
+ * ({@link frontendPlatformFor}: mini program > Flutter > Web) and replaces that
+ * slot with the matching specialist (`web_dev` / `flutter_dev` /
+ * `mini_program_dev`) before the cap is applied — so `required` contains the
+ * specialist that is actually staffed, not the generic placeholder. The pipeline
+ * templates keep the `fe_dev` slot; at dispatch time `resolveStageRoles` maps it
+ * onto the real specialist through `ROLE_FALLBACKS`. A family that explicitly
+ * lists a specialist is left alone (no duplicates), and `fe_dev` remains the
+ * generic fallback for old records/rosters.
+ *
  * PURITY CONTRACT (hard): no external imports, no Node API, no side effects,
  * deterministic for identical inputs.
  *
  * @module dsh-code-factory/domain/router
  */
 
-import type { SecuritySignalSource, TaskTypeDef, TeamDecision } from '../shared/types.js'
+import type { FrontendPlatform, SecuritySignalSource, TaskTypeDef, TeamDecision } from '../shared/types.js'
 import { TASK_TYPES, defaultTaskType, getTaskType, widestTeamSize } from './task-types.js'
 import {
+  FRONTEND_SPECIALIST_ROLE_IDS,
+  GENERIC_FRONTEND_ROLE_ID,
   ROUTER_ROLE_ID,
   SECURITY_ROLE_ID,
   TRIAD_BASE_ROLES,
@@ -43,6 +58,9 @@ import {
   isDevRoleId,
   isRoleId,
 } from './roles.js'
+
+/** Re-exported so callers can name the platform union without importing `shared` directly. */
+export type { FrontendPlatform }
 
 /* --------------------------------------------------------------- consts */
 
@@ -238,6 +256,9 @@ export const TRIM_ORDER: readonly string[] = [
   'reviewer',
   'devops',
   'security_eng',
+  'web_dev',
+  'flutter_dev',
+  'mini_program_dev',
   'fe_dev',
   'be_dev',
 ]
@@ -314,6 +335,135 @@ export function securitySignalForDocuments(
     if (fromDocument.triggered && source === 'none') source = 'document'
   }
   return { triggered: hits.length > 0, hits, source }
+}
+
+/* ------------------------------------------------------ frontend platform */
+
+/**
+ * Mini-program platform keywords.
+ *
+ * Ordered by the detection rule, not by string length: a brief naming a
+ * mini-program framework is a mini program even if it also says "flutter".
+ * The bare `微信`/`小程序` words are included because the product's own
+ * vocabulary uses them interchangeably for WeChat mini programs.
+ */
+export const FRONTEND_MINI_KEYWORDS: readonly string[] = [
+  '小程序',
+  '微信',
+  'wechat',
+  'weapp',
+  'uni-app',
+  'uniapp',
+  'taro',
+  'mp-weixin',
+  '支付宝小程序',
+  '快应用',
+  '抖音小程序',
+]
+
+/** Flutter / Dart keywords. ASCII matches use word boundaries (see `matchesTrigger`). */
+export const FRONTEND_FLUTTER_KEYWORDS: readonly string[] = ['flutter', 'dart']
+
+/** Platform → specialist role. The single source of the mapping. */
+export const FRONTEND_ROLE_BY_PLATFORM: Readonly<Record<FrontendPlatform, string>> = {
+  web: 'web_dev',
+  flutter: 'flutter_dev',
+  mini_program: 'mini_program_dev',
+}
+
+function matchesAnyKeyword(lowerBrief: string, keywords: readonly string[]): boolean {
+  return keywords.some((keyword) => matchesTrigger(lowerBrief, keyword))
+}
+
+/**
+ * Detects the frontend platform a brief implies.
+ *
+ * Priority is **mini program > Flutter > Web**: the narrower deployment target
+ * wins (a WeChat mini program is not a "web page"), and Web is the default when
+ * nothing narrower is named — including briefs that only say 「前端页面」.
+ * Matching is case-insensitive; ASCII keywords require word boundaries so
+ * `dart` cannot fire inside a random token, CJK words match as substrings.
+ *
+ * @param brief - the user's original brief, verbatim.
+ * @returns `mini_program` | `flutter` | `web`; never `undefined`.
+ */
+export function frontendPlatformFor(brief: string): FrontendPlatform {
+  const lower = (brief ?? '').toLowerCase()
+  if (matchesAnyKeyword(lower, FRONTEND_MINI_KEYWORDS)) return 'mini_program'
+  if (matchesAnyKeyword(lower, FRONTEND_FLUTTER_KEYWORDS)) return 'flutter'
+  return 'web'
+}
+
+/**
+ * The specialist role that fills the frontend slot for a platform.
+ *
+ * @param platform - one of the three detected platforms.
+ * @returns the registered specialist id; Web when the value is somehow unknown.
+ */
+export function frontendRoleFor(platform: FrontendPlatform): string {
+  return FRONTEND_ROLE_BY_PLATFORM[platform] ?? FRONTEND_ROLE_BY_PLATFORM.web
+}
+
+/**
+ * Reverse lookup: the platform a specialist role belongs to.
+ *
+ * @param role - role id or alias (`web_dev` / `FT` / `小程序工程师`).
+ * @returns the platform, or `undefined` when the role is not a frontend specialist.
+ */
+export function frontendPlatformOfRole(role: string): FrontendPlatform | undefined {
+  const canonical = canonicalRoleId(role)
+  for (const [platform, specialist] of Object.entries(FRONTEND_ROLE_BY_PLATFORM)) {
+    if (specialist === canonical) return platform as FrontendPlatform
+  }
+  return undefined
+}
+
+/** How the generic frontend slot of one family's roster is resolved. */
+interface FrontendSlotPlan {
+  /** The family roster with `fe_dev` replaced by the detected specialist. */
+  readonly team: readonly string[]
+  /** Detected (or explicitly declared) platform; absent when the family has no frontend slot. */
+  readonly platform?: FrontendPlatform
+  /** The specialist that occupies the slot; absent when the family has none. */
+  readonly role?: string
+  /** True when a generic `fe_dev` slot was actually replaced. */
+  readonly replaced: boolean
+}
+
+/**
+ * Resolves the frontend slot of a family roster.
+ *
+ * Rules, in order:
+ *  1. a family that already names an explicit specialist wins — no second
+ *     frontend role is added, and its own platform is reported;
+ *  2. a family with a generic `fe_dev` slot gets the detected specialist;
+ *  3. a family with no frontend slot is untouched (`frontendPlatform` stays absent).
+ *
+ * @param team - the task family's declared roster.
+ * @param brief - the user's brief (platform detection input).
+ * @returns the roster to seed plus the platform/role to report.
+ */
+function planFrontendSlot(team: readonly string[], brief: string): FrontendSlotPlan {
+  const canonicalTeam = team.map(canonicalRoleId)
+  const explicit = canonicalTeam.find((role) => FRONTEND_SPECIALIST_ROLE_IDS.includes(role))
+  if (explicit !== undefined) {
+    const platform = frontendPlatformOfRole(explicit)
+    return {
+      team: [...team],
+      ...(platform === undefined ? {} : { platform }),
+      role: explicit,
+      replaced: false,
+    }
+  }
+  if (!canonicalTeam.includes(GENERIC_FRONTEND_ROLE_ID)) return { team: [...team], replaced: false }
+  const platform = frontendPlatformFor(brief)
+  const role = frontendRoleFor(platform)
+  return {
+    team: team.map((entry) => (canonicalRoleId(entry) === GENERIC_FRONTEND_ROLE_ID ? role : entry)),
+    platform,
+    role,
+    replaced: true,
+  }
 }
 
 /* ---------------------------------------------------------- task routing */
@@ -486,6 +636,10 @@ export function trimToCap(
 export function assembleTeam(brief: string, maxMembers: number = DEFAULT_MAX_MEMBERS): TeamDecision {
   const type = matchTaskType(brief)
   const signal = securitySignal(brief)
+  // Resolve the frontend slot BEFORE the roster is built: `required` must name
+  // the specialist that is actually staffed, and the cap/trim logic must never
+  // mistake it for an optional role.
+  const frontend = planFrontendSlot(type.team, brief)
 
   const roster: string[] = []
   const notes: string[] = []
@@ -498,7 +652,7 @@ export function assembleTeam(brief: string, maxMembers: number = DEFAULT_MAX_MEM
 
   // Iron triangle: requirement corner first, so `pm` always opens the roster.
   add('pm')
-  for (const role of type.team) add(role)
+  for (const role of frontend.team) add(role)
   if (!roster.some((role) => isDevRoleId(role))) {
     add(DEFAULT_DEV_ROLE)
     notes.push(`铁三角补位：${DEFAULT_DEV_ROLE}`)
@@ -511,13 +665,13 @@ export function assembleTeam(brief: string, maxMembers: number = DEFAULT_MAX_MEM
   }
 
   // `required` is what the routing decision itself asks for: the selected
-  // family's declared roster (its design/architect specialists included) plus
-  // the iron triangle's corners. It is *reported* against, not pinned — the cap
-  // stays a hard limit — so the caller learns which template roles were cut
-  // instead of meeting them later as a silent ROLE_FALLBACKS substitution. The
-  // dedupe matters: `web_fullstack` already declares `security_eng`, so the
-  // injected specialist must not be counted twice.
-  const required = [...new Set([...type.team, ...TRIAD_BASE_ROLES])]
+  // family's declared roster — with the frontend slot already resolved to the
+  // detected specialist — plus the iron triangle's corners. It is *reported*
+  // against, not pinned — the cap stays a hard limit — so the caller learns which
+  // template roles were cut instead of meeting them later as a silent
+  // ROLE_FALLBACKS substitution. The dedupe matters: `web_fullstack` already
+  // declares `security_eng`, so the injected specialist must not be counted twice.
+  const required = [...new Set([...frontend.team, ...TRIAD_BASE_ROLES])]
   const pinned = [...TRIAD_BASE_ROLES]
   if (signal.triggered && !pinned.includes(SECURITY_ROLE_ID)) pinned.push(SECURITY_ROLE_ID)
   const { team, trimmed, trimmedRequired, overCap } = trimToCap(roster, maxMembers, pinned, required)
@@ -537,8 +691,13 @@ export function assembleTeam(brief: string, maxMembers: number = DEFAULT_MAX_MEM
 
   const typeHits = matchedKeywordsFor(brief, type)
   const securityHits = signal.hits.filter((hit) => !typeHits.includes(hit))
+  const frontendNote =
+    frontend.platform === undefined || frontend.role === undefined
+      ? []
+      : [`前端平台: ${frontend.platform} → ${frontend.role}`]
   const reasoning = [
     `命中 ${type.id}（${typeHits.length > 0 ? typeHits.join('、') : '无关键词，回退默认'}）`,
+    ...frontendNote,
     signal.triggered
       ? `安全规则触发（${signal.hits.join('、')}）→ ${SECURITY_ROLE_ID} 已加入且不可裁剪`
       : '未触发安全规则',
@@ -555,6 +714,9 @@ export function assembleTeam(brief: string, maxMembers: number = DEFAULT_MAX_MEM
     securityTriggered: signal.triggered,
     securityHits: [...signal.hits],
     securitySource: signal.source,
+    ...(frontend.platform === undefined || frontend.role === undefined
+      ? {}
+      : { frontendPlatform: frontend.platform, frontendRole: frontend.role }),
     ...(trimmed.length === 0 ? {} : { trimmed }),
     ...(trimmedRequired.length === 0 ? {} : { trimmedRequired }),
     ...(overCap ? { overCap } : {}),

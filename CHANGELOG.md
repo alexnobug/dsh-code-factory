@@ -88,6 +88,17 @@
   `src/client/layout.ts` 纯布局模型（默认/容错校验/夹紧/缺失模块还原/存储降级），
   拖动落点对同栏向后移动做了 index-1 修正；仍保留右列既有 DOM 契约与旧验收。
   （本次提交）
+- **前端岗位细分：Web / Flutter / 小程序。** 新增 `web_dev` / `flutter_dev` / `mini_program_dev`
+  三个自动指派 specialist（`SPECIALIST_ROLES`，不属于 canonical 12）；`web_fullstack` 的
+  `fe_dev` 变成槽位，由 brief 平台信号替换并输出 `frontendPlatform/frontendRole`；抖音/微信/
+  支付宝小程序、uni-app/Taro、Flutter/Dart 等关键词进入路由；`ROLE_FALLBACKS` 与
+  `resolveStageRoles` 保证被裁/旧编制仍能把阶段解析到 specialist，`fe_dev` 保留为通用回退。
+  （本次提交）
+- **跨任务改进闭环。** 反复出现（≥2 次）的教训由 `domain/improvements.ts` 纯函数提炼为
+  插件改进建议：目标类别、最可能的插件文件、具体建议、证据次数、`open`/`validated` 状态；
+  `factory_status.evolution.improvements` 返回全量统计 + 前 5 条，驾驶舱进化段新增可筛选的
+  「插件改进建议」子段；队长协议新增规则要求按正常代码/文档变更流程实施并补测试，
+  明确禁止运行期自改插件源码。（本次提交）
 
 ### 已知边界
 

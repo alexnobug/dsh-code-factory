@@ -28,6 +28,13 @@
  * falls back along `roles.ts` → `ROLE_FALLBACKS`, reporting substitutions and
  * genuinely unstaffed stages instead of failing at dispatch time.
  *
+ * **`fe_dev` is a slot, not (any more) the default assignment.** The implement
+ * stages keep the generic `fe_dev` role id, while `router.assembleTeam` replaces
+ * the frontend slot with the detected platform specialist (`web_dev` /
+ * `flutter_dev` / `mini_program_dev`). `resolveStageRoles` therefore maps the
+ * generic slot onto the real specialist via `ROLE_FALLBACKS.fe_dev`, and an old
+ * roster that really did staff `fe_dev` still resolves directly.
+ *
  * PURITY CONTRACT (hard): no external imports, no Node API, no side effects.
  *
  * @module dsh-code-factory/domain/pipeline

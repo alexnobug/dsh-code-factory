@@ -12,9 +12,20 @@
  * @module dsh-code-factory/tools/engine/status
  */
 
-import type { MemberState, FactoryState, StageStateRec, ArtifactRecord, LessonRecord } from '../../shared/types.js'
+import type {
+  MemberState,
+  FactoryState,
+  StageStateRec,
+  ArtifactRecord,
+  LessonRecord,
+  ImprovementProposal,
+  ImprovementStatus,
+  ImprovementTarget,
+  EvolutionStats,
+} from '../../shared/types.js'
 import { UNKNOWN_GATE_TYPE } from '../../shared/types.js'
 import { getStage } from '../../domain/pipeline.js'
+import { deriveImprovements, improvementStats } from '../../domain/improvements.js'
 import { canonicalRoleId, roleTitle } from '../../domain/roles.js'
 import { selectDispatchStage, memberExecutorVerdict, reconcileStrandedMembers, schedulerProbes } from '../../runtime/scheduler.js'
 import type { SchedulerInputs } from '../../runtime/scheduler.js'
@@ -167,6 +178,35 @@ export interface StatusLessonRow {
   readonly lastAt: number
   readonly resolvedAt?: number
 }
+/** One derived plugin-improvement proposal row shown by `factory_status`. */
+export interface StatusImprovementRow {
+  readonly id: string
+  readonly title: string
+  readonly target: ImprovementTarget
+  readonly targetFile?: string
+  readonly suggestion: string
+  readonly rationale: string
+  readonly role?: string
+  readonly stage?: string
+  readonly evidenceCount: number
+  readonly status: ImprovementStatus
+  readonly lastAt: number
+}
+/**
+ * Derived plugin-improvement backlog shown beside the lesson roll-up.
+ *
+ * `total` / `open` / `validated` count **every** derived proposal, while
+ * `proposals` lists only the hottest {@link IMPROVEMENTS_SHOWN} rows (a status
+ * result is a focus surface, not a dump). The proposals are derived from the
+ * durable ledger on each call, never persisted, so they cannot drift from the
+ * lessons that justify them.
+ */
+export interface StatusImprovementsRow {
+  readonly total: number
+  readonly open: number
+  readonly validated: number
+  readonly proposals: StatusImprovementRow[]
+}
 /**
  * Read-only summary of the workspace's evolution ledger.
  *
@@ -174,6 +214,10 @@ export interface StatusLessonRow {
  * ledger (that is what makes a recurring mistake visible), while `lessons` is
  * only the newest 5 rows — the full archive lives in `.code-factory/evolution.json`,
  * the tool result is a status row, not a dump.
+ *
+ * `improvements` is the derived half: recurring lessons (count ≥ 2) become
+ * plugin-improvement proposals. It is optional so a failed derivation omits the
+ * field instead of fabricating an empty backlog.
  */
 export interface StatusEvolutionRow {
   readonly total: number
@@ -181,6 +225,7 @@ export interface StatusEvolutionRow {
   readonly resolved: number
   readonly lastAt?: number
   readonly lessons: StatusLessonRow[]
+  readonly improvements?: StatusImprovementsRow
 }
 /** Result of {@link readFactoryStatus}. */
 export interface StatusFactoryResult {
@@ -310,14 +355,27 @@ export async function readFactoryStatus(call: ToolCallContext, input: StatusFact
     )
   }
 
+  // Read-only evolution clauses. The lesson clause is byte-identical to the old
+  // summary; the improvement clause is only appended when a recurring lesson
+  // actually produced a proposal (N = 0 stays silent, and a missing/failed
+  // derivation leaves the improvement clause out instead of inventing a count).
+  const evolutionSummary =
+    evolution === undefined || evolution.total === 0
+      ? ''
+      : `；进化库 ${evolution.total} 条教训（${evolution.recurring} 反复 / ${evolution.resolved} 已解决）`
+  const improvementSummary =
+    evolution?.improvements === undefined || evolution.improvements.total === 0
+      ? ''
+      : `；插件改进建议 ${evolution.improvements.total} 条（待改进 ${evolution.improvements.open} / 已验证 ${evolution.improvements.validated}）`
+
   return {
     summary:
       `工厂 ${state.id}（${state.name}）phase=${state.phase} 任务类型=${state.taskType} 流水线=${state.pipeline}；`
       + `阶段 ${state.stages.filter((stage) => stage.status === 'passed').length}/${state.stages.length} passed`
       + `（当前 ${dispatchable?.rec.id ?? '无'}）；成员 ${state.members.length}；DoD ${dodRow === undefined ? '未跑' : `${dodRow.passed}/${dodRow.total}`}`
-      + (evolution === undefined || evolution.total === 0
-        ? '。'
-        : `；进化库 ${evolution.total} 条教训（${evolution.recurring} 反复 / ${evolution.resolved} 已解决）。`),
+      + evolutionSummary
+      + improvementSummary
+      + '。',
     scope: 'factory',
     workspace: call.workspace,
     stateDir: call.config.stateDir,
@@ -380,30 +438,96 @@ function statusLessonRow(lesson: LessonRecord): StatusLessonRow {
 }
 
 /**
- * Reads the workspace evolution ledger for the status projection.
+ * One derived improvement-proposal row.
  *
- * Best-effort: an unreadable ledger omits the field instead of failing a status
- * call (the caller only asked what the factory is doing). The 5 newest lessons
- * are ordered by `lastAt` desc, `id` asc — deterministic even at equal stamps.
+ * Only the status-facing subset is projected: the full proposal also carries
+ * `gateType` / `lessonIds`, which stay out of the row because it exists to say
+ * *what to change where* — the evidence is already listed in `lessons`.
  */
-async function summarizeEvolution(call: ToolCallContext): Promise<StatusEvolutionRow | undefined> {
+function statusImprovementRow(proposal: ImprovementProposal): StatusImprovementRow {
+  return {
+    id: proposal.id,
+    title: proposal.title,
+    target: proposal.target,
+    ...(proposal.targetFile === undefined ? {} : { targetFile: proposal.targetFile }),
+    suggestion: proposal.suggestion,
+    rationale: proposal.rationale,
+    ...(proposal.role === undefined ? {} : { role: proposal.role }),
+    ...(proposal.stage === undefined ? {} : { stage: proposal.stage }),
+    evidenceCount: proposal.evidenceCount,
+    status: proposal.status,
+    lastAt: proposal.lastAt,
+  }
+}
+
+/** Proposals listed by one status row; the roll-up still counts the whole backlog. */
+const IMPROVEMENTS_SHOWN = 5
+
+/**
+ * Derives the plugin-improvement backlog from the ledger, best-effort.
+ *
+ * `deriveImprovements` is pure and already sorted (evidence desc → `lastAt` desc
+ * → id asc), so the slice is deterministic. A throw omits `improvements` rather
+ * than fabricating an empty object, exactly like the ledger read: the advice
+ * layer must never break a status call.
+ */
+function summarizeImprovements(
+  call: ToolCallContext,
+  lessons: readonly LessonRecord[],
+): StatusImprovementsRow | undefined {
   try {
-    const lessons = await call.store.evolution.read()
-    const stats = evolutionStats(lessons)
-    const recent = [...lessons]
-      .sort((left, right) => right.lastAt - left.lastAt || left.id.localeCompare(right.id))
-      .slice(0, 5)
+    const proposals = deriveImprovements(lessons)
+    const stats = improvementStats(proposals)
     return {
       total: stats.total,
-      recurring: stats.recurring,
-      resolved: stats.resolved,
-      ...(stats.lastAt === undefined ? {} : { lastAt: stats.lastAt }),
-      lessons: recent.map(statusLessonRow),
+      open: stats.open,
+      validated: stats.validated,
+      proposals: proposals.slice(0, IMPROVEMENTS_SHOWN).map(statusImprovementRow),
     }
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    logLine(call.plugin, 'warn', `派生插件改进建议失败（factory_status 省略 improvements 摘要）: ${detail}`)
+    return undefined
+  }
+}
+
+/**
+ * Reads the workspace evolution ledger for the status projection.
+ *
+ * Two independent best-effort steps:
+ *
+ *  - ledger read + roll-up: an unreadable ledger omits the whole `evolution`
+ *    field instead of failing a status call (the caller only asked what the
+ *    factory is doing);
+ *  - improvement derivation: a failure there keeps the stats/lessons and only
+ *    omits `improvements`.
+ *
+ * The 5 newest lessons are ordered by `lastAt` desc, `id` asc — deterministic
+ * even at equal stamps. Proposals come from `deriveImprovements`, which filters
+ * to `count >= 2` and applies its own deterministic order.
+ */
+async function summarizeEvolution(call: ToolCallContext): Promise<StatusEvolutionRow | undefined> {
+  let lessons: LessonRecord[]
+  let stats: EvolutionStats
+  try {
+    lessons = await call.store.evolution.read()
+    stats = evolutionStats(lessons)
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
     logLine(call.plugin, 'warn', `读取进化教训库失败（factory_status 省略 evolution 摘要）: ${detail}`)
     return undefined
+  }
+  const recent = [...lessons]
+    .sort((left, right) => right.lastAt - left.lastAt || left.id.localeCompare(right.id))
+    .slice(0, 5)
+  const improvements = summarizeImprovements(call, lessons)
+  return {
+    total: stats.total,
+    recurring: stats.recurring,
+    resolved: stats.resolved,
+    ...(stats.lastAt === undefined ? {} : { lastAt: stats.lastAt }),
+    lessons: recent.map(statusLessonRow),
+    ...(improvements === undefined ? {} : { improvements }),
   }
 }
 /**

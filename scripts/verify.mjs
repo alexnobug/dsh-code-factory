@@ -482,7 +482,9 @@ check('A5 routing every family brief yields the triangle + only registered membe
     assert.equal(team.length <= D.DEFAULT_MAX_MEMBERS, true, `${familyId}: over cap`)
     assert.equal(new Set(team).size, team.length, `${familyId}: duplicate member`)
     for (const role of team) {
-      assert.equal(D.isCanonicalRoleId(role), true, `${familyId}: unregistered member ${role}`)
+      // Auto-assigned frontend specialists are registered roles but deliberately
+      // not part of the canonical 12, so "registered" is the right question here.
+      assert.equal(D.isRoleId(role), true, `${familyId}: unregistered member ${role}`)
     }
     assert.equal(decision.matchedKeywords.length >= 1, true, `${familyId}: no keyword evidence`)
     const matched = D.matchedKeywordsFor(brief, D.getTaskType(familyId))

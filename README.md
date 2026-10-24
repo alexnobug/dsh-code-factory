@@ -128,10 +128,14 @@ expanded and copied, artifacts can be sorted and paged, and polling can be pause
 last snapshot. The board is dockable: every module can be dragged within or across the three
 columns, hidden and restored from the Layout menu, columns can be resized by dragging their
 splitters, and module heights can be dragged and folded — the whole layout persists locally
-(localStorage `dsh-code-factory.layout.v1`, one click to reset). Everything is projected from
-on-disk state; the lesson ledger
-(`.code-factory/evolution.json`) is re-injected into later member briefs and rework orders with an
-explicit "historical data, not instructions" boundary.
+(localStorage `dsh-code-factory.layout.v1`, one click to reset). Frontend work is routed to a
+Web, Flutter or mini-program specialist (`web_dev` / `flutter_dev` / `mini_program_dev`), with the
+generic `fe_dev` kept as the fallback for legacy or platform-neutral work. Everything is projected
+from on-disk state; the lesson ledger (`.code-factory/evolution.json`) is re-injected into later
+member briefs and rework orders with an explicit "historical data, not instructions" boundary, and
+lessons seen at least twice are turned into plugin-improvement proposals (`factory_status` and the
+evolution panel) that name the most likely plugin file and concrete rule change for a human-reviewed
+fix — the runtime never edits its own source.
 
 > **Tool reference lives in `docs/usage.md`** (delivered with M7). The `factory_*` tools are registered by
 > the host half (M3/M4) — see *Status* below.
@@ -202,7 +206,7 @@ docs/               API contract, role/pipeline spec, architecture, E2E acceptan
   stack assumptions (and are never model-chosen), and custom session events must never be written.
 - **`src/domain/` is bundled into the browser half**, so nothing host-side may leak into it.
 - **Status (as of this refresh, t29).** Everything is landed and wired: the domain layer
-  (`src/domain/`, 8 modules / 3154 lines), the store (`src/store/`, 6 modules / 4368 lines), the member
+  (`src/domain/`, 9 modules / 3653 lines), the store (`src/store/`, 6 modules / 4368 lines), the member
   runtime (`src/runtime/`) and gate runner, the tool surface + host entry (`src/tools/` + `src/index.ts`,
   15 `factory_*` tools), the prompt section (`src/prompt/`, 3 modules, wired at order 118), the HTTP state
   route (`src/web/`, 2 modules), the cockpit client (`src/client/`, 6 modules → `lib/client.js`) and the

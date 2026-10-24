@@ -38,6 +38,7 @@ import type {
   FactorySnapshot,
   GateDef,
   GateResult,
+  ImprovementProposal,
   LessonRecord,
   MemberStatus,
   MessageKind,
@@ -46,6 +47,7 @@ import type {
   SnapshotStage,
 } from '../shared/types.js'
 import { UNKNOWN_GATE_TYPE } from '../shared/types.js'
+import { deriveImprovements } from '../domain/improvements.js'
 import type { FactoryStateFeed, PollTarget } from './api.js'
 import { UNKNOWN_ENDPOINT, currentSessionId, useFactoryState, useNow } from './api.js'
 import type { PanelColumnId, PanelLayout, PanelModuleId } from './layout.js'
@@ -650,6 +652,41 @@ export function resolveLessonRole(snapshot: FactorySnapshot, role: string): stri
   return 'all'
 }
 
+/** Resolution filter for the plugin-improvement proposals. */
+export type ImprovementFilterMode = 'all' | 'open' | 'validated'
+
+/** Every improvement filter chip, in reading order. */
+export const IMPROVEMENT_FILTERS: readonly ImprovementFilterMode[] = ['all', 'open', 'validated']
+
+/** How many improvement proposals show before "show all". */
+export const IMPROVEMENT_PREVIEW_LIMIT = 6
+
+/**
+ * Resolve the plugin-improvement proposals for one snapshot.
+ *
+ * The host's projection is authoritative when it carries the field (even an
+ * empty array means "nothing to change"); otherwise the same proposals are
+ * derived from the recurring lessons with the shared pure domain function, so an
+ * older host still renders the backlog.
+ *
+ * @param snapshot - the factory snapshot.
+ * @returns the proposals, most expensive/most recent first per the derivation.
+ */
+export function improvementProposals(snapshot: FactorySnapshot): readonly ImprovementProposal[] {
+  const evolution = snapshot.evolution
+  if (!evolution) return []
+  return evolution.improvements !== undefined ? evolution.improvements : deriveImprovements(evolution.lessons)
+}
+
+/** Filter proposals by resolution status. Returns a new array. */
+export function filterImprovements(
+  proposals: readonly ImprovementProposal[],
+  filter: ImprovementFilterMode = 'all',
+): readonly ImprovementProposal[] {
+  if (filter === 'all') return [...proposals]
+  return proposals.filter(proposal => proposal.status === filter)
+}
+
 /** One stage's responsible party, resolved against the roster for avatar colour. */
 export interface StageInspectorRole {
   readonly id: string
@@ -877,10 +914,13 @@ export function CopyButton({
   t,
   text,
   label,
+  className = 'cf-copy',
 }: {
   readonly t: CodeFactoryTranslate
   readonly text: string
   readonly label: string
+  /** Optional visual variant class; the behavior/aria-live contract is shared. */
+  readonly className?: string
 }): ReactNode {
   const [copied, setCopied] = useState(false)
   const timer = useRef<number | undefined>(undefined)
@@ -901,7 +941,7 @@ export function CopyButton({
   return (
     <button
       type="button"
-      className={copied ? 'cf-copy cf-copy-done' : 'cf-copy'}
+      className={copied ? `${className} ${className}-done` : className}
       onClick={handleCopy}
       title={copied ? t('copy.done') : t('copy.aria', { label })}
       aria-label={t('copy.aria', { label })}
@@ -1353,6 +1393,171 @@ function LessonCard({
   )
 }
 
+/* ---------------------------------------------------- plugin improvements */
+
+/**
+ * One plugin-improvement proposal card.
+ *
+ * No avatar: proposals are about the plugin's own files, not about a party in
+ * the factory. Every card carries exactly one copy control (target file +
+ * suggestion), so the section adds no chrome-level copy/avatar noise.
+ */
+function ImprovementCard({
+  snapshot,
+  t,
+  now,
+  proposal,
+}: {
+  readonly snapshot: FactorySnapshot
+  readonly t: CodeFactoryTranslate
+  readonly now?: number
+  readonly proposal: ImprovementProposal
+}): ReactNode {
+  const [expanded, setExpanded] = useState(false)
+  const role = proposal.role === undefined ? undefined : roleView(snapshot, proposal.role, t)
+  const stage = stageName(snapshot, proposal.stage)
+  const statusColor = proposal.status === 'validated' ? TOKEN.success : TOKEN.warn
+  const lastAt =
+    proposal.lastAt > 0
+      ? now === undefined
+        ? formatClock(proposal.lastAt)
+        : formatAgo(now - proposal.lastAt, t)
+      : undefined
+  const copyValue = proposal.targetFile === undefined ? proposal.suggestion : `${proposal.targetFile}\n${proposal.suggestion}`
+  return (
+    <div className="cf-improvement">
+      <div className="cf-improvement-main">
+        <div className="cf-improvement-head cf-mono">
+          <span className="cf-improvement-title" title={proposal.title}>
+            {proposal.title}
+          </span>
+          <span className="cf-improvement-status cf-mono" style={{ color: statusColor, borderColor: wash(statusColor, 45) }}>
+            {t(`evolution.improvements.status.${proposal.status}`)}
+          </span>
+          <span className="cf-improvement-evidence" title={t('evolution.countHint', { count: proposal.evidenceCount })}>
+            {t('evolution.count', { count: proposal.evidenceCount })}
+          </span>
+        </div>
+        <div className="cf-improvement-meta cf-mono">
+          {role ? <span style={{ color: roleInk(role.swatch) }}>{role.title}</span> : null}
+          {stage ? <span>{t('feed.stage', { stage })}</span> : null}
+          {lastAt ? <span>{t('evolution.improvements.lastAt', { ago: lastAt })}</span> : null}
+        </div>
+        <div className="cf-improvement-target cf-mono">
+          <span className="cf-improvement-target-label">{t('evolution.improvements.target')}</span>
+          {proposal.targetFile ? (
+            <span className="cf-improvement-file" title={proposal.targetFile}>
+              {proposal.targetFile}
+            </span>
+          ) : (
+            <span className="cf-improvement-target-none">{t('format.none')}</span>
+          )}
+        </div>
+        <div className={expanded ? 'cf-improvement-suggestion' : 'cf-improvement-suggestion cf-improvement-clamp'}>
+          {proposal.suggestion}
+        </div>
+        <button
+          type="button"
+          className="cf-improvement-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(value => !value)}
+        >
+          {expanded ? t('evolution.improvements.collapse') : t('evolution.improvements.expand')}
+        </button>
+        <div className="cf-improvement-rationale cf-mono" title={proposal.rationale}>
+          {proposal.rationale}
+        </div>
+        <div className="cf-improvement-actions">
+          <CopyButton t={t} text={copyValue} label={t('evolution.improvements.copy')} className="cf-improvement-copy" />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** Props of the exported {@link ImprovementsPanel} (explicit filters for SSR). */
+export interface ImprovementsPanelProps {
+  readonly snapshot: FactorySnapshot
+  readonly t: CodeFactoryTranslate
+  /** Clock for the relative last-seen stamp; omitted in a static fixture. */
+  readonly now?: number
+  readonly proposals: readonly ImprovementProposal[]
+  readonly filter: ImprovementFilterMode
+  readonly onFilter: (filter: ImprovementFilterMode) => void
+}
+
+/**
+ * "Plugin improvements": the recurring-lesson backlog as actionable proposals.
+ *
+ * Owns only the preview/expansion state; the filter and the proposal list are
+ * explicit props so an offline check can render every state (all / open /
+ * validated / empty) without a browser.
+ */
+export function ImprovementsPanel({
+  snapshot,
+  t,
+  now,
+  proposals,
+  filter,
+  onFilter,
+}: ImprovementsPanelProps): ReactNode {
+  const [showAll, setShowAll] = useState(false)
+  useEffect(() => {
+    setShowAll(false)
+  }, [filter])
+  const openCount = proposals.filter(proposal => proposal.status === 'open').length
+  const validatedCount = proposals.length - openCount
+  const filtered = filterImprovements(proposals, filter)
+  const shown = showAll ? filtered : filtered.slice(0, IMPROVEMENT_PREVIEW_LIMIT)
+  const hidden = filtered.length - shown.length
+  return (
+    <section className="cf-improvements" aria-label={t('aria.improvements')}>
+      <div className="cf-improvements-head cf-mono">
+        <span className="cf-improvements-title">{t('evolution.improvements.title')}</span>
+        <span className="cf-improvements-note">{t('evolution.improvements.count', { count: proposals.length })}</span>
+      </div>
+      <div className="cf-improvement-toolbar cf-chips">
+        {IMPROVEMENT_FILTERS.map(option => (
+          <FilterChip
+            key={option}
+            active={filter === option}
+            label={
+              option === 'all'
+                ? t('evolution.improvements.filter.all')
+                : option === 'open'
+                  ? t('evolution.improvements.filter.open')
+                  : t('evolution.improvements.filter.validated')
+            }
+            count={option === 'all' ? proposals.length : option === 'open' ? openCount : validatedCount}
+            onClick={() => onFilter(option)}
+          />
+        ))}
+      </div>
+      {proposals.length === 0 ? (
+        <div className="cf-improvement-empty cf-mono">{t('evolution.improvements.empty')}</div>
+      ) : filtered.length === 0 ? (
+        <div className="cf-improvement-empty cf-mono">{t('evolution.improvements.noMatch')}</div>
+      ) : (
+        <>
+          {shown.map(proposal => (
+            <ImprovementCard key={proposal.id} snapshot={snapshot} t={t} now={now} proposal={proposal} />
+          ))}
+          {hidden > 0 ? (
+            <button type="button" className="cf-improvement-more" onClick={() => setShowAll(true)}>
+              {t('evolution.improvements.showAll', { count: filtered.length })}
+            </button>
+          ) : null}
+          {showAll && filtered.length > IMPROVEMENT_PREVIEW_LIMIT ? (
+            <button type="button" className="cf-improvement-more" onClick={() => setShowAll(false)}>
+              {t('evolution.improvements.showLess')}
+            </button>
+          ) : null}
+        </>
+      )}
+    </section>
+  )
+}
+
 /** Props of the exported {@link EvolutionSection}: explicit, controlled filters. */
 export interface EvolutionSectionProps {
   readonly snapshot: FactorySnapshot
@@ -1363,6 +1568,8 @@ export interface EvolutionSectionProps {
   readonly onFilter: (filter: LessonFilterMode) => void
   readonly role: string
   readonly onRole: (role: string) => void
+  /** Clock for proposal last-seen stamps; omitted in a static fixture. */
+  readonly now?: number
 }
 
 /** Props of the exported {@link EvolutionContent} (a section body, no shell). */
@@ -1373,6 +1580,8 @@ export interface EvolutionContentProps {
   readonly onFilter: (filter: LessonFilterMode) => void
   readonly role: string
   readonly onRole: (role: string) => void
+  /** Clock for proposal last-seen stamps; omitted in a static fixture. */
+  readonly now?: number
 }
 
 /**
@@ -1380,8 +1589,9 @@ export interface EvolutionContentProps {
  * the two distinguishable empty states. The section header/collapse chrome is
  * supplied by {@link SectionShell} (standalone) or by a dock module (board).
  */
-export function EvolutionContent({ snapshot, t, filter, onFilter, role, onRole }: EvolutionContentProps): ReactNode {
+export function EvolutionContent({ snapshot, t, filter, onFilter, role, onRole, now }: EvolutionContentProps): ReactNode {
   const [showAll, setShowAll] = useState(false)
+  const [improvementFilter, setImprovementFilter] = useState<ImprovementFilterMode>('all')
   const evolution = snapshot.evolution
   useEffect(() => {
     setShowAll(false)
@@ -1473,6 +1683,14 @@ export function EvolutionContent({ snapshot, t, filter, onFilter, role, onRole }
           ) : null}
         </>
       )}
+      <ImprovementsPanel
+        snapshot={snapshot}
+        t={t}
+        now={now}
+        proposals={improvementProposals(snapshot)}
+        filter={improvementFilter}
+        onFilter={setImprovementFilter}
+      />
     </div>
   )
 }
@@ -1490,6 +1708,7 @@ export function EvolutionSection({
   onFilter,
   role,
   onRole,
+  now,
 }: EvolutionSectionProps): ReactNode {
   if (!snapshot.evolution) return null
   const lessons = snapshot.evolution.lessons
@@ -1503,7 +1722,7 @@ export function EvolutionSection({
       collapsed={collapsed}
       onToggle={onToggleCollapsed}
     >
-      <EvolutionContent snapshot={snapshot} t={t} filter={filter} onFilter={onFilter} role={role} onRole={onRole} />
+      <EvolutionContent snapshot={snapshot} t={t} filter={filter} onFilter={onFilter} role={role} onRole={onRole} now={now} />
     </SectionShell>
   )
 }
@@ -3448,6 +3667,7 @@ export function FactoryCockpitBody({
             onFilter={setLessonFilter}
             role={lessonRole}
             onRole={setLessonRole}
+            now={now}
           />
         )
       default:

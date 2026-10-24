@@ -53,6 +53,23 @@
 | `po` | 产品负责人 | PO | chat | `#f0abfc` | 范围裁剪 · 优先级排序 · 商业价值判断。 | `BACKLOG.md` | 2 |
 | `tech_writer` | 技术文档工程师 | DOC | chat | `#7dd3fc` | README · API 文档 · 交付说明。档案面与 devops 重叠，二者不并行。 | `README.md`、`docs/` | 2 |
 
+### 1.2 前端细分岗位（`SPECIALIST_ROLES`，自动指派，不在规范 12 个之内）
+
+`web_fullstack` 模板里的 `fe_dev` 是一个**槽位**：`router.assembleTeam` 按 brief 的平台信号把它
+替换成下列三个 specialist 之一；`fe_dev` 保留为「无法判定平台 / 旧数据」的通用回退。三者都注册进
+`ALL_ROLE_BY_ID`（12 规范 + 3 附加 + 3 specialist = 18），但 `ROLE_IDS` / `CANONICAL_ROLE_COUNT`
+仍是 12，`PROTOTYPE_ROLE_ID_ALIASES` 不变。
+
+| 规范 id | 中文名 | 代号 | 分类色 | 平台信号示例 | 职责 | 工件白名单 |
+|---|---|---|---|---|---|---|
+| `web_dev` | Web前端工程师 | WEB | `#10b981` | web / 网页 / 前端 / 页面 / React / Vue | 页面与组件实现 · 响应式与构建自检 | `src/frontend/` |
+| `flutter_dev` | Flutter工程师 | FT | `#06b6d4` | flutter / dart / 移动端 Flutter | Dart/Widget 实现 · 平台通道 · analyze/test | `lib/`、`test/` |
+| `mini_program_dev` | 小程序工程师 | MP | `#ec4899` | 小程序 / 微信 / uni-app / Taro / weapp | 小程序页面组件 · 包体积 · 真机自检 | `miniprogram/` |
+
+别名：`web_frontend`/`webdev`/`web前端工程师` → `web_dev`；`flutter`/`dart`/`dart_dev` → `flutter_dev`；
+`mini_program`/`miniprogram`/`weapp`/`wechat_mini`/`mp_dev`/`小程序`/`小程序工程师` → `mini_program_dev`。
+`fe_dev`/`frontend_dev`/`前端工程师` 仍解析到通用 `fe_dev`。
+
 ---
 
 ## 2. id 别名与原型对照
@@ -196,14 +213,16 @@
 - 超限时按固定顺序从左到右裁剪，先命中先裁：
 
   > `perf` → `po` → `tech_writer` → `ui_designer` → `db_arch` → `sys_arch` → `api_designer`
-  > → `reviewer` → `devops` → `security_eng` → `fe_dev` → `be_dev`
+  > → `reviewer` → `devops` → `security_eng` → `web_dev` → `flutter_dev` → `mini_program_dev`
+  > → `fe_dev` → `be_dev`
 
   前三个是规格指定的优先级（`perf > po > tech_writer`）；接着是职责可被保留角色吸收的设计类专员；
   最后才是实现类，并且**永远保留最后一名 `*_dev`**。
   安全触发时 `security_eng` 不在可裁序列内（被 pin）。
 
   例：`web_fullstack` 默认 11 人 → cap 8 时裁掉 `ui_designer`、`db_arch`、`sys_arch`，保留
-  `pm, api_designer, security_eng, fe_dev, be_dev, reviewer, qa, devops`。
+  `pm, api_designer, security_eng, web_dev, be_dev, reviewer, qa, devops`（平台不同则替换为对应的
+  specialist；`required` 用的是替换后的 team，所以被裁 specialist 会如实进 `trimmedRequired`）。
 
 ### 4.4 替补阶梯（`ROLE_FALLBACKS`）
 
@@ -213,12 +232,13 @@
 
 | 缺失角色 | 替补顺序 |
 |---|---|
-| `ui_designer` | `fe_dev` → `pm` |
+| `ui_designer` | `web_dev` → `flutter_dev` → `mini_program_dev` → `fe_dev` → `pm` |
 | `sys_arch` | `be_dev` → `pm` |
 | `db_arch` | `be_dev` → `sys_arch` → `pm` |
 | `api_designer` | `sys_arch` → `be_dev` → `pm` |
-| `fe_dev` | `be_dev` |
-| `be_dev` | `fe_dev` |
+| `fe_dev` | `web_dev` → `flutter_dev` → `mini_program_dev` → `be_dev` |
+| `web_dev` / `flutter_dev` / `mini_program_dev` | `fe_dev` → `be_dev` |
+| `be_dev` | `web_dev` → `flutter_dev` → `mini_program_dev` → `fe_dev` |
 | `reviewer` | `qa` → `pm` |
 | `security_eng` | `reviewer` → `qa` |
 | `qa` | `reviewer` |

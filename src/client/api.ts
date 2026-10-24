@@ -38,6 +38,8 @@ import {
   DOD_STATUSES,
   FACTORY_PHASES,
   GATE_TYPES,
+  IMPROVEMENT_STATUSES,
+  IMPROVEMENT_TARGETS,
   LESSON_KINDS,
   MEMBER_STATUSES,
   MESSAGE_KINDS,
@@ -60,6 +62,7 @@ import type {
   GateDef,
   GateResult,
   GateType,
+  ImprovementProposal,
   LessonRecord,
   MemberStatus,
   MessageKind,
@@ -613,12 +616,72 @@ function normalizeEvolutionStats(raw: unknown): EvolutionStats | undefined {
 }
 
 /**
+ * Validate one evolution payload entry as a plugin-improvement proposal.
+ *
+ * A proposal without its actionable core (`id` / `title` / `suggestion` /
+ * `rationale`), or with an unknown `target`/`status`, is dropped: it cannot tell
+ * a human where to change the plugin or what state the evidence is in. The
+ * optional fields are kept only when readable.
+ *
+ * @param raw - decoded JSON value of unknown provenance.
+ * @returns the normalized proposal, or `undefined` when the shape is wrong.
+ */
+export function normalizeImprovement(raw: unknown): ImprovementProposal | undefined {
+  if (!isRecord(raw)) return undefined
+  const id = asString(raw.id)
+  const title = asString(raw.title)
+  const suggestion = asString(raw.suggestion)
+  const rationale = asString(raw.rationale)
+  const target = knownOf(IMPROVEMENT_TARGETS, raw.target)
+  const status = knownOf(IMPROVEMENT_STATUSES, raw.status)
+  if (
+    id === undefined
+    || title === undefined
+    || suggestion === undefined
+    || rationale === undefined
+    || target === undefined
+    || status === undefined
+  ) {
+    return undefined
+  }
+  const targetFile = asString(raw.targetFile)
+  const role = asString(raw.role)
+  const stage = asString(raw.stage)
+  const gateType = asString(raw.gateType)
+  const rawLessonIds = asArray(raw.lessonIds)
+  const lessonIds =
+    rawLessonIds === undefined
+      ? []
+      : rawLessonIds.filter((lessonId): lessonId is string => typeof lessonId === 'string' && lessonId.trim() !== '')
+  return {
+    id,
+    title,
+    target,
+    ...(targetFile === undefined ? {} : { targetFile }),
+    suggestion,
+    rationale,
+    ...(role === undefined ? {} : { role }),
+    ...(stage === undefined ? {} : { stage }),
+    ...(gateType === undefined ? {} : { gateType }),
+    lessonIds,
+    evidenceCount: asCount(raw.evidenceCount) ?? 0,
+    status,
+    lastAt: asNumber(raw.lastAt) ?? 0,
+  }
+}
+
+/**
  * Defensively parse the cockpit's read-only evolution projection.
  *
  * `evolution` is optional on the wire (an older host omits it entirely), and a
  * malformed one must never blank the cockpit: anything unreadable becomes
  * `undefined`, which the panel renders as "no evolution section" while the
  * three columns keep working.
+ *
+ * `improvements` follows a narrower rule: a missing/non-array value is simply
+ * omitted (the panel derives proposals from the lessons instead), while an array
+ * keeps its readable rows and drops malformed ones — a bad proposal must never
+ * take the evolution section down with it.
  *
  * @param raw - decoded JSON value of unknown provenance.
  * @returns the normalized projection, or `undefined` when the shape is wrong.
@@ -628,7 +691,14 @@ export function normalizeEvolution(raw: unknown): EvolutionView | undefined {
   const stats = normalizeEvolutionStats(raw.stats)
   const lessons = asArray(raw.lessons)
   if (stats === undefined || lessons === undefined) return undefined
-  return { stats, lessons: normalizeList(lessons, normalizeLesson) }
+  const rawImprovements = asArray(raw.improvements)
+  const improvements =
+    rawImprovements === undefined ? undefined : normalizeList(rawImprovements, normalizeImprovement)
+  return {
+    stats,
+    lessons: normalizeList(lessons, normalizeLesson),
+    ...(improvements === undefined ? {} : { improvements }),
+  }
 }
 
 /**

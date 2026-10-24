@@ -90,7 +90,26 @@ export interface TeamDecision {
   readonly trimmedRequired?: readonly string[]
   /** True when the cap could not even hold the mandatory floor (triad + security). */
   readonly overCap?: boolean
+  /**
+   * Frontend platform the router detected for the roster's frontend slot.
+   *
+   * Absent when the routed family has no frontend slot (e.g. `api_only`): the
+   * detection only decides **which specialist fills the `fe_dev` slot**, it
+   * never invents a frontend role for a family that has none.
+   */
+  readonly frontendPlatform?: FrontendPlatform
+  /** Specialist role that replaced the generic `fe_dev` slot (`web_dev` / `flutter_dev` / `mini_program_dev`). */
+  readonly frontendRole?: string
 }
+
+/**
+ * Frontend platform a brief can imply, used to pick the frontend specialist.
+ *
+ * - `web`          — desktop/browser UI (the default when nothing narrower is named)
+ * - `flutter`      — a Flutter/Dart application
+ * - `mini_program` — a WeChat/Alipay/ByteDance/quick-app mini program
+ */
+export type FrontendPlatform = 'web' | 'flutter' | 'mini_program'
 
 /* ----------------------------------------------------------------- gates */
 
@@ -281,16 +300,82 @@ export interface EvolutionStats {
   readonly lastAt?: number
 }
 
+/* ---------------------------------------------------------- improvements */
+
+/**
+ * Where a recurring lesson should be fixed **in the plugin itself**.
+ *
+ * This is deliberately about where a human/captain would make a code-or-doc
+ * change later; the runtime never edits its own source. `targetFile` points at
+ * the most likely file so the proposal is actionable without another search.
+ */
+export type ImprovementTarget = 'role-rule' | 'captain-rule' | 'gate' | 'dod' | 'pipeline' | 'doc'
+
+/** `open` = the mistake is still recurring; `validated` = a later round fixed it. */
+export type ImprovementStatus = 'open' | 'validated'
+
+/**
+ * One actionable plugin-improvement proposal derived from recurring lessons.
+ *
+ * Proposals are **derived, not stored**: the evolution ledger stays the single
+ * durable record, and every reader recomputes the same list from it. That keeps
+ * the feedback loop honest (no proposal can drift from its evidence) and means a
+ * proposal needs no accept/reject state to be useful — `validated` is evidence
+ * that a fix already worked once.
+ */
+export interface ImprovementProposal {
+  /** Stable id derived from the source lesson, so the list is diff-stable. */
+  readonly id: string
+  /** Short Chinese headline shown in the cockpit. */
+  readonly title: string
+  readonly target: ImprovementTarget
+  /** Workspace-relative plugin file the change most likely belongs in. */
+  readonly targetFile?: string
+  /** What to add/change, phrased as a concrete instruction. */
+  readonly suggestion: string
+  /** Why this is worth changing, including the recurrence evidence. */
+  readonly rationale: string
+  /** Role the lesson belongs to, for filtering/display. */
+  readonly role?: string
+  /** Stage id the lesson happened in. */
+  readonly stage?: string
+  /** Gate type that produced the lesson, when applicable. */
+  readonly gateType?: string
+  /** Source lesson ids (one today; the field is a list for future grouping). */
+  readonly lessonIds: readonly string[]
+  /** How many times the underlying mistake has been seen. */
+  readonly evidenceCount: number
+  readonly status: ImprovementStatus
+  readonly lastAt: number
+}
+
+/** Runtime whitelist for {@link ImprovementTarget}. See {@link MEMBER_STATUSES}. */
+export const IMPROVEMENT_TARGETS = [
+  'role-rule',
+  'captain-rule',
+  'gate',
+  'dod',
+  'pipeline',
+  'doc',
+] as const satisfies readonly ImprovementTarget[]
+
+/** Runtime whitelist for {@link ImprovementStatus}. */
+export const IMPROVEMENT_STATUSES = ['open', 'validated'] as const satisfies readonly ImprovementStatus[]
+
 /**
  * The cockpit's read-only evolution projection.
  *
  * `lessons` is filtered to the factory's own roster and recent high-frequency
  * mistakes, newest/hottest first — never the whole ledger, because the panel is
- * a focus surface, not an archive.
+ * a focus surface, not an archive. `improvements` is derived from the same
+ * lessons (recurring ones only) and tells the human which plugin rule/file is
+ * worth changing next.
  */
 export interface EvolutionView {
   readonly stats: EvolutionStats
   readonly lessons: readonly LessonRecord[]
+  /** Recurring lessons turned into plugin-improvement proposals (newest/hottest first). */
+  readonly improvements?: readonly ImprovementProposal[]
 }
 
 /* ----------------------------------------------------------------- state */
@@ -700,6 +785,8 @@ type _DodStatusesAreExhaustive = AssertNever<Exclude<DodStatus, (typeof DOD_STAT
 type _MessageKindsAreExhaustive = AssertNever<Exclude<MessageKind, (typeof MESSAGE_KINDS)[number]>>
 type _SecuritySignalSourcesAreExhaustive = AssertNever<Exclude<SecuritySignalSource, (typeof SECURITY_SIGNAL_SOURCES)[number]>>
 type _LessonKindsAreExhaustive = AssertNever<Exclude<LessonKind, (typeof LESSON_KINDS)[number]>>
+type _ImprovementTargetsAreExhaustive = AssertNever<Exclude<ImprovementTarget, (typeof IMPROVEMENT_TARGETS)[number]>>
+type _ImprovementStatusesAreExhaustive = AssertNever<Exclude<ImprovementStatus, (typeof IMPROVEMENT_STATUSES)[number]>>
 
 /**
  * One reason this factory is not green, with the single step that clears it.
