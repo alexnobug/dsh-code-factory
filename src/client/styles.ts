@@ -14,8 +14,10 @@
  *      label colour — the chip never becomes unreadable.
  *
  * Layout is CSS-in-JS over a fixed set of `.cf-*` class names: inline style
- * objects cannot express container/media queries, and the cockpit has to stack
- * its three columns when the panel — not the viewport — gets narrow.
+ * objects cannot express media queries. Responsive behaviour follows the
+ * **browser viewport**, never the width the host hands to the panel: the DSH
+ * app sidebar can expand/collapse without changing the cockpit's column mode.
+ * Do not reintroduce container queries here — see {@link FACTORY_CSS}.
  *
  * @module dsh-code-factory/client/styles
  */
@@ -192,15 +194,19 @@ export function wash(color: string, percent: number): string {
 /**
  * One scoped stylesheet for the cockpit, its sidebar entry, and the turn card.
  *
- * Layout responds to the panel's own inline size (`@container`), with a
- * viewport media-query fallback for engines without container queries.
+ * Responsive layout follows the **viewport**, not the host panel width. The DSH
+ * app sidebar changes the width the host gives this panel; if the rules below
+ * reacted to that width, expanding the sidebar would sink the right column while
+ * collapsing it restored the wide three-column board — a layout the user cannot
+ * control from inside the cockpit. Only the browser-window `@media` breakpoints
+ * may stack the columns. (Container queries were removed for exactly this
+ * reason: `.cf-root` no longer declares itself a query container.)
  */
 export const FACTORY_CSS = `
 .cf-root{
   position:relative;display:flex;flex-direction:column;box-sizing:border-box;
   width:100%;height:100%;min-height:0;flex:1 1 auto;overflow:hidden;
   background:${TOKEN.bgBase};color:${TOKEN.labelPrimary};
-  container-type:inline-size;container-name:cf;
   font-size:12px;line-height:1.5;
 }
 .cf-mono{font-family:ui-monospace,SFMono-Regular,'JetBrains Mono','Cascadia Mono',Menlo,Consolas,'Noto Sans SC',monospace}
@@ -785,23 +791,9 @@ export const FACTORY_CSS = `
 .cf-layout-hidden-row{display:flex;align-items:center;gap:5px;padding:2px 2px}
 .cf-layout-hidden-row .cf-layout-name{flex:1 1 auto}
 
-/* ------------------------------------------------------------ responsive */
-@container cf (max-width:1180px){
-  .cf-body{grid-template-columns:222px minmax(0,1fr)}
-  .cf-splitter{display:none}
-  .cf-right{grid-column:1/-1;border-left:0;border-top:1px solid ${TOKEN.borderL1};max-height:44vh}
-}
-@container cf (max-width:820px){
-  .cf-body{grid-template-columns:minmax(0,1fr)}
-  .cf-splitter{display:none}
-  .cf-left,.cf-right{border-right:0;border-left:0;border-bottom:1px solid ${TOKEN.borderL1}}
-  .cf-left{max-height:34vh}
-  .cf-mid{min-height:52vh}
-  .cf-inspector{max-height:40vh}
-  .cf-right{max-height:48vh}
-  .cf-header{gap:10px}
-  .cf-actions{width:100%;margin-left:0;justify-content:flex-start}
-}
+/* ------------------------------------------------------------ responsive
+   Viewport-only by contract: the host sidebar must never change the column
+   mode. Keep these @media rules as the single source of responsive layout. */
 @media (max-width:1180px){
   .cf-body{grid-template-columns:222px minmax(0,1fr)}
   .cf-splitter{display:none}
