@@ -337,6 +337,14 @@ export const FACTORY_CSS = `
   border-bottom:1px solid ${TOKEN.borderL1};background:${TOKEN.bgLayer1};
 }
 .cf-roster-tools .cf-chips{flex-wrap:nowrap;overflow-x:auto;padding-bottom:1px}
+/* The roster tools stack vertically, so .cf-search's horizontal flex-basis
+   (130px) would otherwise become a growable HEIGHT and stretch the field into a
+   tall block. Pin it to one line here; the horizontal toolbar rules stay intact. */
+.cf-roster-tools .cf-search{
+  flex:0 0 auto;align-self:stretch;width:100%;max-width:none;
+  box-sizing:border-box;height:26px;min-height:26px;max-height:26px;
+}
+.cf-roster-tools .cf-search input{height:100%;box-sizing:border-box}
 .cf-role-top{display:flex;align-items:center;gap:7px}
 .cf-role-name{flex:1 1 auto;min-width:0;font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cf-role-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;padding-left:25px;font-size:9px}
@@ -499,6 +507,7 @@ export const FACTORY_CSS = `
 .cf-toolbar .cf-chips{flex-wrap:wrap}
 .cf-search{
   display:inline-flex;align-items:center;gap:4px;min-width:110px;flex:1 1 130px;max-width:230px;
+  max-height:26px;
   padding:2px 6px;border-radius:4px;border:1px solid ${TOKEN.borderL1};
   background:${TOKEN.bgLayer2};color:${TOKEN.labelSecondary};
 }
