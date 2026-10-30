@@ -20,7 +20,7 @@
 |---|---|---|---|---|---|---|---|---|
 | 1 | `router` | 调度官 | ROUTER | chat | `#22d3ee` | 任务分类 · 动态组队 · 流程模板加载。这是队长的调度帽，不产生工件。 | —（不写工件） | 3 |
 | 2 | `pm` | 产品经理 | PM | chat | `#60a5fa` | 需求澄清 · PRD 撰写 · 验收标准（Given/When/Then）。不做技术选型、不写代码。 | `PRD.md` | 3 |
-| 3 | `ui_designer` | UI设计师 | UI | chat | `#e879f9` | 页面结构 · 交互流程 · 设计规范。只产出设计文档。 | `UI_SPEC.md` | 2 |
+| 3 | `ui_designer` | UI/UX 设计负责人 | UI | reasoner | `#e879f9` | 视觉体系 · 交互流程 · 行业与用户研究 · 配色与设计令牌 · 高保真与设计验收。只产出设计文档。 | `UI_SPEC.md` | 7 |
 | 4 | `sys_arch` | 系统架构师 | ARCH | reasoner | `#a78bfa` | 技术选型 · 模块划分 · 架构设计。只在 PRD 与设计文档之上工作。 | `ARCHITECTURE.md` | 2 |
 | 5 | `db_arch` | 数据库架构师 | DBA | reasoner | `#818cf8` | ER 设计 · 索引策略 · 迁移脚本。migration 必须真实执行验证。 | `DB_DESIGN.md`、`migrations/` | 2 |
 | 6 | `api_designer` | API设计师 | API | chat | `#38bdf8` | 接口契约 · 字段级 Schema · 错误码。契约冻结后任何变更需走变更上报。 | `API_CONTRACT.md` | 2 |

@@ -23,6 +23,12 @@
  * decides a gate. Model prose is not evidence; only `domain.gates` /
  * `domain.dod` verdicts are (gates.ts header).
  *
+ * One role gets an extra block: `ui_designer` receives the {@link
+ * import('./design-playbook.js').DESIGN_PLAYBOOK} (industry direction library,
+ * design tokens, interaction states, accessibility, UI_SPEC structure, self-score)
+ * through {@link renderDesignPlaybook}. Every other role's text must stay
+ * byte-identical, which is why the injection is gated inside that function.
+ *
  * @module dsh-code-factory/prompt/member-brief
  */
 
@@ -30,6 +36,7 @@ import type { FactoryState, GateDef, LessonRecord, RoleDef, StageDef } from '../
 import { GATE_TYPE_LABELS } from '../domain/gates.js'
 import { getPipeline, getStage, resolveStageRoles } from '../domain/pipeline.js'
 import { canonicalRoleId, roleTitle } from '../domain/roles.js'
+import { renderDesignPlaybook } from './design-playbook.js'
 
 /* ------------------------------------------------------------------ types */
 
@@ -272,6 +279,14 @@ export function renderMemberBrief(role: RoleDef, state: FactoryState, focus?: Me
   lines.push(...role.ironRules.map((rule) => `- ${rule}`))
   lines.push(`- ${GATE_AUTHORITY_RULE}`)
   lines.push('- 不得派生任何子代理（本工厂委派深度 0），需要更多人力时用 factory_block 上报')
+  // The design lead's execution handbook: standards the UI_SPEC is judged by.
+  // Rendering is gated inside `renderDesignPlaybook`, so every other role's
+  // brief stays byte-identical (no blank line, no title).
+  const designPlaybook = renderDesignPlaybook(role)
+  if (designPlaybook.length > 0) {
+    lines.push('')
+    lines.push(...designPlaybook)
+  }
   const lessonLines = renderLessonLines(focus?.lessons)
   if (lessonLines.length > 0) {
     lines.push('')
@@ -347,6 +362,13 @@ export function renderStageDispatch(role: RoleDef, state: FactoryState, focus: M
   }
   if (focus.note !== undefined && focus.note.trim().length > 0) {
     lines.push(`- 队长补充：${focus.note.trim()}`)
+  }
+  // Same handbook on every dispatch/rework turn: the standards survive the
+  // round boundary, and non-design roles get no extra bytes.
+  const designPlaybook = renderDesignPlaybook(role)
+  if (designPlaybook.length > 0) {
+    lines.push('')
+    lines.push(...designPlaybook)
   }
   const lessonLines = renderLessonLines(focus.lessons)
   if (lessonLines.length > 0) {

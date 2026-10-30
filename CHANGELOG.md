@@ -94,6 +94,11 @@
   支付宝小程序、uni-app/Taro、Flutter/Dart 等关键词进入路由；`ROLE_FALLBACKS` 与
   `resolveStageRoles` 保证被裁/旧编制仍能把阶段解析到 specialist，`fe_dev` 保留为通用回退。
   （本次提交）
+- **UI 设计师升级为 UI/UX 设计负责人。** `ui_designer` 提升为 reasoner 档，职责覆盖视觉体系、
+  交互流程、行业/用户研究、配色与设计令牌、高保真验收；新增内置《设计负责人手册》
+  （`src/prompt/design-playbook.ts`），含行业方向库、颜色/字体/间距/阴影/动效 tokens、
+  9 态交互矩阵、WCAG AA、UI_SPEC 7 段结构与 10 项自评表，仅注入 UI 设计角色，不改设计门禁契约。
+  （本次提交）
 - **跨任务改进闭环。** 反复出现（≥2 次）的教训由 `domain/improvements.ts` 纯函数提炼为
   插件改进建议：目标类别、最可能的插件文件、具体建议、证据次数、`open`/`validated` 状态；
   `factory_status.evolution.improvements` 返回全量统计 + 前 5 条，驾驶舱进化段新增可筛选的
