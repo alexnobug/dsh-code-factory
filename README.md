@@ -173,7 +173,7 @@ src/
   domain/           pure logic: roles, task types, pipelines, gates, DoD, router  (landed)
   store/            factory.json / inbox / artifacts / archive, atomic writes + lock  (landed)
   runtime/          member lifecycle + gate runner + scheduler     (landed)
-  tools/            factory_* captain & member tool surface        (landed: 12 + 3 tools)
+  tools/            factory_* captain & member tool surface        (landed: 13 + 3 tools)
   prompt/           captain protocol + member brief                (landed, wired at order 118)
   web/              HTTP status route + snapshot projection        (landed; skipped without a webServer)
   client/           cockpit panel (browser half)                   (landed → lib/client.js)
@@ -206,16 +206,16 @@ docs/               API contract, role/pipeline spec, architecture, E2E acceptan
   stack assumptions (and are never model-chosen), and custom session events must never be written.
 - **`src/domain/` is bundled into the browser half**, so nothing host-side may leak into it.
 - **Status (as of this refresh, t29).** Everything is landed and wired: the domain layer
-  (`src/domain/`, 9 modules / 3658 lines), the store (`src/store/`, 6 modules / 4368 lines), the member
+  (`src/domain/`, 10 modules / 3871 lines), the store (`src/store/`, 7 modules / 5045 lines), the member
   runtime (`src/runtime/`) and gate runner, the tool surface + host entry (`src/tools/` + `src/index.ts`,
-  15 `factory_*` tools), the prompt section (`src/prompt/`, 4 modules, wired at order 118), the HTTP state
+  16 `factory_*` tools), the prompt section (`src/prompt/`, 4 modules, wired at order 118), the HTTP state
   route (`src/web/`, 2 modules), the cockpit client (`src/client/`, 6 modules → `lib/client.js`) and the
   `/factory` command. Verification: `pnpm build` exit 0, `node scripts/verify.mjs` 103/103, `pnpm run
   doctor:install` 9/9, `node scripts/check-docs.mjs` (every number in these docs). Multi-process
   coordination is now enforced too: every state mutation takes a lock file under `<root>/.locks/`, so a
   second host on the same workspace waits (and is told who it is waiting for) instead of silently
   overwriting. The operator's manual has since landed: [docs/usage.md](docs/usage.md)
-  (two-phase protocol, 15 tools, state model, gate types, rework loop, human-approval points,
+  (two-phase protocol, 16 tools, state model, gate types, rework loop, human-approval points,
   troubleshooting); capability boundaries are in [docs/limitations.md](docs/limitations.md).
   Module/line counts live in [docs/architecture.md](docs/architecture.md) §3, enforced by
   `scripts/check-docs.mjs`.

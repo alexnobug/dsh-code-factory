@@ -378,6 +378,67 @@ export interface EvolutionView {
   readonly improvements?: readonly ImprovementProposal[]
 }
 
+/* ------------------------------------------------------------ reuse library */
+
+/**
+ * What a reusable asset is.
+ *
+ * The library is deliberately about **transferable work**, not about a factory:
+ * a delivered module, copy, design spec, test kit or ops recipe can be copied
+ * into a later workspace and adapted, instead of being re-invented from a brief.
+ */
+export type ReuseKind = 'module' | 'content' | 'design' | 'test' | 'ops' | 'other'
+
+/** Runtime whitelist for {@link ReuseKind}. See {@link MEMBER_STATUSES}. */
+export const REUSE_KINDS = [
+  'module',
+  'content',
+  'design',
+  'test',
+  'ops',
+  'other',
+] as const satisfies readonly ReuseKind[]
+
+/** One file stored inside a reuse entry. */
+export interface ReuseFile {
+  /** POSIX workspace-relative path as stored in the library. */
+  readonly path: string
+  /** Byte size at harvest time. */
+  readonly bytes: number
+  /** SHA-256 of the stored bytes, for integrity checks and stable ids. */
+  readonly sha256: string
+}
+
+/**
+ * One harvested, cross-project reusable asset.
+ *
+ * `id` is deterministic over the source factory + input paths + file hashes, so
+ * re-harvesting an unchanged selection updates the same entry instead of
+ * duplicating it.
+ */
+export interface ReuseEntry {
+  readonly id: string
+  readonly name: string
+  readonly kind: ReuseKind
+  readonly description: string
+  readonly tags: string[]
+  /** Task families this asset was useful for (`web_fullstack`, …). */
+  readonly taskTypes: string[]
+  readonly sourceFactoryId: string
+  readonly sourceFactoryName: string
+  /** Absolute workspace the asset was harvested from (audit trail). */
+  readonly sourceWorkspace: string
+  readonly files: ReuseFile[]
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** One ranked search hit: the entry plus its relevance score. */
+export interface ReuseMatch {
+  readonly entry: ReuseEntry
+  readonly score: number
+}
+
 /* ----------------------------------------------------------------- state */
 
 /** Factory lifecycle. `staged` never has spawned members. */
@@ -787,6 +848,7 @@ type _SecuritySignalSourcesAreExhaustive = AssertNever<Exclude<SecuritySignalSou
 type _LessonKindsAreExhaustive = AssertNever<Exclude<LessonKind, (typeof LESSON_KINDS)[number]>>
 type _ImprovementTargetsAreExhaustive = AssertNever<Exclude<ImprovementTarget, (typeof IMPROVEMENT_TARGETS)[number]>>
 type _ImprovementStatusesAreExhaustive = AssertNever<Exclude<ImprovementStatus, (typeof IMPROVEMENT_STATUSES)[number]>>
+type _ReuseKindsAreExhaustive = AssertNever<Exclude<ReuseKind, (typeof REUSE_KINDS)[number]>>
 
 /**
  * One reason this factory is not green, with the single step that clears it.

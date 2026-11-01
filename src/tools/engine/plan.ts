@@ -21,6 +21,8 @@ import { FactoryToolError, loadFactory, readEvolutionLessons, requireCaptainOf, 
 import type { ToolCallContext } from '../context.js'
 
 import { evolutionStats } from '../../store/evolution.js'
+import { reusePlanNote } from '../../domain/reuse.js'
+import { searchReuse } from './reuse.js'
 import { optional, required, roleRow, freshStageRecords, freshMemberRecords, planPath, captainNote } from './plumbing.js'
 import type { PlanRoleRow } from './plumbing.js'
 
@@ -326,6 +328,25 @@ async function evolutionPlanNotes(call: ToolCallContext): Promise<string[]> {
       + `${stats.resolved} 条已解决）；批准后成员简报与返工单会自动带上本角色的历史教训。`,
   ]
 }
+
+/**
+ * One planning note about cross-project assets the reuse library already holds.
+ *
+ * The library is global (not tied to this workspace), and the search is
+ * read-only: planning may suggest, but never copy or claim an asset. Every
+ * failure is silent-by-design (`searchReuse` returns `[]`), because a missing
+ * library must not block the plan the user is waiting for.
+ *
+ * @param call - the resolved tool call (workspace/config).
+ * @param brief - the user's original brief (search query).
+ * @param taskType - routed task family (exact match bonus).
+ * @returns zero or one note, already user-facing.
+ */
+async function reusePlanNotes(call: ToolCallContext, brief: string, taskType: string): Promise<string[]> {
+  const matches = await searchReuse(call, { query: brief, taskType, limit: 3 })
+  const note = reusePlanNote(matches)
+  return note === undefined ? [] : [note]
+}
 /** Finds an identical staged plan already owned by this captain (idempotency). */
 async function findIdenticalStagedPlan(
   call: ToolCallContext,
@@ -366,6 +387,10 @@ export async function planFactory(call: ToolCallContext, input: PlanFactoryInput
   const existing = await findIdenticalStagedPlan(call, brief, decision)
   const notes: string[] = []
   notes.push(...(await evolutionPlanNotes(call)))
+  // Global reuse library: suggest already-delivered cross-project assets. This
+  // is read-only and failure-tolerant — a missing/broken library never blocks
+  // planning (and never copies a file into the workspace by itself).
+  notes.push(...(await reusePlanNotes(call, brief, decision.taskType)))
   if (existing !== undefined) {
     notes.push(`检测到完全相同的 staged 计划 ${existing.id}，直接复用（幂等）；如需修改请用 factory_edit_plan。`)
     return projectPlan(

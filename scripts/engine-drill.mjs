@@ -2,7 +2,7 @@
  * engine-drill.mjs — offline exercise of the tool handlers in `src/tools/engine.ts`.
  *
  * `scripts/verify.mjs` proves the *libraries*; nothing in it ever enters a tool
- * handler, so the 3k-line engine that implements all 15 factory tools was only
+ * handler, so the 3k-line engine that implements all 16 factory tools was only
  * ever verified by reading its source (finding H13). This drill closes that hole:
  * it imports the compiled `lib/tools/engine.js`, builds a real tool-call context
  * over a throwaway temp workspace, and drives the handlers the way a captain
@@ -69,7 +69,7 @@ const REQUIRED_LIBS = [
 
 /* ------------------------------------------------------- the tool surface */
 
-/** The 12 captain tools — restated so a lone rename cannot hide behind a re-export. */
+/** The 13 captain tools — restated so a lone rename cannot hide behind a re-export. */
 const CAPTAIN_TOOL_NAMES = [
   'factory_plan',
   'factory_edit_plan',
@@ -77,6 +77,7 @@ const CAPTAIN_TOOL_NAMES = [
   'factory_dispatch',
   'factory_gate',
   'factory_status',
+  'factory_reuse',
   'factory_message',
   'factory_dod_check',
   'factory_halt',
@@ -101,6 +102,7 @@ const TOOL_ENTRY = {
   factory_dispatch: 'dispatchFactory',
   factory_gate: 'gateFactory',
   factory_status: 'readFactoryStatus',
+  factory_reuse: 'reuseFactory',
   factory_message: 'messageFactory',
   factory_dod_check: 'checkDod',
   factory_deliver: 'deliverFactory',
@@ -724,7 +726,7 @@ stage('00-surface', 'every advertised tool resolves to a real engine handler', a
     check.ok(world.Surface.FACTORY_TOOL_NAMES.includes(name), `FACTORY_TOOL_NAMES is missing ${name}`)
   }
   check.equal(world.Surface.FACTORY_TOOL_PREFIX, 'factory_', 'the factory tool prefix is the rename tripwire')
-  check.equal(ENGINE_TOOL_NAMES.length, 15, 'the engine-backed surface is 15 names (12 captain + 3 member)')
+  check.equal(ENGINE_TOOL_NAMES.length, 16, 'the engine-backed surface is 16 names (13 captain + 3 member)')
 
   // The member filter a spawn hands to `tools.restrict()` must name only tools the
   // registry admits — `unknownFilterNames` is the validator for exactly that, and

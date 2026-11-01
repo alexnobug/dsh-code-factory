@@ -1,7 +1,7 @@
 /**
  * engine.ts — the public surface of the factory orchestration engine.
  *
- * This file is a barrel: the 15 tool handlers and {@link ledgerFor} used to
+ * This file is a barrel: the 16 tool handlers and {@link ledgerFor} used to
  * live in this single ~3.3k-line module, and review finding M5 split them by
  * tool domain. The modules behind them are:
  *
@@ -13,6 +13,7 @@
  *   - `./engine/dispatch.js` — `factory_approve` / `factory_dispatch`;
  *   - `./engine/gate.js` — `factory_gate`;
  *   - `./engine/status.js` — `factory_status`;
+ *   - `./engine/reuse.js` — `factory_reuse` (cross-project reuse library);
  *   - `./engine/members.js` — `factory_report` / `factory_inbox` /
  *     `factory_block` / `factory_message`;
  *   - `./engine/delivery.js` — `factory_dod_check` / `factory_deliver` /
@@ -20,7 +21,7 @@
  *
  * The export set below is machine-checked: `scripts/engine-drill.mjs` stage
  * `00-surface` asserts that the **function** exports of `lib/tools/engine.js`
- * are exactly the 15 tool handlers plus `ledgerFor`. Never widen it — add a
+ * are exactly the 16 tool handlers plus `ledgerFor`. Never widen it — add a
  * helper to the module that needs it, not here.
  *
  * @module dsh-code-factory/tools/engine
@@ -32,6 +33,8 @@ export { planFactory, editFactoryPlan } from './engine/plan.js'
 export type { PlanStageRow, PlanFactoryInput, PlanFactoryResult, EditPlanInput, EditPlanResult } from './engine/plan.js'
 export { readFactoryStatus } from './engine/status.js'
 export type { StatusStageRow, StatusMemberRow, StatusFactoryInput, UnreadRow, FeedRow, FactoryIndexRow, StaleMemberRow, ExecutorAudit, StatusFactoryResult } from './engine/status.js'
+export { reuseFactory } from './engine/reuse.js'
+export type { ReuseFactoryInput, ReuseFactoryResult, ReuseAction } from './engine/reuse.js'
 export { approveFactory, dispatchFactory } from './engine/dispatch.js'
 export type { DispatchRow, ApproveFactoryInput, ApproveFactoryResult, DispatchFactoryInput, DispatchFactoryResult } from './engine/dispatch.js'
 export { gateFactory } from './engine/gate.js'

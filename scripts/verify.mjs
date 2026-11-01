@@ -1000,6 +1000,7 @@ check('C9 registered tool names match the declared surface, in order', () => {
     'factory_dispatch',
     'factory_gate',
     'factory_status',
+    'factory_reuse',
     'factory_message',
     'factory_dod_check',
     'factory_halt',

@@ -99,6 +99,11 @@
   （`src/prompt/design-playbook.ts`），含行业方向库、颜色/字体/间距/阴影/动效 tokens、
   9 态交互矩阵、WCAG AA、UI_SPEC 7 段结构与 10 项自评表，仅注入 UI 设计角色，不改设计门禁契约。
   （本次提交）
+- **跨项目复用库。** 新增 `factory_reuse` 队长工具（list/search/harvest/apply）与全局
+  `code-factory-library`：已交付工厂的模块/文档可按路径沉淀，新项目 `factory_plan` 自动检索并在
+  notes 中提示，确认后可复制到工作区 `reuse/` 参考/适配；带路径穿越/密钥/大小上限/覆盖保护，
+  `lib` 只存整理后的副本，不自动合并代码。工具面由 15 增至 16（13 队长 + 3 成员）。
+  （本次提交）
 - **跨任务改进闭环。** 反复出现（≥2 次）的教训由 `domain/improvements.ts` 纯函数提炼为
   插件改进建议：目标类别、最可能的插件文件、具体建议、证据次数、`open`/`validated` 状态；
   `factory_status.evolution.improvements` 返回全量统计 + 前 5 条，驾驶舱进化段新增可筛选的

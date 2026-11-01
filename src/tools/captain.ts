@@ -1,5 +1,5 @@
 /**
- * captain.ts — the **12 captain tools** (`factory_*`), as `defineTool` definitions.
+ * captain.ts — the **13 captain tools** (`factory_*`), as `defineTool` definitions.
  *
  * These are thin adapters: every one of them resolves the shared call context
  * (`context.ts`) and hands its arguments to one engine operation (`engine.ts`),
@@ -31,7 +31,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ParameterPropertySpec, ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
 
 import { TASK_TYPE_IDS } from '../domain/task-types.js'
-import { IMPROVEMENT_STATUSES, IMPROVEMENT_TARGETS } from '../shared/types.js'
+import { IMPROVEMENT_STATUSES, IMPROVEMENT_TARGETS, REUSE_KINDS } from '../shared/types.js'
 import { CAPTAIN_TOOL_NAMES } from '../runtime/tool-surface.js'
 import {
   approveFactory,
@@ -47,12 +47,13 @@ import {
   readFactoryStatus,
   resumeFactory,
 } from './engine.js'
+import { reuseFactory } from './engine/reuse.js'
 import { renderToolResult, resolveToolCall, type FactoryToolConfig } from './context.js'
 
 /* ---------------------------------------------------------------- fragments */
 
 /**
- * The 12 captain tool names, in registration order — an alias of
+ * The captain tool names, in registration order — an alias of
  * {@link CAPTAIN_TOOL_NAMES} in `runtime/tool-surface.ts`, which is the **single
  * source of truth** for the captain tool set (review finding M14).
  *
@@ -393,10 +394,50 @@ const EVOLUTION_SUMMARY = {
   },
 } as const satisfies ValueSchemaSpec
 
+/** One file row of a reuse-library entry. */
+const REUSE_FILES = {
+  type: 'array',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      path: { type: 'string', required: true },
+      bytes: { type: 'number', required: true },
+      sha256: { type: 'string', required: true },
+    },
+  },
+} as const satisfies ValueSchemaSpec
+
+/** One reusable asset row. */
+const REUSE_ENTRY = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true },
+    name: { type: 'string', required: true },
+    kind: { type: 'string', required: true },
+    description: { type: 'string', required: true },
+    tags: { type: 'array', required: true, items: { type: 'string' } },
+    taskTypes: { type: 'array', required: true, items: { type: 'string' } },
+    sourceFactoryId: { type: 'string', required: true },
+    sourceFactoryName: { type: 'string', required: true },
+    sourceWorkspace: { type: 'string', required: true },
+    files: { ...REUSE_FILES, required: true },
+    createdAt: { type: 'number', required: true },
+    updatedAt: { type: 'number', required: true },
+  },
+} as const satisfies ValueSchemaSpec
+
+/** A list of reusable asset rows. */
+const REUSE_ENTRIES = {
+  type: 'array',
+  items: REUSE_ENTRY,
+} as const satisfies ValueSchemaSpec
+
 /* ------------------------------------------------------------ registration */
 
 /**
- * Registers the 12 captain tools into the shared registry.
+ * Registers the 13 captain tools into the shared registry.
  *
  * Every registration is wrapped in `ctx.effect(...)`, so an HMR reload or a
  * plugin unload removes exactly the definitions it added (API-CONTRACTS §1.1).
@@ -421,7 +462,8 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
           + '只写入磁盘，**不创建任何子会话、不唤醒任何成员**。返回计划详情与工厂 id。'
           + '何时用：用户给出要做的目标、且还没有已批准的计划时。'
           + '拿到结果后把计划完整呈现给用户并结束本轮——只有用户明确批准后才能调用 factory_approve。'
-          + '同一个 brief 重复调用是幂等的（复用已存在的 staged 计划）。',
+          + '同一个 brief 重复调用是幂等的（复用已存在的 staged 计划）。'
+          + '规划时会自动检索跨项目复用库，命中可复用资产会写进 notes（不会自动复制文件）。',
         parameters: {
           brief: { type: 'string', required: true, description: '用户的原始需求（原样传入，不要改写、不要补全）。' },
           name: { type: 'string', description: '工厂显示名；省略时取 brief 第一行。' },
@@ -780,6 +822,80 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
         async execute(args, exec) {
           const call = resolveToolCall(exec, config)
           return await readFactoryStatus(call, args)
+        },
+      }),
+    ),
+  )
+
+  /* --------------------------------------------------------- factory_reuse */
+
+  effect(
+    'factory_reuse',
+    ctx.tools.register(
+      defineTool({
+        name: 'factory_reuse',
+        description:
+          '跨项目复用库：把已交付工厂的模块/文档沉淀到全局库（code-factory-library），并在新项目里检索/复制。'
+          + 'action=list 列出库资产；action=search 按 query/taskType/tags/kind 相关度检索；'
+          + 'action=harvest 把**已交付（delivered）**工厂的 paths 收进库（工作区相对路径，保留结构；拒绝符号链接 / .env / .pem / .key / .git / node_modules / .code-factory；单文件 5MB、总 50MB、500 文件上限）；'
+          + 'action=apply 把 entry 复制到工作区 reuse/<id>（默认不覆盖已存在文件；**不执行任何代码**）。'
+          + '只读或只复制，不修改工厂状态；复制品是参考材料，需要按新项目适配。',
+        parameters: {
+          action: {
+            type: 'string',
+            required: true,
+            enum: ['list', 'search', 'harvest', 'apply'],
+            description: 'list=列出；search=检索；harvest=沉淀已交付工厂资产；apply=复制到工作区。',
+          },
+          query: { type: 'string', description: 'search 关键词（匹配名称/描述/tags/taskTypes/文件路径）。' },
+          taskType: { type: 'string', description: 'search 任务类型精确加分（如 web_fullstack）。' },
+          tags: { type: 'array', items: { type: 'string' }, description: 'search 标签交集；harvest 时作为入库标签。' },
+          kind: {
+            type: 'string',
+            enum: [...REUSE_KINDS],
+            description: '资产类型；search 时作为过滤条件，harvest 时作为入库类型（默认 module）。',
+          },
+          limit: { type: 'number', description: '返回条数上限（list 默认 20，search 默认 5，最大 20）。' },
+          factoryId: { type: 'string', description: 'harvest 的来源工厂 id（必须 phase=delivered）。' },
+          paths: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'harvest 的工作区相对路径（文件或目录；目录会递归复制并保留相对结构）。',
+          },
+          name: { type: 'string', description: '资产名称（默认「<工厂名> · 复用资产」）。' },
+          description: { type: 'string', description: '资产说明（默认写明来源工厂与「需适配」）。' },
+          taskTypes: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'harvest 适用任务类型（默认来源工厂的 taskType）。',
+          },
+          entryId: { type: 'string', description: 'apply 的资产 id（来自 list/search 结果）。' },
+          targetDir: { type: 'string', description: 'apply 的目标目录（工作区相对，默认 reuse/<id>）。' },
+          overwrite: {
+            type: 'boolean',
+            description: 'apply 时是否覆盖已存在的目标文件（默认 false：跳过并报告，不覆盖）。',
+          },
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              summary: { type: 'string', required: true },
+              action: { type: 'string', required: true },
+              entries: { ...REUSE_ENTRIES, required: true },
+              entry: REUSE_ENTRY,
+              appliedFiles: { type: 'array', items: { type: 'string' } },
+              targetDir: { type: 'string' },
+              notes: { type: 'array', required: true, items: { type: 'string' } },
+              nextAction: { type: 'string', required: true },
+            },
+          },
+          render: (_args, value) => renderToolResult(String(value.summary), value),
+        },
+        async execute(args, exec) {
+          const call = resolveToolCall(exec, config)
+          return await reuseFactory(call, args)
         },
       }),
     ),

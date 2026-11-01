@@ -538,8 +538,8 @@ try {
   expectedToolNames = [...surfaceModule.FACTORY_TOOL_NAMES]
   const captainNames = [...surfaceModule.CAPTAIN_TOOL_NAMES]
   const memberNames = [...surfaceModule.MEMBER_BASE_TOOL_NAMES]
-  expectEqual('the tool surface declares fifteen tools', expectedToolNames.length, 15)
-  expectEqual('the tool surface declares twelve captain tools', captainNames.length, 12)
+  expectEqual('the tool surface declares sixteen tools', expectedToolNames.length, 16)
+  expectEqual('the tool surface declares thirteen captain tools', captainNames.length, 13)
   expectEqual('the tool surface declares three member tools', memberNames.length, 3)
 
   const after = observeTools()

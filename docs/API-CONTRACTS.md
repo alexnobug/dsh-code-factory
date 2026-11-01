@@ -228,7 +228,7 @@ const started = await ctx.subagents.startActivation({
 
 | | 做法 |
 |---|---|
-| ✅ | `deny` 掉**全部 12 个队长工具** + 全部委派形状工具 |
+| ✅ | `deny` 掉**全部 13 个队长工具** + 全部委派形状工具 |
 | 结果 | `factory_report` / `factory_inbox` / `factory_block` 成为成员**唯一可见**的 `factory_*` |
 | ✅ | 成员的常规编码/检索工具（read/write/edit/pwsh…）**保持不变** |
 

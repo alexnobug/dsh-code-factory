@@ -14,7 +14,7 @@
  *      delegation-policy section at 117). Registering it first means the very
  *      first model request of a session already carries the two-phase staged
  *      protocol.
- *   2. **tools** — the 3 member tools before the 12 captain tools
+ *   2. **tools** — the 3 member tools before the 13 captain tools
  *      (`tools/index.ts`): `runtime/tool-surface` validates the member surface
  *      *before* the first spawn, so the window must not exist.
  *      The parent-chain delegation guard is installed here too: it is the
@@ -69,6 +69,7 @@ import {
 } from './prompt/index.js'
 import { installMemberDelegationGuard } from './runtime/compat.js'
 import { DEFAULT_MEMBER_PROVIDER } from './runtime/provider-guard.js'
+import { defaultReuseLibraryDir } from './store/library.js'
 import { DEFAULT_STATE_DIR } from './store/store.js'
 import { DEFAULT_TOOL_FEED_LIMIT, type FactoryToolConfig } from './tools/context.js'
 import { registerFactoryTools } from './tools/index.js'
@@ -121,6 +122,15 @@ const WEB_SERVER_KEYS: readonly string[] = ['webServer', 'httpServer']
 export interface Config {
   /** State directory leaf under `<session workspace>/` (default `.code-factory`). */
   stateDir?: string
+  /**
+   * Root of the **global** cross-project reuse library.
+   *
+   * Defaults to `path.join(process.env.DSH_HOME || os.homedir(), 'code-factory-library')`
+   * (resolved in `apply()`); a relative value is resolved by the library itself.
+   * The library is shared by every workspace/profile of this user, which is what
+   * makes assets reusable *across* projects.
+   */
+  libraryDir?: string
   /** `ctx.subagents` provider used to spawn members (`spawn` / `fork`). */
   memberProvider?: string
   /**
@@ -151,6 +161,9 @@ export interface Config {
 /** Schemastery schema for {@link Config}. */
 export const Config: z<Config> = z.object({
   stateDir: z.string().default(DEFAULT_STATE_DIR),
+  // Resolved once at schema construction; `apply()` still keeps a runtime
+  // fallback for raw-row configs that bypass validation.
+  libraryDir: z.string().default(defaultReuseLibraryDir()),
   memberProvider: z.string().default(DEFAULT_MEMBER_PROVIDER),
   memberMaxDepth: z.natural().default(0),
   maxMembers: z.natural().min(1).default(DEFAULT_MAX_MEMBERS),
@@ -180,6 +193,7 @@ export function apply(ctx: Context, config: Config): void {
   const toolConfig: FactoryToolConfig = {
     ctx,
     stateDir,
+    libraryDir: config.libraryDir ?? defaultReuseLibraryDir(),
     memberProvider: config.memberProvider ?? DEFAULT_MEMBER_PROVIDER,
     memberMaxDepth: config.memberMaxDepth ?? 0,
     maxMembers: config.maxMembers ?? DEFAULT_MAX_MEMBERS,
@@ -248,7 +262,7 @@ export function apply(ctx: Context, config: Config): void {
   try {
     const commandState = !slashCommand ? '关' : commandSurfaceRegistered ? '已注册' : '配置开启，等待 commands 服务'
     ctx.logger.info(
-      `[code-factory] 已激活：stateDir=${stateDir}，provider=${toolConfig.memberProvider}，`
+      `[code-factory] 已激活：stateDir=${stateDir}，复用库=${toolConfig.libraryDir}，provider=${toolConfig.memberProvider}，`
         + `编制上限=${toolConfig.maxMembers}，斜杠命令=${commandState}。${CAPTAIN_PROTOCOL_SUMMARY}`,
     )
   } catch {
@@ -334,7 +348,7 @@ function isWebServerKey(name: string): boolean {
  *     It used to be one `debug` line, which meant the user saw a panel stuck on
  *     「等待第一条工厂事件」 while the real cause — no `webServer` in this
  *     composition — was invisible at the default log level. Activation and all
- *     15 tools are unaffected either way; only the panel is.
+ *     16 tools are unaffected either way; only the panel is.
  *
  * @param ctx - the plugin context.
  * @param stateDir - the resolved state directory leaf handed to the route.
@@ -378,7 +392,7 @@ function mountWebSurface(ctx: Context, stateDir: string): void {
   try {
     ctx.logger.warn(
       '[code-factory] 本 composition 没有 webServer/httpServer：驾驶舱面板不会出现'
-        + '（插件已激活，15 个工具与 mailbox 全部正常，只是没有可视化面板）。'
+        + '（插件已激活，16 个工具与 mailbox 全部正常，只是没有可视化面板）。'
         + '需要面板就用 web profile 启动；`dsh plugin --profile web ls` 可确认该 profile 是否装了本插件。',
     )
   } catch {

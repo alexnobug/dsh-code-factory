@@ -97,6 +97,15 @@ export interface FactoryToolConfig {
    * work without a subprocess service opts in explicitly.
    */
   readonly allowNodeFallback: boolean
+  /**
+   * Root of the **global** reuse library (`<dir>/index.json` + `<dir>/entries/…`).
+   *
+   * Optional so offline tool contexts / fake hosts stay source-compatible; when
+   * omitted the engine falls back to `defaultReuseLibraryDir()` (DSH_HOME or the
+   * OS home directory + `code-factory-library`). The plugin entry passes the
+   * resolved `config.libraryDir` here.
+   */
+  readonly libraryDir?: string
 }
 
 /* ---------------------------------------------------------------- context */

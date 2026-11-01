@@ -95,7 +95,7 @@
 
 ### 3.1 总表
 
-共 **15 个** `factory_*` 工具：**12 个**队长工具（`src/tools/captain.ts`）+ **3 个**成员工具（`src/tools/member.ts`）。队长工具**不外借给成员**；成员只有 `factory_report` / `factory_inbox` / `factory_block` 三个。表中 `*` 表示必填参数。
+共 **16 个** `factory_*` 工具：**13 个**队长工具（`src/tools/captain.ts`）+ **3 个**成员工具（`src/tools/member.ts`）。队长工具**不外借给成员**；成员只有 `factory_report` / `factory_inbox` / `factory_block` 三个。表中 `*` 表示必填参数。
 
 | 工具 | 用途 | 关键参数（代码派生） | 何时用 | 返回什么 | 幂等 |
 |---|---|---|---|---|---|
@@ -105,6 +105,7 @@
 | `factory_dispatch` | 推进当前阶段：算出"现在谁有活"并派发 | `factoryId*`、`stageId`、`findings[]`、`note` | 刚批准之后；阶段通过或被打回之后要往下走时 | 每个角色的决策（spawn / wake / rework / wait / skip / escalate）+ `nextAction` | 是（不重复派发；当前没有派发项时返回 `wait`） |
 | `factory_gate` | 对当前阶段做门禁裁决 | `factoryId*`、`stageId`、`findings[]`、`humanConfirm`、`minCommits` | 成员 `factory_report(status=done)` 之后；或阶段停在门禁要解封时 | `action`（advance / reject / escalate / await_approval / delivered）+ `detail` + `round` / `maxRounds` + `dod` | 否（裁决会推进/回退阶段并改轮次） |
 | `factory_status` | 只读读磁盘真相 | `factoryId`、`sessionId`、`feedLimit` | **每次做推进决策之前**；不确定状态时；复盘/规划前顺带查看 `evolution.improvements`（反复教训 → 插件改进建议） | 工厂 / 成员 / 阶段 / DoD / 工件 / 未读 / feed + `executorAudit` + `evolution`（含 `improvements`：total/open/validated + 前 5 条建议）+ `nextAction` | 是（不写盘、不派发、不唤醒） |
+| `factory_reuse` | 跨项目复用库：检索/沉淀/复制已交付系统的模块与文档 | `action*`（list / search / harvest / apply）、`query`、`taskType`、`tags[]`、`kind`、`limit`、`factoryId`、`paths[]`、`name`、`description`、`taskTypes[]`、`entryId`、`targetDir`、`overwrite` | 已交付工厂沉淀可复用资产；新项目规划命中时检索/复制到 `reuse/`；确认后按项目需求改造 | `entries[]` / `entry` / `appliedFiles[]` / `targetDir` / `notes` / `nextAction` | 否（harvest/apply 写库或工作区；search/list 只读） |
 | `factory_message` | 往某个收件人的邮箱写一条消息，默认同时投递 | `factoryId*`、`to*`、`content*`、`kind`、`stage`、`round`、`deliver` | 给成员补指令或背景；给自己（`to=captain`）留审计记录 | `messageId`、`delivered`、`via` / `mode`、`error` | 否（每次新增一条消息） |
 | `factory_dod_check` | 跑 DoD 总验收并把结果写进 `factory.json` | `factoryId*`、`minCommits` | 交付之前必跑；也可用来查看"还差哪几条" | `ok` / `passed` / `failed` / `pending` + `items` + `commands` + `missing` | 基本幂等（刷新同一批结果；会真实重跑命令） |
 | `factory_halt` | 暂停工厂（磁盘状态保留） | `factoryId*`、`reason` | 用户说「先停一下」或需要人工介入时 | `phase=halted`、`interrupted` / `failed` | 是（`alreadyHalted=true`） |
@@ -126,6 +127,7 @@ factory_approve     factoryId*:string
 factory_dispatch    factoryId*:string  stageId:string  findings:string[]  note:string
 factory_gate        factoryId*:string  stageId:string  findings:string[]  humanConfirm:boolean  minCommits:number
 factory_status      factoryId:string  sessionId:string  feedLimit:number
+factory_reuse       action*:enum(list|search|harvest|apply)  query:string  taskType:string  tags:string[]  kind:enum  limit:number  factoryId:string  paths:string[]  name:string  description:string  taskTypes:string[]  entryId:string  targetDir:string  overwrite:boolean
 factory_message     factoryId*:string  to*:string  content*:string  kind:enum  stage:string  round:number  deliver:boolean
 factory_dod_check   factoryId*:string  minCommits:number
 factory_halt        factoryId*:string  reason:string

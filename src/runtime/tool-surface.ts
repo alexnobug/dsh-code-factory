@@ -72,8 +72,9 @@ export const MEMBER_BASE_TOOL_NAMES: readonly string[] = ['factory_report', 'fac
 export const MEMBER_BASE_TOOL_SET: ReadonlySet<string> = new Set(MEMBER_BASE_TOOL_NAMES)
 
 /**
- * The 12 captain-only factory tools (实施方案 §4.5) — and the **single source of
- * truth for the captain tool set** (review finding M14).
+ * The captain-only factory tools (实施方案 §4.5 lists the original twelve; the
+ * reuse library adds `factory_reuse`) — and the **single source of truth for the
+ * captain tool set** (review finding M14).
  *
  * Nothing else may re-declare these names. `tools/captain.ts` registers exactly
  * this set and re-exports this array as `CAPTAIN_TOOL_ORDER`
@@ -109,6 +110,7 @@ export const CAPTAIN_TOOL_NAMES: readonly string[] = [
   'factory_dispatch',
   'factory_gate',
   'factory_status',
+  'factory_reuse',
   'factory_message',
   'factory_dod_check',
   'factory_halt',
