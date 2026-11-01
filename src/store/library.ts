@@ -20,9 +20,9 @@
  *    symlink is an error, never followed — a link could point outside the
  *    workspace or leak a secret.
  *  - **Bounds**: ≤5 MB per file, ≤50 MB per harvest, ≤500 files per harvest.
- *  - **Atomic index**: read-modify-write of `index.json` runs under
- *    `withFactoryLock('reuse:<root>')` and persists through the same
- *    temp-write + rename path as `factory.json`.
+ *  - **Atomic index + cross-process lock**: read-modify-write of `index.json`
+ *    runs under `withFactoryFileLock(<root>, 'library', 'harvest')` and persists
+ *    through the same temp-write + rename path as `factory.json`.
  *  - **Tolerant reads**: missing/corrupt/future-schema index degrades to an empty
  *    library (with a warning), never to a thrown status/plan call.
  *  - **No execution**: `apply()` only copies bytes. Nothing here runs, imports or
@@ -35,7 +35,7 @@
 
 import { createHash } from 'node:crypto'
 import type { Stats } from 'node:fs'
-import { copyFile, lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -43,7 +43,7 @@ import type { ReuseEntry, ReuseFile, ReuseKind, ReuseMatch } from '../shared/typ
 import { REUSE_KINDS } from '../shared/types.js'
 import { rankReuseEntries, type ReuseRankOptions } from '../domain/reuse.js'
 import { nodeFilePrimitives, replaceFileAtomicOrDirect, temporaryPathFor } from './atomic.js'
-import { withFactoryLock } from './lock.js'
+import { withFactoryFileLock } from './file-lock.js'
 
 /* --------------------------------------------------------------- constants */
 
@@ -170,7 +170,18 @@ function forbiddenSegment(segment: string): boolean {
 
 function forbiddenFileSegment(segment: string): boolean {
   const lower = segment.toLowerCase()
-  return lower.startsWith('.env') || lower.endsWith('.pem') || lower.endsWith('.key')
+  if (lower.startsWith('.env')) return true
+  if (['.ssh', '.gnupg', 'credentials', 'secrets'].includes(lower)) return true
+  if (['id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'].includes(lower)) return true
+  return ['.pem', '.key', '.p12', '.pfx', '.jks', '.keystore', '.crt', '.cer', '.der', '.p8', '.ppk']
+    .some((suffix) => lower.endsWith(suffix))
+}
+
+/** Windows device names and trailing dots/spaces are unsafe path segments. */
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i
+
+function unsafeWindowsSegment(segment: string): boolean {
+  return segment !== segment.replace(/[. ]+$/, '') || WINDOWS_RESERVED.test(segment)
 }
 
 /**
@@ -196,6 +207,9 @@ export function normalizeReusePath(input: string, what = '路径'): string {
     }
     if (forbiddenFileSegment(segment)) {
       throw new ReuseLibraryError(`${what}包含禁止的文件 ${segment}: ${JSON.stringify(input)}`, 'path')
+    }
+    if (unsafeWindowsSegment(segment)) {
+      throw new ReuseLibraryError(`${what}包含不安全/保留的 Windows 路径段 ${segment}: ${JSON.stringify(input)}`, 'path')
     }
   }
   return segments.join('/')
@@ -377,7 +391,8 @@ export class ReuseLibrary {
       .join(',')
     const id = createHash('sha1').update(`${sourceFactoryId}|${normalizedPaths}|${hashInput}`).digest('hex').slice(0, 12)
 
-    return await withFactoryLock(this.lockKey(), async (): Promise<ReuseEntry> => {
+    await mkdir(this.root, { recursive: true })
+    return await withFactoryFileLock(this.root, 'library', 'harvest', async (): Promise<ReuseEntry> => {
       const entries = await this.readIndexUnlocked()
       const existing = entries.find((entry) => entry.id === id)
       const now = this.clock()
@@ -465,6 +480,19 @@ export class ReuseLibrary {
     }
 
     const filesRoot = path.join(this.root, REUSE_LIBRARY_ENTRIES_DIR, entryId, REUSE_LIBRARY_FILES_DIR)
+    if (entry.files.length > REUSE_LIBRARY_MAX_FILES) {
+      throw new ReuseLibraryError(
+        `entry ${entryId} 的索引列出 ${entry.files.length} 个文件，超过上限 ${REUSE_LIBRARY_MAX_FILES}；拒绝 apply`,
+        'limit',
+      )
+    }
+    const totalBytes = entry.files.reduce((sum, file) => sum + (Number.isFinite(file.bytes) ? file.bytes : 0), 0)
+    if (totalBytes > REUSE_LIBRARY_MAX_TOTAL_BYTES) {
+      throw new ReuseLibraryError(
+        `entry ${entryId} 总大小超过 apply 上限 ${REUSE_LIBRARY_MAX_TOTAL_BYTES} 字节；拒绝 apply`,
+        'limit',
+      )
+    }
     const copied: string[] = []
     const skipped: string[] = []
     for (const file of entry.files) {
@@ -503,7 +531,14 @@ export class ReuseLibrary {
           continue
         }
       }
-      await copyFile(source, target)
+      const data = await readFile(source)
+      if (data.length !== file.bytes || sha256Of(data) !== file.sha256) {
+        throw new ReuseLibraryError(
+          `库文件校验失败: ${entryId}/${storedRelative}（索引 sha256/bytes 与实际文件不一致）`,
+          'corrupt',
+        )
+      }
+      await writeFile(target, data)
       copied.push(targetRelative)
     }
     return { entryId, targetDir, copied, skipped }
@@ -581,6 +616,20 @@ export class ReuseLibrary {
       const info = await lstat(absolute)
       if (info.isSymbolicLink()) throw new ReuseLibraryError(`拒绝跟随符号链接: ${relative}`, 'symlink')
       if (!info.isFile()) throw new ReuseLibraryError(`不是普通文件: ${relative}`, 'not-file')
+      // Check the size BEFORE reading: a 2 GB file must be rejected without
+      // pulling it into memory first.
+      if (info.size > REUSE_LIBRARY_MAX_FILE_BYTES) {
+        throw new ReuseLibraryError(
+          `文件 ${relative} 超过单文件上限 ${REUSE_LIBRARY_MAX_FILE_BYTES} 字节（实际 ${info.size}）`,
+          'limit',
+        )
+      }
+      if (totalBytes + info.size > REUSE_LIBRARY_MAX_TOTAL_BYTES) {
+        throw new ReuseLibraryError(
+          `本次沉淀总大小超过上限 ${REUSE_LIBRARY_MAX_TOTAL_BYTES} 字节；请缩小 paths`,
+          'limit',
+        )
+      }
       const data = await readFile(absolute)
       if (data.length > REUSE_LIBRARY_MAX_FILE_BYTES) {
         throw new ReuseLibraryError(
@@ -619,8 +668,22 @@ export class ReuseLibrary {
         else throw new ReuseLibraryError(`不支持的路径类型（非文件/目录）: ${childRelative}`, 'not-file')
       }
     }
+    const workspaceReal = await realpath(sourceWorkspace)
     for (const relative of paths) {
       const absolute = resolveInside(sourceWorkspace, relative, `paths ${relative}`)
+      // `resolveInside` is lexical. Resolve the real path too, so an
+      // intermediate symlinked directory cannot smuggle a workspace-outside
+      // file into the library; then walk (which lstat-rejects the final link).
+      let real: string
+      try {
+        real = await realpath(absolute)
+      } catch {
+        throw new ReuseLibraryError(`路径不存在: ${relative}`, 'not-found')
+      }
+      const insideReal = path.relative(workspaceReal, real)
+      if (insideReal === '' || insideReal.startsWith('..') || path.isAbsolute(insideReal)) {
+        throw new ReuseLibraryError(`拒绝跟随工作区外的符号链接/路径: ${relative}`, 'symlink')
+      }
       await walk(relative, absolute)
     }
     return files
