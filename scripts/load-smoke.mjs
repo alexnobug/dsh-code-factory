@@ -6,7 +6,7 @@
  * `scripts/verify.mjs` only ever loads `lib/domain`, `lib/store` and `lib/runtime`
  * **in-process**; nothing in this repository has ever exercised the DSH host's real
  * load path — `lib/index.js` (the Cordis entry), `lib/command.js` and
- * `lib/tools/*` — so “does the plugin actually mount and register its 15 tools in
+ * `lib/tools/*` — so “does the plugin actually mount and register its 16 tools in
  * a real profile” was discoverable only by a human following `docs/E2E-ACCEPTANCE.md`
  * §2.0 by hand. This drill automates exactly that, and automates it *safely*.
  *

@@ -609,23 +609,6 @@ export function lookupProvider(ctx: Context, name: string): SubagentProvider | u
 }
 
 /**
- * Lists registered provider names for an actionable error message.
- *
- * @param ctx - the plugin context.
- * @returns provider names, or `[]` when the registry is unavailable.
- */
-export function listProviderNames(ctx: Context): readonly string[] {
-  const runtime = ctx.subagents as unknown as { list?: () => string[] } | undefined
-  if (runtime === undefined || runtime === null || typeof runtime.list !== 'function') return []
-  try {
-    return runtime.list()
-  } catch (error) {
-    logLine(ctx, 'warn', `listing subagent providers failed: ${describeError(error)}`)
-    return []
-  }
-}
-
-/**
  * True when this provider can establish continuable children.
  *
  * Method presence **is** the capability: "Method presence selects local

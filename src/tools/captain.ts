@@ -85,6 +85,16 @@ function captainToolWhen({ agent }: { readonly agent?: Agent }): boolean {
   try {
     return delegationDepthOf(agent) === 0
   } catch {
+    // Fail closed for an agent that still carries subagent provenance, while
+    // keeping the tools available to an ordinary root whose header shape was
+    // not recognized. This avoids both silently widening a member's surface
+    // and locking the captain out on a benign probe failure.
+    const candidate = agent as unknown as {
+      readonly session?: { readonly header?: { readonly origin?: unknown } }
+      readonly options?: { readonly subagentDepth?: unknown }
+    }
+    if (candidate.session?.header?.origin === 'subagent') return false
+    if (typeof candidate.options?.subagentDepth === 'number' && candidate.options.subagentDepth > 0) return false
     return true
   }
 }
