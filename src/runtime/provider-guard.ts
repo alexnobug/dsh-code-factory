@@ -2,7 +2,7 @@
  * provider-guard.ts — the provider preflight every member spawn runs first.
  *
  * The rule this module implements (API-CONTRACTS §1.4, re-verified against the
- * 0.2.1-rc.2 `.d.ts`): a **continuable** child is established by the
+ * 0.2.2-rc.3 `.d.ts`): a **continuable** child is established by the
  * continuation manager, and the one provider capability that decides whether a
  * provider can establish one is `prepareContinuable` — "Method presence selects
  * local activation execution. Providers without it execute through start and do
@@ -15,11 +15,11 @@
  * validation; it decides only what a *continuable* spawn depends on — the
  * service and the `prepareContinuable` method.
  *
- * What moved in 0.2.1-rc.2: `persona` and `toolFilter` left the public start
- * request (`SubagentActivationSpec.request` no longer declares them) and are now
- * applied by the host's preset composition. Cold resume still replays a
- * historical descriptor's `persona` / `toolFilter`. See
- * `members.MemberStartRequest` and `docs/API-CONTRACTS.md` §1.4.
+ * What moved in 0.2.2-rc.3: the start request is flat and `persona` /
+ * `toolFilter` are gone; the persona is merged into the initial prompt and
+ * captain tools are hidden from delegated agents by step-admission conditions.
+ * Provider discovery also lost `list()`; only `getProvider(name)` remains. See
+ * `docs/API-CONTRACTS.md` §1.4.
  *
  * There is no silent degradation anywhere in this file: an unsupported provider
  * produces a typed error that names the problem and the fix.
@@ -29,7 +29,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubagentProvider } from '@deepseek-ai/dsh-subagent'
-import { listProviderNames, lookupProvider, supportsContinuable } from './compat.js'
+import { lookupProvider, supportsContinuable } from './compat.js'
 
 /* ------------------------------------------------------------------ verdict */
 
@@ -77,8 +77,12 @@ export const DEFAULT_MEMBER_PROVIDER = 'spawn'
  */
 export function inspectMemberProvider(ctx: Context, name: string): MemberProviderVerdict {
   const requested = typeof name === 'string' ? name.trim() : ''
-  const available = listProviderNames(ctx)
-  const continuableCapable = available.filter((candidate) => supportsContinuable(lookupProvider(ctx, candidate)))
+  // 0.2.2 removed provider enumeration (`list()`); `getProvider` is the only
+  // lookup. Report what the requested name resolves to instead of inventing a
+  // registry listing.
+  const requestedProvider = requested === '' ? undefined : lookupProvider(ctx, requested)
+  const available = requestedProvider === undefined ? [] : [requested]
+  const continuableCapable = requestedProvider !== undefined && supportsContinuable(requestedProvider) ? [requested] : []
 
   if (ctx.subagents === undefined || ctx.subagents === null || typeof ctx.subagents.startActivation !== 'function') {
     return {
@@ -102,11 +106,12 @@ export function inspectMemberProvider(ctx: Context, name: string): MemberProvide
       code: 'empty-name',
       reason:
         'code-factory: memberProvider 为空，无法创建成员。'
-        + `请把 Config.memberProvider 设为已注册的 provider 名（候选: ${continuableCapable.join(', ') || available.join(', ') || '无'}）。`,
+        + '请把 Config.memberProvider 设为已注册的 provider 名（例如 "spawn"）；'
+        + '0.2.2 的 subagent 服务不再枚举全部 provider，无法在这里列出候选。',
     }
   }
 
-  const provider = lookupProvider(ctx, requested)
+  const provider = requestedProvider
   if (provider === undefined) {
     return {
       ok: false,
@@ -116,8 +121,8 @@ export function inspectMemberProvider(ctx: Context, name: string): MemberProvide
       code: 'no-provider',
       reason:
         `code-factory: 没有名叫 "${requested}" 的子代理 provider。`
-        + `当前已注册: ${available.join(', ') || '（无）'}；其中支持 continuable 的: ${continuableCapable.join(', ') || '（无）'}。`
-        + `把 Config.memberProvider 改成其中一个（例如 "${DEFAULT_MEMBER_PROVIDER}"）即可。`,
+        + '0.2.2 的 subagent 服务不再枚举全部 provider；请确认 profile 挂载了 '
+        + `@deepseek-ai/dsh-subagent-spawn-in-process，并把 Config.memberProvider 设为 "provider 注册名"（例如 "${DEFAULT_MEMBER_PROVIDER}"）。`,
     }
   }
 
@@ -131,7 +136,7 @@ export function inspectMemberProvider(ctx: Context, name: string): MemberProvide
       code: 'not-continuable',
       reason:
         `code-factory: provider "${provider.name}" 没有实现 prepareContinuable，无法建立 durable（可继续唤醒的）成员。`
-        + `换用 ${continuableCapable.join(', ') || `其中一个支持 continuable 的 provider`}。`
+        + '请换用实现了 prepareContinuable 的 provider（例如 "spawn"）。'
         + '注意：continuable 能力只由 prepareContinuable 决定 —— 别拿一次性 start 的能力开关去推断。',
     }
   }

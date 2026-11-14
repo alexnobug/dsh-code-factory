@@ -136,10 +136,12 @@ export interface Config {
   /**
    * Member-relative descendant budget. `0` (default) = members may not delegate.
    *
-   * Implemented by the member `toolFilter` (every delegation-shaped tool is
-   * denied) plus the parent-chain guard below — **not** by `maxDepth`, which
-   * cannot express it: `maxDepth: 0` rejects the member itself (a captain at depth
-   * 0 has depth-1 children) and is not inherited by later delegations.
+   * Implemented by step-admission conditions that hide captain factory tools
+   * from delegated agents, plus the parent-chain guard below — **not** by
+   * `maxDepth`, which cannot express it: `maxDepth: 0` rejects the member itself
+   * (a captain at depth 0 has depth-1 children) and is not inherited by later
+   * delegations. Delegation-shaped tools come from the host preset; the guard
+   * refuses their calls from inside a factory tree.
    */
   memberMaxDepth?: number
   /** Roster cap; the iron triangle (`pm` + `qa` + one `*_dev`) is never trimmed. */

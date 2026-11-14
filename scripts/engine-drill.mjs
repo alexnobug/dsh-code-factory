@@ -864,18 +864,15 @@ stage('04-approve', 'factory_approve flips staged→running, spawns, and is idem
   )
   check.ok(approved.spawned.length >= 1, `approve must name the roles it spawned: ${oneLine(approved.spawned)}`)
 
-  // The filters the roster spawn actually handed to the host must pass the same
-  // registry validation: `startWithLenientFilter` may only ever shrink a filter
-  // (src/runtime/compat.ts:379), so a name the registry refuses cannot appear in
-  // what the host was asked to restrict.
-  const filtersProbe = world.Surface.probeToolSurface(world.host.ctx, world.captain)
+  // DSH 0.2.2 uses the flat SubagentActivationSpec: the persona/toolFilter
+  // request fields are gone. The role persona must instead be carried in the
+  // initial prompt, and no legacy filter may be sent.
   const spawnCalls = world.host.calls.startActivation.slice(spawnsBefore)
   for (const call of spawnCalls) {
-    check.ok(call.toolFilter !== undefined, `the spawn of ${call.label} must carry a tool filter`)
-    check.deepEqual(
-      [...world.Surface.unknownFilterNames(filtersProbe, call.toolFilter ?? {})],
-      [],
-      `the filter handed to the host for ${call.label} named a tool the registry does not admit`,
+    check.equal(call.toolFilter, undefined, `the 0.2.2 spawn of ${call.label} must not carry the removed toolFilter field`)
+    check.ok(
+      typeof call.promptText === 'string' && call.promptText.includes('【你的职责】'),
+      `the spawn of ${call.label} must carry the rendered role brief in promptText`,
     )
   }
 

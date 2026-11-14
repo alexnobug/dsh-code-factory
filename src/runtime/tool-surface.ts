@@ -14,13 +14,13 @@
  * the *running host's* registry view first, then let the caller retry without
  * any name the host reports as unknown (`compat.startWithLenientFilter`).
  *
- * 0.2.1-rc.2 note: `toolFilter` is no longer part of the public start request
- * (`SubagentStartRequest` / `SubagentActivationSpec` dropped it; the host applies
- * persona and tool restrictions from the preset composition instead). This
- * module still computes the deny list because the factory records it as the
- * member's intended restriction (see `members.MemberStartRequest`, which carries
- * it as a documented extension field) and because the name-liveness preflight is
- * what keeps a host that *does* honour the field from aborting a spawn.
+ * 0.2.2-rc.3 note: `toolFilter` is no longer part of the public start request
+ * (`SubagentStartRequest` / `SubagentActivationSpec` dropped it; host tool
+ * composition comes from the preset). Captain tools are instead hidden from
+ * delegated agents with step-admission conditions (`tools.register(..., { when })`
+ * in `tools/captain.ts`). This module keeps the deny-list computation and
+ * name-liveness preflight for diagnostics and for older hosts that still honour
+ * the field; the 0.2.2 spawn does not send it.
  *
  * Why the member filter is **deny-based**, not `allow`-based:
  * `ToolRestriction.allow` means "keep only these global tools" — a three-entry

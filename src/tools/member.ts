@@ -2,11 +2,13 @@
  * member.ts — the **3 member tools** (`factory_report` / `factory_inbox` /
  * `factory_block`), as `defineTool` definitions.
  *
- * These are the *only* factory tools a member can see: `runtime/tool-surface`
- * denies every other `factory_*` name in the member `toolFilter`, and the spawn
- * preflight refuses to create a member before all three exist. That is the tool
- * half of the depth-0 rule — a member works, reports and escalates, and never
- * adjudicates.
+ * These are the member-facing factory tools. On DSH 0.2.2 the captain tools are
+ * hidden from delegated agents by step-admission conditions (`tools.register(...,
+ * { when })` in `tools/captain.ts`), while the spawn preflight refuses to create
+ * a member before all three of these exist. That is the tool half of the depth-0
+ * rule — a member works, reports and escalates, and never adjudicates. The
+ * historical `toolFilter` list is still computed as an audit/preflight guard for
+ * older hosts, but it is not sent on the 0.2.2 flat start spec.
  *
  * Identity is derived, never claimed: a member tool finds the factory by looking
  * for the calling session id in `members[].sessionId`, so a captain session that
@@ -31,11 +33,11 @@ import { renderToolResult, resolveToolCall, type FactoryToolConfig } from './con
  * {@link MEMBER_BASE_TOOL_NAMES} in `runtime/tool-surface.ts`, which is the
  * **single source of truth** for the member tool set (review finding M14).
  *
- * The same array is what the member `toolFilter` keeps and what the spawn
- * preflight validates against the live registry, so this name must stay an alias
- * and never be re-forked into a literal: a name listed here but not registered
- * makes every member spawn fail its preflight, and a name registered but missing
- * from the list stays reachable for members.
+ * The same array is what the spawn preflight validates against the live
+ * registry, so this name must stay an alias and never be re-forked into a
+ * literal: a name listed here but not registered makes every member spawn fail
+ * its preflight, and a name registered but missing from the list stays reachable
+ * for members.
  */
 export const MEMBER_TOOL_NAMES: readonly string[] = MEMBER_BASE_TOOL_NAMES
 

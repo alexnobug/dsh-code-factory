@@ -14,14 +14,13 @@
 
 | 项 | 值 | 来源 |
 |---|---|---|
-| DSH 核心版本 | **0.2.1-rc.2** | `[CFG]` `C:\Users\15456\.dsh\dsh-runtimes\dsh-primary-runtime\runtime.json` |
-| 运行 profile | `desktop` | `[CFG]` `C:\Users\15456\.dsh\profiles\desktop\package.json` |
-| Node / pnpm | v24.12.0 / 10.32.1 | 实测 |
-| Web GUI | http://127.0.0.1:19387 | 运行上下文 |
+| DSH 核心版本 | **0.2.2-rc.3** | `[CFG]` `C:\Users\李北春\AppData\Local\Programs\DeepSeek Harness\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh\package.json` |
+| 运行 profile | `desktop` | `[CFG]` `D:\dsh-home\profiles\desktop\package.json` |
+| Node / pnpm | v24.22.1 / 10.18.3 | 实测 |
 | 核心包 `.d.ts` | ⚠️ **不在磁盘上**（打包在 `app.asar` 内） | 实测 |
 | 类型来源 | 本项目 `devDependencies` 从 npm 装的同版本包 | `package.json` |
 
-**含义**：本项目自带 `node_modules`（`pnpm install` 后），类型检查用的是这里装的 `@deepseek-ai/*@0.2.1-rc.2`。
+**含义**：本项目自带 `node_modules`（`pnpm install` 后），类型检查用的是这里装的 `@deepseek-ai/*@0.2.2-rc.3`。
 不要试图从 `app.asar` 或 profile 的 `node_modules` 里链接类型——那里没有。
 
 ---
@@ -114,54 +113,52 @@ ctx.systemPrompt.section({
 
 ⚠️ **单参数对象**。写成 `section('code-factory', {...})` 会直接编译失败。`[LIVE]`
 
-### 1.4 子代理（成员）— 精确类型（0.2.1-rc.2）
+### 1.4 子代理（成员）— 精确类型（0.2.2-rc.3）
 
-> 0.2.1-rc.2 重命名了 durable-child API：`startContinuable` → **`startActivation`**，
-> `ContinuableStartSpec` → **`SubagentActivationSpec`**（`ContinuableCreateSpec` 是**另一件事**：
-> provider 的创建贡献数据，用于 `SubagentHost.prepareContinuable`，不是启动参数），
-> `drainContinuableChildren` → **`drainChildren`**。返回值也不再包 `{ value }` 信封，
-> 而是直接返回 `SubagentActivation`。
+> 0.2.2-rc.3 的 `SubagentActivationSpec` 是**扁平**结构：`SubagentStartRequest` 的字段直接
+> 在 spec 顶层，旧的 `request` 嵌套对象已删除。`persona` / `toolFilter` 也不在公开 start
+> 请求中：成员人设由初始 `prompt` 承载，队长工具用步骤准入条件隐藏，委派工具由父 preset 提供。
 
 ```ts
-interface SubagentActivationSpec {
+interface SubagentActivationSpec extends Omit<SubagentStartRequest, 'label' | 'signal'> {
   readonly provider: string                     // provider 名字符串，不是 provider 对象
   readonly label: string
-  readonly childId?: SessionId                  // 传了 ⇒ 本地激活（overload 1），messageId 必有
-  readonly request: Omit<SubagentStartRequest, 'label' | 'signal'>
+  readonly name?: string                        // 可选，父级 children 内唯一
+  readonly childId?: SessionId                  // 传了 ⇒ 本地 activation，messageId 必有
   readonly signal: AbortSignal
-  readonly delivery: 'parent' | 'caller'        // ⭐ 0.2.1 新增、必填
-}
-
-interface SubagentActivation {
-  readonly childId: SessionId
-  readonly messageId?: MessageId                // ⚠️ 可选：只有传 childId 的 overload 保证有
-  readonly result: Promise<SubagentResult>
-  dispose(): Promise<void>
+  readonly delivery: 'parent' | 'caller'        // 完成通知回父模型 / 只回调用方
 }
 
 interface SubagentStartRequest {
   readonly cwd?: string
-  readonly agentPreset?: string                 // 0.2.1：人设/工具限制改由预设 composition 施加
+  readonly agentPreset?: string                 // 可选独立 preset；不传则加入父 revision
   readonly label?: string
-  readonly prompt: ContentBlock[]               // ⭐ 初始提示
-  readonly parent: Agent                        // ⭐ parent 在 request 里面
+  readonly prompt: ContentBlock[]               // ⭐ 初始提示（ContentBlock[]，不是 string）
+  readonly parent: Agent                        // ⭐ 顶层 parent
   readonly signal: AbortSignal
   readonly agentOptions?: AgentOptions          // 成员级模型路由
   readonly outputSchema?: ObjectJsonSchema
-  readonly maxDepth?: number                    // 委派深度上限
+  readonly maxDepth?: number                    // 本次创建的绝对深度上限
+}
+
+interface SubagentActivation {
+  readonly childId: SessionId
+  readonly name: string
+  readonly messageId?: MessageId
+  readonly result: Promise<SubagentResult>
+  dispose(): Promise<void>
 }
 
 interface AgentOptions { provider?: string; model?: string; reasoningEffort?: ReasoningEffortId; maxTokens?: number }
-interface ToolRestriction { readonly allow?: readonly string[]; readonly deny?: readonly string[] }
 ```
 
-**0.2.1 移除了 `persona` / `toolFilter`**：start request 不再声明这两个字段。
-`manager.startLocal`（`dsh-subagent/lib/index.js:1403-1411`、`:1451`）只把
-provider/label/agentOptions 写进 durable descriptor，子组合只带 `agentPreset`
-（`composition: { agentPreset: request.agentPreset }`）；`persona` / `toolFilter`
-只会在 **cold resume** 时从历史 descriptor 重放（`applyChildOverrides`，
-`lib/index.js:383-395`）。本项目把这两个字段保留在 `members.MemberStartRequest`
-（文档化扩展字段）里随请求发送，但 **0.2.1 host 不消费它们** —— 见
+**成员人设与可见性**：`role.systemPrompt` 现在与成员简报合并成一个
+`prompt: [{ type:'text', text }]`。13 个队长工具在注册时带
+`{ when: ({ agent }) => delegationDepthOf(agent) === 0 }`，delegated agent 看不到；
+member tools（`factory_report` / `factory_inbox` / `factory_block`）保持可见。
+`toolFilter` 的历史 deny 名单仍由 `runtime/tool-surface.ts` 计算用于审计/旧 host，
+但 **0.2.2 不再随 start 请求发送**。委派形状工具由父 preset 提供，运行期由
+`installMemberDelegationGuard` 拒绝成员再派生。契约背景见
 [limitations.md](limitations.md) §5。
 
 `delivery` 的选择（`src/runtime/members.ts` 里有同样的注释）：`'parent'` 把完成通知
@@ -174,12 +171,10 @@ provider/label/agentOptions 写进 durable descriptor，子组合只带 `agentPr
 const started = await ctx.subagents.startActivation({
   provider: config.memberProvider,                 // 'spawn' | 'fork'
   label: `${role.title}@${factoryId}`,
-  request: {
-    parent: caller,
-    prompt: [{ type: 'text', text: renderMemberBrief(role, state) }],
-    // ⛔ 不要传 maxDepth —— 见下方「maxDepth 陷阱」
-    agentOptions: { model: role.model },
-  },
+  parent: caller,
+  prompt: [{ type: 'text', text: [role.systemPrompt, renderMemberBrief(role, state)].join('\n\n') }],
+  // ⛔ 不要传 maxDepth —— 见下方「maxDepth 陷阱」
+  agentOptions: { model: role.model },
   signal,
   delivery: 'parent',                                // 完成通知回队长模型
 })
@@ -198,7 +193,7 @@ const started = await ctx.subagents.startActivation({
 
 - `:279-282` — `resolveChildDepth(parent, maxDepth)`：`childDepth` = 父深度 + 1；
   `if (maxDepth !== undefined && childDepth > maxDepth) throw new SubagentDepthError(...)`
-- `:3039` — `startActivation` 先 `assertSubagentMaxDepth(spec.request.maxDepth)`；
+- `:3039` — `startActivation` 先 `assertSubagentMaxDepth(spec.maxDepth)`；
   `startLocal` 在 `:1396` / `:1398` 再断言并解析深度
 - 队长处于顶层、深度 0 ⇒ 成员深度 1；`1 > 0` ⇒ **抛错，成员一个都起不来**
 
@@ -206,40 +201,19 @@ const started = await ctx.subagents.startActivation({
 
 **正确做法：一个字节都不传 `maxDepth`**，改用两条真实约束：
 
-1. **主约束 —— 工具面 deny 名单**：按**活注册表**逐名校验后拒绝所有委派形状的工具
-   （`subagent` / `subagent_fork` / `send_message` / `interrupt_agent` / `list_agents` /
-   `workflow` / `agent_teams_*` …… **名字随 composition 会变，必须从注册表取，不能写死**）。
-2. **纵深（可选）** —— 父链守卫 `installMemberDelegationGuard`。
+1. **主约束** —— 父链守卫 `installMemberDelegationGuard`：成员作为 parent 的委派调用会被拒绝。
+2. **可见性** —— 13 个队长工厂工具在注册时带 `{ when: delegationDepthOf(agent) === 0 }`，
+   成员看不到；`subagent` / `workflow` 等委派形状工具来自父 preset，插件不能逐成员隐藏，
+   只能由上面的守卫在调用入口拦截。
 
-> 反直觉事实：host 服务级配置的 `maxDepth` **默认是 1**
-> （`dsh-subagent/lib/index.js:2979` 的 `.default(1)`；`lib/types/index.d.ts:101-102` 也写明），
-> 即默认情况下成员**有能力**再派一层。真正的封堵必须靠上面的 deny 名单。
->
-> ⚠️ **0.2.1-rc.2 已知缺口**：host 不再把 `toolFilter` 应用到新激活的子代理（见 §1.4 开头），
-> 所以这条 deny 名单目前只是**随请求携带的声明，不是 host 强制的边界**。详见
-> [limitations.md](limitations.md) §5 —— 这是升级 0.2.1 的行为回归，需要产品决策。
-
-#### ⛔ toolFilter 要用 deny，不是 allow
-
-`toolFilter: { allow: [三个成员工具] }` **同样是错的**：allow 是白名单语义，会把成员的
-`read` / `write` / `edit` / `pwsh` 等常规工具**全部藏掉**，成员就写不出 `PRD.md`，工厂失去意义。
-
-"成员只拥有三个 factory 工具"要**反向强制**：
-
-| | 做法 |
-|---|---|
-| ✅ | `deny` 掉**全部 13 个队长工具** + 全部委派形状工具 |
-| 结果 | `factory_report` / `factory_inbox` / `factory_block` 成为成员**唯一可见**的 `factory_*` |
-| ✅ | 成员的常规编码/检索工具（read/write/edit/pwsh…）**保持不变** |
-
-> 0.2.1 的 host 只把该字段当作本项目自己的声明（extension），不会据此调用 `tools.restrict()`；
-> 因此"deny 语义正确"与"host 真的执行它"是两件事，后者见 limitations.md §5。
+> 反直觉事实：host 服务级配置的 `maxDepth` **默认是 1**，即默认情况下成员**有能力**再派一层；
+> 真正的封堵必须靠上面的守卫/可见性，不能用 `maxDepth: 0`。
 
 ⚠️ **骨架的错误写法**（不要照抄）：`startActivation({ parent: caller, brief })` —— 没有 `parent`/`brief` 顶层字段。`[LIVE]`
 
 `AgentOptions.reasoningEffort` 是 `ReasoningEffortId`（品牌类型），不要传裸字符串除非类型允许。
 
-**能力门控 —— 0.2.1 的四个启动开关 + continuable 判定**（已核对
+**能力门控 —— 0.2.2 的四个启动开关 + continuable 判定**（已核对
 `node_modules/@deepseek-ai/dsh-subagent/lib/types/types.d.ts:109-121` 原文注释）：
 
 ```ts
@@ -259,8 +233,8 @@ interface SubagentCapabilities {
 
 所以这四个开关描述的是**启动选项支持**（host 在每次 start 时校验），**不是** continuable 能力：
 
-- ❌ **不要**用 capabilities 判断 continuable 是否可用（旧版五个开关里的 `persona` /
-  `toolFilter` 在 0.2.1 已从类型里删除）。
+- ❌ **不要**用 capabilities 判断 continuable 是否可用（`persona` / `toolFilter` 已不在
+  start 请求与 capabilities 类型中）。
 - ✅ continuable 能力看 `prepareContinuable` 是否存在（types.d.ts:327-340 原文：
   "Method presence selects local activation execution. Providers without it execute through
   `start` and do not accept subsequent messages."）：
@@ -280,19 +254,18 @@ if (typeof provider.prepareContinuable !== 'function') {
 `getProvider` 的用途是**校验 provider 存在性与 continuable 支持**，不是取对象回传给
 `startActivation`（后者收的是 provider **名字符串**）。`[LIVE + node_modules]`
 
-**仍然真实存在的风险**：较旧的 host 实现若仍应用 `toolFilter`，名单里出现未注册工具名会让 spawn
-整体失败——本项目继续做名称存活校验（`startWithLenientFilter`），但 0.2.1 的 host 已不再消费该字段。
+**可见性约束**：13 个队长工具注册时带步骤准入条件，`delegationDepthOf(agent) > 0` 的成员看不到；
+历史 `toolFilter` 名单仍做名称存活审计，但 0.2.2 不再把它发送给 host。`[LIVE + node_modules]`
 
 **其余可用面**：`[LIVE]`
 
 | 方法 | 用途 |
 |---|---|
 | `sendMessage(sender, targetId, content, options)` | 投递给直属父/子。运行中的目标在最近 step 边界接入；**空闲目标起一轮**；**不在场的直属子代理冷恢复** —— 这是"打回后唤醒责任人"的实现基础 |
-| `interrupt(targetSessionId, authority)` | `authority = { kind:'user', parentSessionId } \| { kind:'ancestor', agent }` |
-| `listChildren(parentSessionId, signal?)` | 不加载 Agent 的目录枚举 |
-| `listDescendants(rootSessionId, signal?)` | 递归枚举 |
-| `drainChildren(parent, childIds)` | 回收**该 parent 的指定直属子**（0.2.1 对旧 `drainContinuableChildren` 的替代；本项目用它回收成员） |
-| `drainDescendants(parents)` | 关闭整棵子代理森林（本项目不用：只回收自己的成员） |
+| `interrupt(targetSessionId, authority)` | `authority = { kind:'user' } \| { kind:'ancestor', agent }` |
+| `listDescendants(rootSessionId, signal?)` | 递归枚举；本项目只取 `kind='child'` 且 `depth=1` 的直属成员 |
+| `drainDescendants(parents)` | 关闭整棵子代理森林；halt/delete/archive 用 `drainDescendants([captain])` 回收成员 |
+| `getProvider(name)` | 按名字校验已注册 provider；0.2.2 移除了 `list()`，不再枚举全部 provider |
 
 ### 1.5 HTTP 路由（面板数据通道）
 
@@ -666,10 +639,10 @@ owner share 类型是 `SidebarPanelIconOwnerProps = { size, active }`。
 | 3 | 状态路径一律用 `caller.session.header.cwd` | 多工作区串台 |
 | 4 | **不要**用 `try/catch` 包一个自定义 append 来"降级"：写入本身已经污染日志，捕获异常救不回来 | 交付出去的会话永久损坏（§6.2 的编码纪律也救不了——问题不在编码，在事件类型） |
 | 5 | Web 路由必须做鉴权包装 + 防路径穿越 | 任意本地进程可读工厂状态 |
-| 6 | 成员 `toolFilter` 不能含 host 未注册的工具名（对仍应用该字段的 host） | **每次 spawn 都失败**，团队起不来 |
+| 6 | 旧的 `toolFilter` 名单仍须通过名称存活校验；0.2.2 不再把它发送给 host | 对仍消费该字段的旧 host，未注册名字会让每次 spawn 失败；当前 host 仅作审计 |
 | 7 | `provider.capabilities` 的四个开关只描述**启动选项支持**；continuable 看 `prepareContinuable` | 用 capabilities 判断 continuable / 人设 → **误判并错误降级** |
-| 14 | **绝不向 `startActivation` 传 `maxDepth`**（含 `0`） | 队长深度 0 ⇒ 成员深度 1 > 0 ⇒ `SubagentDepthError`，**每一次 spawn 都失败**。深度约束走工具面 deny 名单 |
-| 15 | `toolFilter` 用 **deny**，不要用 `allow` | allow 会把成员的 read/write/edit/pwsh 一起藏掉，成员写不出工件 |
+| 14 | **绝不向 `startActivation` 传 `maxDepth`**（含 `0`） | 队长深度 0 ⇒ 成员深度 1 > 0 ⇒ `SubagentDepthError`，**每一次 spawn 都失败**。深度约束走步骤准入 + 父链守卫 |
+| 15 | 队长工具用 `{ when: delegationDepthOf(agent) === 0 }` 隐藏；不要试图恢复旧 `toolFilter` | 成员会看到并可能调用 `factory_gate` 等队长工具，破坏裁决边界 |
 | 8 | 并行阶段的角色 outputs 白名单必须互不重叠 | 工件互相覆盖 |
 | 9 | 禁止把 `lib/` 提交进 git？→ 本项目**暂不提交**（本地链接开发） | 见 README 说明 |
 | 10 | 门禁 script 命令只能来自流水线模板 | 绝不能由模型自由指定命令执行 |
@@ -693,7 +666,7 @@ owner share 类型是 `SidebarPanelIconOwnerProps = { size, active }`。
 2. **参考插件产物**（真实可运行）：
    `C:\Users\15456\.dsh\profiles\desktop\node_modules\@nanmicoder\dsh-agent-teams\lib\`
    —— `index.js`（host 真实用法）、`client.js`（client 真实用法）、`types/*.d.ts`（精确签名）。
-3. **本项目 `node_modules`** 里 `@deepseek-ai/*@0.2.1-rc.2` 的 `.d.ts`（`pnpm install` 之后）。
+3. **本项目 `node_modules`** 里 `@deepseek-ai/*@0.2.2-rc.3` 的 `.d.ts`（`pnpm install` 之后）。
 
 ---
 

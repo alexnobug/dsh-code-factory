@@ -25,10 +25,11 @@
         # the member's own delegations, so it cannot express "members may not
         # spawn subagents" anyway. "Members may not delegate" is enforced instead
         # by `installMemberDelegationGuard`, which wraps `startActivation` and
-        # refuses a delegation whose parent is a member. (Before 0.2.1-rc.2 the
-        # same rule was also expressed through the member `toolFilter`; the 0.2.1
-        # host start path no longer applies `persona`/`toolFilter`, so that guard
-        # is now the only enforcement — see docs/limitations.md §5.)
+        # refuses a delegation whose parent is a member. On DSH 0.2.2 the old
+        # `persona`/`toolFilter` start fields are gone: captain factory tools are
+        # hidden from delegated agents by step-admission conditions, and the
+        # guard remains the runtime boundary for delegation-shaped host tools.
+        # See docs/limitations.md §5.
         # NOTE: there is deliberately NO `maxMembers` here either. Its schema
         # default is `DEFAULT_MAX_MEMBERS`, which is COMPUTED from the widest
         # pipeline template (currently 11) so that no template is silently

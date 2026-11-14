@@ -35,8 +35,8 @@
 
 | 项 | 值 |
 |---|---|
-| DSH 核心 | **0.2.1-rc.2**（见 [compatibility.json](compatibility.json)） |
-| Node | `^22.19.0 \|\| >=24` |
+| DSH 核心 | **0.2.2-rc.3**（见 [compatibility.json](compatibility.json)） |
+| Node | `>=24.9.0` |
 | 包管理 | pnpm |
 | 目标 profile | `desktop`（Web GUI 所在的 profile） |
 

@@ -41,8 +41,8 @@ their tool namespaces do not overlap (`agent_teams_*` vs `factory_*`).
 
 | Item | Value |
 |---|---|
-| DSH core | **0.2.1-rc.2** (see [compatibility.json](compatibility.json)) |
-| Node | `^22.19.0 || >=24` |
+| DSH core | **0.2.2-rc.3** (see [compatibility.json](compatibility.json)) |
+| Node | `>=24.9.0` |
 | Package manager | pnpm (repo uses `pnpm` scripts) |
 | Target profile | `desktop` (the Web GUI profile) |
 

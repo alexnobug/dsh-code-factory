@@ -414,7 +414,7 @@ memberMaxDepth 的流向（静态）:
   src/runtime/compat.ts:433/454     const memberDepth = options.memberDepth ?? 0; if (depth !== undefined && depth > memberDepth) throw
 ```
 
-即：`memberMaxDepth` 只作为**成员委派预算**（toolFilter deny + 父链守卫）使用，从不作为 `SubagentStartRequest.maxDepth` 下发；patch 省略它 → 取默认 0 → 成员不能委派任何子代理，与代码注释一致。
+即：`memberMaxDepth` 只作为**成员委派预算**（队长工具步骤准入 + 父链守卫）使用，从不作为 `SubagentStartRequest.maxDepth` 下发；patch 省略它 → 取默认 0 → 成员不能委派任何子代理，与代码注释一致。
 
 ### 4.4 `dsh.client.inject` 逐个包的真实性
 

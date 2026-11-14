@@ -491,7 +491,10 @@ try {
   // stale declaration is a defect we want to see here, not discover later.
   expectTrue(
     'the host satisfies every peer range this plugin declares (no unmet-peer warning)',
-    !/peerDependencies specifi|unmet peer dependenc/i.test(`${installed.stdout}\n${installed.stderr}`),
+    // pnpm 11 prints a generic "peerDependencies specified ... linked dependency"
+    // warning for every `link:` install; that is not an unmet range. Only an
+    // explicit unmet-peer report fails this stage.
+    !/unmet peer dependenc/i.test(`${installed.stdout}\n${installed.stderr}`),
     'no peer warning',
     JSON.stringify(`${installed.stdout}\n${installed.stderr}`.trim().slice(0, 400)),
   )

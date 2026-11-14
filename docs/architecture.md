@@ -57,12 +57,12 @@
 | `src/shared/` | 双端共享的类型契约（`types.ts`：`RoleDef` / `TaskTypeDef` / `StageDef` / `GateDef` / `FactoryState` / `FactorySnapshot` …）。**零 import**，只有类型与少量纯常量 | 无 | ✅ 已落地（1 模块 924 行） |
 | `src/domain/` | 纯逻辑真源：12 岗位注册表 + 3 个自动指派前端 specialist、任务族、5 套流水线、门禁判定、DoD 定义、路由组队、反复教训 → 插件改进建议的纯推导。**零外部 import**（只允许 `../shared/types.js` 与同目录 `./x.js`），无 Node API、无副作用、确定性 | `../shared/types.js`、同目录 `./*.js` | ✅ 已落地（`roles` / `task-types` / `pipeline` / `router` / `gates` / `dod` / `alerts` / `improvements` / `index`，10 模块 3871 行） |
 | `src/store/` | 持久层：`factory.json` 读写、`inbox/*.jsonl` 追加与读取、`artifacts.json`、`archive/`；原子写 + 可选 fsync 与 Windows EPERM 降级；**跨进程**锁文件（`<root>/.locks/<id>.lock`，锁内 FIFO，持有者与过期均有记录） | `../shared/*`、`node:fs` 等 Node API | ✅ 已落地（`atomic.ts` / `file-lock.ts` / `lock.ts` / `state.ts` / `store.ts` / `evolution.ts`，7 模块 5108 行） |
-| `src/runtime/` | 成员生命周期：`startActivation` → 投递 / 唤醒 / 中断 / 回收；角色人设渲染；`toolFilter` 计算；跨版本兼容缝；门禁命令的**真实执行器**；阶段调度 | `../shared/*`、`../domain/*`、`../store/*`、`@deepseek-ai/*` | ✅ 已落地（`members` / `compat` / `tool-surface` / `provider-guard` / `commands` / `gates-runner` / `scheduler` / `testing` / `tokens` / `index`，10 模块 5710 行） |
-| `src/tools/` | 队长工具面（`factory_plan` / `approve` / `status` / `gate` / `dispatch` / `dod_check` …）与成员工具面（`factory_report` / `factory_inbox` / `factory_block`），共 13 + 3 个 `defineTool` 定义 | 上面全部 + `@deepseek-ai/dsh-tools` | ✅ 已落地（`context` / `engine` / `captain` / `member` / `index`，14 模块 6056 行） |
+| `src/runtime/` | 成员生命周期：`startActivation`（0.2.2 扁平 spec）→ 投递 / 唤醒 / 中断 / 回收；角色人设合并进 prompt；队长工具可见性 preflight；跨版本兼容缝；门禁命令的**真实执行器**；阶段调度 | `../shared/*`、`../domain/*`、`../store/*`、`@deepseek-ai/*` | ✅ 已落地（`members` / `compat` / `tool-surface` / `provider-guard` / `commands` / `gates-runner` / `scheduler` / `testing` / `tokens` / `index`，10 模块 5755 行） |
+| `src/tools/` | 队长工具面（`factory_plan` / `approve` / `status` / `gate` / `dispatch` / `dod_check` …）与成员工具面（`factory_report` / `factory_inbox` / `factory_block`），共 13 + 3 个 `defineTool` 定义 | 上面全部 + `@deepseek-ai/dsh-tools` | ✅ 已落地（`context` / `engine` / `captain` / `member` / `index`，14 模块 6085 行） |
 | `src/client/` | 浏览器半部：驾驶舱主面板、编制/流水线/动态/工件/DoD/进化视图、搜索/筛选/排序/展开/阶段检查器/复制/暂停轮询等只读交互、Photoshop 式可停靠布局（拖动重排/跨栏/栏宽与板块高度伸缩/隐藏/持久化）、locale、主题适配；只读 HTTP 快照（`?sessionId=` 定位本会话的工厂，`?id=` 为用户显式选定；跨工作区索引只喂下拉列表，绝不当作快照渲染） | `../shared/*`、`react`、`@deepseek-ai/dsh-client-*`（`tsconfig.client.json` 也允许 `../domain/*`；客户端只使用 `improvements` / `roles` 等纯函数，不引入 Node API） | ✅ 已落地（`index.tsx` / `FactoryCockpit.tsx` / `api.ts` / `locales.ts` / `styles.ts` / `layout.ts`，6 模块 8018 行；已打包出 `lib/client.js`） |
 | `src/prompt/` | 注入给会话的系统提示词段落：队长协议、成员简报渲染 | `../domain/*`（只读注册表） | ✅ 已落地并接线（`captain-protocol.ts` / `member-brief.ts` / `index.ts`，4 模块 633 行；`src/index.ts` 在 order 118 注册） |
 | `src/web/` | host 侧 HTTP 状态路由（只读、只接受已知 id、防路径穿越）+ 磁盘真相 → 面板快照投影 | `../store/*`、`../domain/*`、`node:http` | ✅ 已落地（`routes.ts` / `snapshot.ts`，2 模块 852 行；无 webServer 的 composition 里降级为不注册） |
-| `src/index.ts` + `src/command.ts` | 插件入口（`apply` / `name` / `inject` / `Config`）与 `/factory` 斜杠命令 | 上面全部 + `@deepseek-ai/schemastery`、`@deepseek-ai/dsh-commands` | ✅ 已落地（2 模块 620 行） |
+| `src/index.ts` + `src/command.ts` | 插件入口（`apply` / `name` / `inject` / `Config`）与 `/factory` 斜杠命令 | 上面全部 + `@deepseek-ai/schemastery`、`@deepseek-ai/dsh-commands` | ✅ 已落地（2 模块 622 行） |
 
 依赖方向（箭头 = 允许 import）：
 
@@ -196,8 +196,8 @@ window.__ModuleLoader__.load({
 |---|---|---|
 | 1 | 状态路径一律用 `caller.session.header.cwd` | 多会话/多工作区共存时用 `process.cwd()` 会串台 |
 | 2 | ⛔ **不得写自定义（非 surface）会话事件**（`Session.append` 无法设置 `ignorable`，写进去的会话永久无法恢复）；真相源只有磁盘 | 见 API-CONTRACTS §1.7 与陷阱 #1/#4；"谁调用了哪个工具"由宿主自己的 `tool/call` + `tool/result` 记录 |
-| 3 | 成员 `toolFilter` 不能含 host 未注册的工具名 | 含一个未知名字 → **每次 spawn 都失败**，团队起不来 |
-| 4 | continuable 成员的 persona / toolFilter / maxDepth 不能靠 `provider.capabilities` 判断，看 `prepareContinuable` | 那五个 capability 开关只描述**一次性** `start` 路径；拿它判断 continuable 会**误判并错误降级**（人设丢失、白名单不生效）。`maxDepth` 则一个字节都不要传，深度约束走 toolFilter deny 名单 |
+| 3 | 成员 `toolFilter` 只做名称存活审计；0.2.2 不再发送，队长工具靠步骤准入隐藏 | 若误以为旧 filter 仍生效，成员会看到并可能调用队长工具，破坏裁决边界 |
+| 4 | continuable 成员不能靠 `provider.capabilities` 判断，看 `prepareContinuable`；`maxDepth` 一个字节都不要传 | capability 开关只描述**一次性** `start` 路径；拿它判断 continuable 会**误判并错误降级**。`maxDepth: 0` 会让成员本身创建失败；深度约束走可见性 + 父链守卫 |
 | 5 | Web 路由必须做鉴权包装 + 防路径穿越 | 原始 `webServer` 路由不继承鉴权围栏，本地任意进程可读工厂状态 |
 | 6 | 门禁 `script` 命令只能来自流水线模板 | 绝不允许模型自由指定命令执行；`domain/gates.ts` 还会拒绝命令拼接 |
 | 7 | 并行阶段的角色 `outputs` 必须互不重叠 | 否则并行成员互相覆盖工件（`roles.ts` 已按此设计） |
@@ -243,11 +243,11 @@ window.__ModuleLoader__.load({
 | M0 | 工程骨架 / 双 tsconfig / tsdown / patch / 类型环境 | ✅ `package.json` / `tsconfig*.json` / `tsdown.config.ts` / `cordis.patch.yml` |
 | M1 | 领域层（角色 / 路由 / 5 套流水线 / 门禁判定 / DoD） | ✅ `src/domain/`（10 模块 3871 行：12 岗位 / 5 模板 43 阶段 / 7 条 DoD，纯函数） |
 | M2 | 持久层（`factory.json` / 邮箱 / 工件表 / 归档 / 原子写 / 锁） | ✅ `src/store/`（7 模块 5108 行）；`node scripts/verify.mjs` 的 E 区往返检查全绿 |
-| M3 | Host 工具面与 staged 流程 | ✅ `src/tools/`（14 模块 6056 行，13 队长 + 3 成员工具）+ `src/index.ts`（入口）+ `src/prompt/`（order 118 已接线）；`/factory` 命令已就位 |
-| M4 | 真实成员执行（子代理生命周期 / 兼容缝 / 工具面收窄） | ✅ `src/runtime/`（10 模块 5710 行：`members` / `compat` / `tool-surface` / `provider-guard` / `commands` / `gates-runner` / `scheduler` / `testing` / `tokens` / `index`）。**已核实到什么程度**：离线 harness（79 项）用真实 `defineTool` 定义 + mock subagents 跑通 spawn→首轮投递→报告→回收与六态派发决策；headless profile 里实测的是**插件激活 + `factory_plan` 真实落盘**（staged 阶段不创建子会话，所以真实 spawn 仍待在带成员的端到端里复核） |
+| M3 | Host 工具面与 staged 流程 | ✅ `src/tools/`（14 模块 6085 行，13 队长 + 3 成员工具）+ `src/index.ts`（入口）+ `src/prompt/`（order 118 已接线）；`/factory` 命令已就位 |
+| M4 | 真实成员执行（子代理生命周期 / 兼容缝 / 工具面收窄） | ✅ `src/runtime/`（10 模块 5755 行：`members` / `compat` / `tool-surface` / `provider-guard` / `commands` / `gates-runner` / `scheduler` / `testing` / `tokens` / `index`）。**已核实到什么程度**：离线 harness（79 项）用真实 `defineTool` 定义 + mock subagents 跑通 spawn→首轮投递→报告→回收与六态派发决策；headless profile 里实测的是**插件激活 + `factory_plan` 真实落盘**（staged 阶段不创建子会话，所以真实 spawn 仍待在带成员的端到端里复核） |
 | M5 | 门禁执行器（`script` / `dod` 真跑 + 打回闭环 + 人工审批） | ✅ 判定侧（`domain/gates.ts` / `domain/dod.ts`，`verify.mjs` C/D 区全绿）+ 执行侧 `runtime/gates-runner.ts`（模板白名单 + 超时 + **拒绝执行即未达标**）。**已核实到什么程度**：离线 harness 覆盖 checklist/keyword 打回（failGoto 回退 + round+1 + 邮箱整改清单 + steer 唤醒）、`humanApproval` 挂起与确认后复用证据、轮次用尽升级、无执行器时脚本门禁绝不通过；**未做**：真实工作区里跑 `pytest` / `npm run build` 这类命令的端到端 |
 | M6 | Web 面板（状态路由 + 快照投影 + 客户端槽位） | ✅ 客户端面板已打包为 `lib/client.js`（`pnpm run doctor:install` 第 4 项验证 closure-factory 注册）；host 状态路由 `src/web/`（`/plugins/code-factory/state`，只读、防穿越）已落地，无 webServer 的 composition 里降级为不注册 |
-| M7 | 打包 / 兼容矩阵 / README / 验证工具链 | ✅ `scripts/verify.mjs`（4370 行，`node scripts/verify.mjs` → 103/103 exit 0）、`scripts/doctor.mjs`（552 行，9 项自检，`pnpm run doctor:install` → 9/9 exit 0）、`scripts/check-docs.mjs`（文档数字强制同步；行数口径=编辑器语义，见脚本头部）、`compatibility.json`（141 行）、README/README_ZH/本文件；[usage.md](usage.md)（操作者手册：16 个工具 / 状态模型 / 五类门禁 / 打回循环 / 人工审批点 / 故障排查） |
+| M7 | 打包 / 兼容矩阵 / README / 验证工具链 | ✅ `scripts/verify.mjs`（4370 行，`node scripts/verify.mjs` → 103/103 exit 0）、`scripts/doctor.mjs`（552 行，9 项自检，`pnpm run doctor:install` → 9/9 exit 0）、`scripts/check-docs.mjs`（文档数字强制同步；行数口径=编辑器语义，见脚本头部）、`compatibility.json`（140 行）、README/README_ZH/本文件；[usage.md](usage.md)（操作者手册：16 个工具 / 状态模型 / 五类门禁 / 打回循环 / 人工审批点 / 故障排查） |
 
 ---
 

@@ -521,20 +521,26 @@ export function createFakeMemberHost(options: FakeMemberHostOptions = {}): FakeM
     async startActivation(spec: {
       readonly provider: string
       readonly label: string
+      /** 0.2.2 flat prompt (ContentBlock[]). */
+      readonly prompt?: readonly ContentBlock[]
+      /** Legacy 0.2.1 nested request; kept so older tests/hosts still run. */
       readonly request?: { readonly prompt?: readonly ContentBlock[]; readonly toolFilter?: ToolRestriction }
+      readonly toolFilter?: ToolRestriction
       readonly delivery: 'parent' | 'caller'
     }): Promise<{ childId: string; messageId: string }> {
       if (options.spawnError !== undefined) throw new Error(options.spawnError)
       const childId = nextChildId()
       spawnChild(childId, 'running', spec.label)
+      const prompt = spec.prompt ?? spec.request?.prompt
+      const toolFilter = spec.toolFilter ?? spec.request?.toolFilter
       calls.startActivation.push({
         provider: spec.provider,
         label: spec.label,
         delivery: spec.delivery,
-        ...(spec.request?.toolFilter === undefined ? {} : { toolFilter: spec.request.toolFilter }),
-        ...(spec.request?.prompt === undefined
+        ...(toolFilter === undefined ? {} : { toolFilter }),
+        ...(prompt === undefined
           ? {}
-          : { promptText: spec.request.prompt.map((block) => (block.type === 'text' ? block.text : '')).join('') }),
+          : { promptText: prompt.map((block) => (block.type === 'text' ? block.text : '')).join('') }),
       })
       return { childId, messageId: `msg-start-${calls.startActivation.length}` }
     },
@@ -554,10 +560,41 @@ export function createFakeMemberHost(options: FakeMemberHostOptions = {}): FakeM
       const agent = agents.get(childId)
       if (agent !== undefined) agent.status = 'idle'
     },
+    async drainDescendants(_parents: readonly unknown[]): Promise<void> {
+      // 0.2.2 closes the whole tree; the fake has one parent, so drain every
+      // resident child while keeping its durable catalog row.
+      for (const childId of [...agents.keys()]) {
+        calls.drained.push(childId)
+        agents.delete(childId)
+      }
+    },
+    async listDescendants(): Promise<readonly {
+      readonly kind: 'child'
+      readonly id: string
+      readonly label: string
+      readonly mode: 'continuable' | 'one-shot'
+      readonly activity: 'running' | 'inactive'
+      readonly parentId: string
+      readonly depth: number
+      readonly createdAt: number
+    }[]> {
+      calls.catalogReads += 1
+      return [...catalog.entries()].map(([id, row]) => ({
+        kind: 'child' as const,
+        id,
+        label: row.label,
+        mode: row.mode,
+        activity: agents.get(id)?.status === 'running' ? 'running' as const : 'inactive' as const,
+        parentId: 'parent',
+        depth: 1,
+        createdAt: row.createdAt,
+      }))
+    },
+    // Legacy 0.2.1 helpers remain for tests and old hosts.
     async drainChildren(_parent: unknown, childIds: readonly string[]): Promise<void> {
       for (const childId of childIds) {
         calls.drained.push(childId)
-        agents.delete(childId) // residency released; the catalog row stays
+        agents.delete(childId)
       }
     },
     async listChildren(): Promise<readonly FakeCatalogRow[]> {

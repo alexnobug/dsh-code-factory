@@ -27,6 +27,8 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ParameterPropertySpec, ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
 
@@ -69,6 +71,31 @@ import { renderToolResult, resolveToolCall, type FactoryToolConfig } from './con
  * on `CAPTAIN_TOOL_NAMES` for the full failure mode.
  */
 export const CAPTAIN_TOOL_ORDER: readonly string[] = CAPTAIN_TOOL_NAMES
+
+/**
+ * Captain-only tool visibility for the 0.2.2 preset world.
+ *
+ * `persona` / `toolFilter` are gone from SubagentStartRequest, so members share
+ * the global tool registry. DSH's step-admission condition hides these captain
+ * tools from delegated agents (depth > 0) while keeping them for the root
+ * captain. Member-only factory tools stay visible to everyone.
+ */
+function captainToolWhen({ agent }: { readonly agent?: Agent }): boolean {
+  if (agent === undefined || agent === null) return true
+  try {
+    return delegationDepthOf(agent) === 0
+  } catch {
+    return true
+  }
+}
+
+function registerCaptainTool(
+  ctx: Context,
+  definition: Parameters<Context['tools']['register']>[0],
+): () => void {
+  return ctx.tools.register(definition, { when: captainToolWhen })
+}
+
 
 /** Shared parameter: a factory id, always validated with `isSafeFactoryId`. */
 const FACTORY_ID = {
@@ -454,7 +481,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_plan',
-    ctx.tools.register(
+    registerCaptainTool(ctx, 
       defineTool({
         name: 'factory_plan',
         description:
@@ -528,7 +555,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_edit_plan',
-    ctx.tools.register(
+    registerCaptainTool(ctx, 
       defineTool({
         name: 'factory_edit_plan',
         description:
@@ -590,7 +617,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_approve',
-    ctx.tools.register(
+    registerCaptainTool(ctx, 
       defineTool({
         name: 'factory_approve',
         description:
@@ -636,7 +663,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_dispatch',
-    ctx.tools.register(
+    registerCaptainTool(ctx, 
       defineTool({
         name: 'factory_dispatch',
         description:
@@ -692,7 +719,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_gate',
-    ctx.tools.register(
+    registerCaptainTool(ctx, 
       defineTool({
         name: 'factory_gate',
         description:
@@ -758,7 +785,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_status',
-    ctx.tools.register(
+    registerCaptainTool(ctx, 
       defineTool({
         name: 'factory_status',
         description:
@@ -831,7 +858,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_reuse',
-    ctx.tools.register(
+    registerCaptainTool(ctx, 
       defineTool({
         name: 'factory_reuse',
         description:
@@ -905,7 +932,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_message',
-    ctx.tools.register(
+    registerCaptainTool(ctx, 
       defineTool({
         name: 'factory_message',
         description:
@@ -959,7 +986,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_dod_check',
-    ctx.tools.register(
+    registerCaptainTool(ctx, 
       defineTool({
         name: 'factory_dod_check',
         description:
@@ -1009,7 +1036,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_halt',
-    ctx.tools.register(
+    registerCaptainTool(ctx, 
       defineTool({
         name: 'factory_halt',
         description:
@@ -1048,7 +1075,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_resume',
-    ctx.tools.register(
+    registerCaptainTool(ctx, 
       defineTool({
         name: 'factory_resume',
         description:
@@ -1086,7 +1113,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_deliver',
-    ctx.tools.register(
+    registerCaptainTool(ctx, 
       defineTool({
         name: 'factory_deliver',
         description:
@@ -1132,7 +1159,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_delete',
-    ctx.tools.register(
+    registerCaptainTool(ctx, 
       defineTool({
         name: 'factory_delete',
         description:

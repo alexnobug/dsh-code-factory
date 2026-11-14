@@ -8,27 +8,28 @@
  * turn, reports through `factory_report`, and goes idle again — exactly the model
  * the reference plugin `@nanmicoder/dsh-agent-teams` established.
  *
- * API shape (verified, 0.2.1-rc.2):
+ * API shape (verified, 0.2.2-rc.3):
  *
  * ```ts
  * const started = await ctx.subagents.startActivation({
  *   provider, label,               // provider NAME string, not the provider object
- *   request: { parent, prompt, agentOptions },  // no `brief`, no top-level `parent`
+ *   parent,                        // flat SubagentStartRequest
+ *   prompt: ContentBlock[],        // role persona merged into the initial prompt
  *   signal,
  *   delivery: 'parent',            // the captain model receives the settlement notice
+ *   agentOptions,                  // optional model route
  * })
  * started.childId   // durable child session id → factory.json members[].sessionId
  * started.messageId // OPTIONAL — only a reserved-childId start guarantees one
  * ```
  * — live `Service.listService {service:'subagents'}`;
- *   `node_modules/@deepseek-ai/dsh-subagent/lib/types/index.d.ts:135-146` (service)
- *   and `lib/types/types.d.ts:25-52` (`SubagentActivationSpec` / `SubagentActivation`).
+ *   `node_modules/@deepseek-ai/dsh-subagent/lib/types/index.d.ts` (service) and
+ *   `lib/types/types.d.ts` (`SubagentActivationSpec` / `SubagentActivation`).
  *
- * `persona` / `toolFilter` are no longer part of the public start request in
- * 0.2.1-rc.2 — the host composes a fresh local child from the preset composition
- * and only replays a historical descriptor's `persona` / `toolFilter` on cold
- * resume. The plugin still forwards both; {@link MemberStartRequest} records what
- * that means on each host generation.
+ * `persona` / `toolFilter` are gone from the public start request; the persona is
+ * merged into the initial prompt. Captain tools are hidden from delegated agents
+ * with step-admission conditions in `tools/captain.ts`; delegation-shaped tools
+ * from the host preset remain guarded by `installMemberDelegationGuard`.
  *
  * **`maxDepth` is deliberately not sent.** See
  * `compat.installMemberDelegationGuard` for the full argument: `maxDepth` caps the
@@ -49,7 +50,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
-import type { SubagentActivationSpec, SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
+import type { SubagentActivationSpec } from '@deepseek-ai/dsh-subagent'
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { FactoryState, LessonRecord, MemberState, RoleDef } from '../shared/types.js'
@@ -78,35 +79,6 @@ import { computeMemberToolFilter, probeToolSurface, validateMemberBaseTools } fr
 
 /* ------------------------------------------------------- the start request */
 
-/**
- * The plugin's member start request.
- *
- * 0.2.1-rc.2 narrowed the public surface: `SubagentActivationSpec.request` is
- * `Omit<SubagentStartRequest, 'label' | 'signal'>` and no longer declares
- * `persona` / `toolFilter`. A fresh local child is composed from the caller's
- * preset composition (`applyChildComposition` in `dsh-subagent/lib/index.js`),
- * and the continuation manager replays `persona` / `toolFilter` only from the
- * descriptor of a **historical** child it cold-resumes.
- *
- * The plugin still forwards both fields, for two reasons:
- *  - the shipped host model (`testing.ts`) and a 0.2.0 host honour them; the
- *    member tool-surface invariant ("members see only their three factory
- *    tools") was built on this deny-filter, and dropping it would silently widen
- *    every member's tool surface wherever it *is* honoured;
- *  - a request that stops recording the role's persona would silently change
- *    what the member is.
- *
- * On a 0.2.1 host these two fields are inert: the host composes the child from
- * the preset composition, so the filter is a recorded intent rather than an
- * enforced boundary there. That host capability change is documented in
- * `docs/API-CONTRACTS.md` §1.4 and `docs/limitations.md` §5 — it is a host-side
- * limitation, not a plugin claim of support.
- */
-interface MemberStartRequest extends Omit<SubagentStartRequest, 'label' | 'signal'> {
-  readonly persona: string
-  readonly toolFilter: ToolRestriction
-}
-
 /* ------------------------------------------------------------------ consts */
 
 /** Default label prefix so a member is recognisable in the host's agent list. */
@@ -126,7 +98,8 @@ export interface MemberSpawnOptions {
   readonly provider: string
   /**
    * Member-relative descendant budget. `0` (default) = members may not delegate;
-   * enforced through the toolFilter and the parent-chain guard, never `maxDepth`.
+   * enforced through captain-tool visibility and the parent-chain guard, never
+   * `maxDepth`.
    */
   readonly memberDepth?: number
   /** Explicit LLM route override; otherwise the member record's snapshot is used. */
@@ -169,11 +142,11 @@ export interface MemberSpawnSuccess {
    * for exactly that reason, and the spawn result stays honest by omitting it.
    */
   readonly messageId?: string
-  /** The filter that was actually accepted by the host. */
+  /** Intended deny-list audit; 0.2.2 does not send it on the start spec. */
   readonly toolFilter: ToolRestriction
-  /** Names removed because the host reported them as unknown. */
+  /** Names removed from the legacy filter because an older host rejected them. */
   readonly droppedTools: readonly string[]
-  /** Names the filter denies (the member-surface audit). */
+  /** Names the legacy deny-list would hide (member-surface audit). */
   readonly deniedTools: readonly string[]
   readonly promptChars: number
   readonly detail: string
@@ -349,8 +322,9 @@ function focusWithLessons(
  *  1. the role exists and is on this factory's roster;
  *  2. the provider exists and implements `prepareContinuable`;
  *  3. the three member factory tools are registered;
- *  4. the toolFilter is computed from the **live registry** and forwarded through
- *     the unknown-name-retry (`compat.startWithLenientFilter`).
+ *  4. the legacy deny-list is computed from the live registry for audit and
+ *     name-liveness; 0.2.2 does not send it on the flat start spec. Captain tools
+ *     are hidden from members by `tools.register(..., { when })`.
  *
  * On success `state.members[].sessionId` is filled and the member becomes `idle`:
  * the initial prompt *is* its first dispatch, so the member starts working in the
@@ -424,28 +398,27 @@ export async function spawnMember(
   const prompt = options.initialPrompt ?? renderMemberBrief(role, state, focusWithLessons(options.focus, options.lessons, roleId))
   const label = options.label ?? memberLabel(role, state)
   const agentOptions = memberAgentOptions(member, options.agentOptions)
-  const request: MemberStartRequest = {
-    parent: caller,
-    prompt: textContent(prompt),
-    persona: role.systemPrompt,
-    toolFilter: computed.filter,
-    ...(agentOptions !== undefined ? { agentOptions } : {}),
-  }
+  const promptText = [role.systemPrompt, prompt].filter((part) => part.trim().length > 0).join('\n\n')
 
   try {
     const started = await runDetachedFromFactoryLocks(() => startWithLenientFilter(
-      (toolFilter) => {
-        const attempt: MemberStartRequest = { ...request, toolFilter }
+      (_toolFilter) => {
+        // DSH 0.2.2-rc.3: SubagentActivationSpec 是扁平结构（SubagentStartRequest 字段
+        // 直接在顶层：parent / prompt / signal / agentOptions），旧的 `request` 嵌套字段
+        // 已不存在；prompt 也由 string 改为 ContentBlock[]。persona/toolFilter 已从公开
+        // start 请求移除（宿主按 preset 组合），这里把 persona 合并进初始 prompt。
         const spec: SubagentActivationSpec = {
           provider: verdict.name,
           label,
-          request: attempt,
+          parent: caller,
+          prompt: textContent(promptText),
           signal,
           // Parent delivery: the captain's model receives the member's settlement
           // notice. `caller` would only resolve `activation.result`, and this
           // plugin never awaits it — the spawn returns before the member's first
           // turn ends — so that notice would have nowhere to go.
           delivery: 'parent',
+          ...(agentOptions !== undefined ? { agentOptions } : {}),
         }
         return ctx.subagents.startActivation(spec)
       },
@@ -469,7 +442,7 @@ export async function spawnMember(
       promptChars: prompt.length,
       detail:
         `已创建成员 ${role.title}（${childId}）；${computed.summary}`
-        + (started.dropped.length > 0 ? `；宿主拒绝的过滤器名已剔除并重试: ${started.dropped.join(', ')}` : ''),
+        + (started.dropped.length > 0 ? `；旧 host 拒绝的过滤器名已从审计名单剔除: ${started.dropped.join(', ')}` : ''),
     }
   } catch (error) {
     const reason = `code-factory: 创建成员 ${role.title} 失败 —— ${describeError(error)}`

@@ -20,6 +20,28 @@
 - tag 本身也受检：`v0.2.0` 指向的那个提交，它的 `package.json` 必须声明的正是
   0.2.0。把 tag 打在别版本的提交上会失败。
 
+## [0.2.3] — 2026-11-14
+
+适配宿主 DSH `0.2.2-rc.3`：`SubagentActivationSpec` 由「`request` 嵌套」改为扁平结构
+（`parent` / `prompt` / `signal` 直接在 spec 顶层，`prompt` 类型由 string 改为
+`ContentBlock[]`），旧的 `request` 字段导致 `spec.parent` 为 `undefined`，成员创建报
+`Cannot read properties of undefined (reading 'id')`。
+
+### 变更 / Changed
+
+- `runtime/members.spawnMember` 改为构造扁平 `SubagentActivationSpec`：顶层传
+  `provider/label/parent/prompt(ContentBlock[])/signal/delivery/agentOptions`；
+- `persona` / `toolFilter` 已从公开 start 请求移除；成员角色 `systemPrompt` 合并进初始
+  `prompt`，避免角色指令丢失；构建产物不再带旧的 `request` 嵌套字段；
+- 队长工具用 `ctx.tools.register(..., { when })` 的**步骤准入条件**从 delegated agent
+  （`delegationDepthOf > 0`）隐藏，成员仍看得到 member tools；委派工具继续由
+  `installMemberDelegationGuard` 在调用入口拦截；
+- 适配移除的 subagent 服务方法：`drainChildren` → `drainDescendants([root])`，
+  `listChildren` → `listDescendants(rootSessionId)`（只取 depth=1），`list()` 移除后用
+  `getProvider(name)` 校验指定 provider；目录读取失败仍降级为不可读而不是伪造；
+- `engines.node` 提升为 `>=24.9.0`；`peerDependencies` / devDependencies 升到
+  `^0.2.2-rc.3`，`compatibility.json` 目标同步为 `0.2.2-rc.3`。
+
 ## [0.2.2] — 2026-10-18
 
 适配宿主 DSH `0.2.1-rc.2`：durable-child API 改了名，另有两处「只在文档里成立」的

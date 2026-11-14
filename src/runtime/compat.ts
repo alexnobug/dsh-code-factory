@@ -10,17 +10,18 @@
  * Isolating every shape that could move here means a harness upgrade is a
  * one-file review instead of a hunt through the runtime.
  *
- * What is verified for **0.2.1-rc.2** (this project's pinned peer version):
+ * What is verified for **0.2.2-rc.3** (this project's pinned peer version):
  *
  * | surface | evidence |
  * |---|---|
- * | `runtime.startActivation(spec)` — the continuable start (spec carries `delivery`) | live `Service.listService {service:'subagents'}`; `dsh-subagent/lib/types/index.d.ts:135-146`; `lib/types/types.d.ts:25-52` |
- * | `runtime.sendMessage(sender, targetId, content, {signal})` (steer) | live service; `lib/types/index.d.ts:167`; manager body `lib/index.js:3071-3073` |
- * | `runtime.interrupt(targetId, authority)` | live service; `lib/types/index.d.ts:196` |
- * | `runtime.drainChildren(parent, childIds)` — release selected direct children | live service; `lib/types/index.d.ts:218` |
- * | `runtime.listChildren(parentSessionId, signal?)` | live service; `lib/types/index.d.ts:228` |
- * | `Symbol.for('dsh.subagent.deliverPrompt')` — host-authored **queue vs steer** delivery | `dsh-subagent/lib/types/internal.d.ts:31-34`; runtime install `lib/index.js:858` + `:3086-3088` |
- * | `delegationDepthOf(agent)` | `dsh-subagent/lib/types/depth.d.ts:25`; exported by `lib/index.js:3332` |
+ * | `runtime.startActivation(spec)` — flat `SubagentActivationSpec` | live `Service.listService {service:'subagents'}`; `dsh-subagent/lib/types/types.d.ts` |
+ * | `runtime.sendMessage(sender, targetId, content, {signal})` (steer) | live service; `dsh-subagent/lib/types/index.d.ts` |
+ * | `runtime.interrupt(targetId, authority)` | live service; `dsh-subagent/lib/types/index.d.ts` |
+ * | `runtime.listDescendants(rootSessionId, signal?)` — recursive catalog read; depth=1 is direct children | live service; `dsh-subagent/lib/types/index.d.ts` |
+ * | `runtime.drainDescendants(parents)` — close whole subagent trees | live service; `dsh-subagent/lib/types/index.d.ts` |
+ * | `runtime.getProvider(name)` — provider lookup (no `list()` anymore) | live service; `dsh-subagent/lib/types/index.d.ts` |
+ * | `Symbol.for('dsh.subagent.deliverPrompt')` — host-authored **queue vs steer** delivery | `dsh-subagent/lib/types/internal.d.ts` |
+ * | `delegationDepthOf(agent)` | `dsh-subagent/lib/types/depth.d.ts` |
  *
  * The symbol-keyed deliverer is read through `Symbol.for(...)` instead of
  * `import { deliverSubagentPrompt } from '@deepseek-ai/dsh-subagent/internal'`:
@@ -36,7 +37,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import type { SubagentCatalogEntry, SubagentProvider } from '@deepseek-ai/dsh-subagent'
+import type { SubagentProvider } from '@deepseek-ai/dsh-subagent'
 import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
 
@@ -242,15 +243,23 @@ export async function drainMemberChildren(
   childIds: readonly string[],
 ): Promise<{ readonly ok: boolean; readonly error?: string }> {
   if (childIds.length === 0) return { ok: true }
-  if (typeof runtime.drainChildren !== 'function') {
-    return { ok: false, error: 'code-factory: 该 host 不提供 drainChildren，成员无法回收' }
-  }
   try {
-    await runtime.drainChildren(
-      parent,
-      childIds.map((id) => asSessionId(id)),
-    )
-    return { ok: true }
+    if (typeof runtime.drainDescendants === 'function') {
+      // 0.2.2 removed the selected-child drain. `drainDescendants([parent])`
+      // closes the exact captain's whole subagent tree, which is the factory's
+      // member set for halt/delete/archive cleanup.
+      await runtime.drainDescendants([parent])
+      return { ok: true }
+    }
+    // Legacy/test host fallback: 0.2.1 exposed selected-child drain.
+    const legacy = runtime as unknown as {
+      drainChildren?: (parent: Agent, ids: readonly string[]) => Promise<void>
+    }
+    if (typeof legacy.drainChildren === 'function') {
+      await legacy.drainChildren(parent, childIds.map((id) => asSessionId(id)))
+      return { ok: true }
+    }
+    return { ok: false, error: 'code-factory: 该 host 不提供 drainDescendants/drainChildren，成员无法回收' }
   } catch (error) {
     return { ok: false, error: describeError(error) }
   }
@@ -288,19 +297,42 @@ export async function listMemberChildren(
   signal?: AbortSignal,
   onReadError?: (detail: string) => void,
 ): Promise<readonly MemberChildRow[] | undefined> {
-  if (typeof runtime.listChildren !== 'function') return undefined
   try {
-    const rows = await runtime.listChildren(asSessionId(parentSessionId), signal)
-    return rows.map((row) => {
-      const entry = row as SubagentCatalogEntry & { readonly label?: unknown; readonly createdAt?: unknown }
-      const mode = entry.mode === 'one-shot' || entry.mode === 'continuable' ? entry.mode : 'unknown'
-      return {
-        id: String(entry.id),
-        label: typeof entry.label === 'string' ? entry.label : undefined,
-        mode,
-        createdAt: typeof entry.createdAt === 'number' ? entry.createdAt : undefined,
+    if (typeof runtime.listDescendants === 'function') {
+      // `listChildren` was removed in 0.2.2; the recursive list is the supported
+      // catalog reader. Keep only direct children (depth 1), which is what the
+      // factory reconciliation contract needs, and skip branch diagnostics.
+      const rows = await runtime.listDescendants(asSessionId(parentSessionId), signal)
+      const direct: MemberChildRow[] = []
+      for (const row of rows) {
+        if (row.kind !== 'child' || row.depth !== 1) continue
+        const mode = row.mode === 'one-shot' || row.mode === 'continuable' ? row.mode : 'unknown'
+        direct.push({
+          id: String(row.id),
+          label: typeof row.label === 'string' ? row.label : undefined,
+          mode,
+          createdAt: undefined,
+        })
       }
-    })
+      return direct
+    }
+    // Legacy/test host fallback.
+    const legacy = runtime as unknown as {
+      listChildren?: (parentSessionId: SessionId, signal?: AbortSignal) => Promise<readonly {
+        id: SessionId
+        label?: string
+        mode?: string
+        createdAt?: number
+      }[]>
+    }
+    if (typeof legacy.listChildren !== 'function') return undefined
+    const rows = await legacy.listChildren(asSessionId(parentSessionId), signal)
+    return rows.map((row) => ({
+      id: String(row.id),
+      label: typeof row.label === 'string' ? row.label : undefined,
+      mode: row.mode === 'one-shot' || row.mode === 'continuable' ? row.mode : 'unknown',
+      createdAt: typeof row.createdAt === 'number' ? row.createdAt : undefined,
+    }))
   } catch (error) {
     onReadError?.(`subagent catalog read failed for session ${parentSessionId}: ${describeError(error)}`)
     return undefined
@@ -583,13 +615,11 @@ export function lookupProvider(ctx: Context, name: string): SubagentProvider | u
  * @returns provider names, or `[]` when the registry is unavailable.
  */
 export function listProviderNames(ctx: Context): readonly string[] {
-  const runtime = ctx.subagents
+  const runtime = ctx.subagents as unknown as { list?: () => string[] } | undefined
   if (runtime === undefined || runtime === null || typeof runtime.list !== 'function') return []
   try {
     return runtime.list()
   } catch (error) {
-    // An empty list reaches the captain as "当前已注册: （无）" — a claim about the
-    // composition. A registry that threw did not make that claim.
     logLine(ctx, 'warn', `listing subagent providers failed: ${describeError(error)}`)
     return []
   }

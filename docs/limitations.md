@@ -111,28 +111,30 @@
 
 ---
 
-## 5. 🚫 0.2.1-rc.2 起，"成员只能看 3 个 factory 工具 / 不得派生"不再由 host 强制
+## 5. ⚠️ 0.2.2-rc.3 起：成员工具面由步骤准入与父 composition 共同决定
 
-- **发生了什么**：0.2.1-rc.2 从 `SubagentStartRequest` / `SubagentActivationSpec` 里删除了
-  `persona` 与 `toolFilter`（类型里已无这两个字段）。`manager.startLocal` 只把
-  provider / label / agentOptions 写进 descriptor，子组合只带 `agentPreset`
-  （`dsh-subagent/lib/index.js:1403-1411`、`:1451`）；`toolFilter` 只在 **cold resume**
-  时从历史 descriptor 重放（`lib/index.js:383-395`）⇒ 新激活的成员**继承父 composition**，
-  插件随请求发送的 deny 名单**不会被 `tools.restrict()` 执行**。
-- **插件仍保留的约束**：`src/runtime/tool-surface.ts` 继续按活注册表计算 deny 名单，并把
-  `toolFilter` 作为文档化扩展字段随 `MemberStartRequest` 发送（`src/runtime/members.ts`）；
-  父链守卫 `installMemberDelegationGuard`（`src/runtime/compat.ts`）仍在委派入口拦截成员再派生。
-  这些是**纵深防御**，不是 host 强制的边界。
-- **后果**：成员的工具面现在由父 composition 决定 ⇒ 若父 composition 里有队长工具或委派工具，
-  成员**能看到并调用**它们。"成员只拥有 3 个 factory 工具"在本版本**不成立**。
-  需要产品决策：给成员挂一个带 `toolFilter` 的 `agentPreset`，或在宿主恢复支持前接受该风险。
-  契约背景见 [API-CONTRACTS.md](API-CONTRACTS.md) §1.4。
-- **`maxDepth` 仍然故意不传**：`src/runtime/members.ts` 的头注释解释了原因——`maxDepth` 的深度判定是
-  `childDepth > maxDepth ⇒ SubagentDepthError`，队长深度为 0 时传 `maxDepth: 0` 会**让每一次 spawn 都失败**
-  （连成员本身都创建不出来）。契约见 [API-CONTRACTS.md](API-CONTRACTS.md) §1.4（maxDepth 陷阱）。
-- **残余风险**：名单基于**宿主当前注册的工具名**枚举 + 显式 deny 列表。若宿主新增了别的委派工具名而
-  名单没跟上，理论上成员可能看到它（这也是为什么 `tool-surface.ts` 要在 spawn 前做名字存活校验：
-  对仍应用该字段的 host，含一个未注册的名字会让每次 spawn 都失败）。
+- **发生了什么**：0.2.2 仍然没有 `persona` / `toolFilter` 启动字段；`SubagentActivationSpec`
+  是扁平结构（`parent` / `prompt: ContentBlock[]` / `signal` / `delivery` / `agentOptions`）。
+  成员角色人设现在合并进初始 `prompt`，不再作为独立字段交给宿主。
+- **队长工具的边界**：13 个队长工具在注册时带有步骤准入条件
+  （`ctx.tools.register(..., { when })`）：`delegationDepthOf(agent) > 0` 的 delegated agent
+  看不到它们。这样成员只保留 `factory_report` / `factory_inbox` / `factory_block` 三个
+  `factory_*` 工具；普通编码工具来自父 preset，保持可用。这是**注册期可见性**，不是旧
+  `toolFilter` 的 host 强制。
+- **委派工具**：`subagent` / `workflow` 等委派形状工具仍由父 preset 提供，插件无法用
+  `toolFilter` 逐子隐藏；`installMemberDelegationGuard` 在运行期拒绝成员再派生的调用。
+  因此「成员不得派生」是**调用拦截**而非不可见。若需要完全不可见，需在 profile 的自定义
+  `agentPreset` 中移除委派插件；这属于部署组合决策。
+- **服务方法迁移**：`drainChildren` / `listChildren` / `list` 已移除。回收使用
+  `drainDescendants([captain])`（关闭该 captain 的整棵成员树，适用于 halt/delete/archive），
+  目录读取使用 `listDescendants(rootSessionId)` 并只取 depth=1 的 child rows；provider
+  枚举不再可用，只能通过 `getProvider(name)` 校验配置的 provider 名。
+- **`maxDepth` 仍然故意不传**：`maxDepth` 是“本次创建”的绝对深度上限，队长深度为 0 时
+  传 `maxDepth: 0` 会**让每一次成员 spawn 都失败**（连成员本身都创建不出来），而且它不会
+  继承给成员自己的委派。深度约束由上述可见性 + 父链守卫承担。
+- **残余风险**：若父 composition 提供额外的、非委派形状的越权工具，插件无法按成员逐个
+  隐藏；这是 0.2.2 的 preset 组合模型，不是本插件能单方面修复的。完整契约见
+  [API-CONTRACTS.md](API-CONTRACTS.md) §1.4。
 
 ---
 
