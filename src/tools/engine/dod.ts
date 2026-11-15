@@ -14,7 +14,7 @@
  */
 
 import type { DodStatus, FactoryState } from '../../shared/types.js'
-import { getDodItem } from '../../domain/dod.js'
+import { dodItemsForPipeline, getDodItem } from '../../domain/dod.js'
 import { dodStatusOf } from '../../domain/gates.js'
 import { ROLE_FALLBACKS, canonicalRoleId, getRole } from '../../domain/roles.js'
 import { logLine } from '../context.js'
@@ -27,8 +27,11 @@ import type { DodItemRow, DodSummaryRow } from './plumbing.js'
  * security path. `DodState` (the persisted shape) has no `skipped` flag, so the
  * reason is re-derived from the item definition instead of being invented.
  */
-function dodItemSkipped(id: number, securityTriggered: boolean): boolean {
-  return !securityTriggered && getDodItem(id)?.securityOnly === true
+function dodItemSkipped(id: number, securityTriggered: boolean, pipeline?: string): boolean {
+  const item = pipeline === undefined
+    ? getDodItem(id)
+    : dodItemsForPipeline(pipeline).find((candidate) => candidate.id === id)
+  return !securityTriggered && item?.securityOnly === true
 }
 /**
  * Resolves one *persisted* DoD row to its verdict.
@@ -40,19 +43,21 @@ function dodItemSkipped(id: number, securityTriggered: boolean): boolean {
 export function dodStateStatus(
   item: { readonly id: number; readonly ok: boolean; readonly status?: DodStatus },
   securityTriggered: boolean,
+  pipeline?: string,
 ): DodStatus {
   return dodStatusOf({
     ok: item.ok,
     ...(item.status === undefined ? {} : { status: item.status }),
-    skipped: dodItemSkipped(item.id, securityTriggered),
+    skipped: dodItemSkipped(item.id, securityTriggered, pipeline),
   })
 }
 /** Roll-up over the persisted DoD states. */
 export function summarizeDodStates(
   items: readonly { readonly id: number; readonly ok: boolean; readonly status?: DodStatus }[],
   securityTriggered: boolean,
+  pipeline?: string,
 ): DodSummaryRow {
-  const verdicts = items.map((item) => dodStateStatus(item, securityTriggered))
+  const verdicts = items.map((item) => dodStateStatus(item, securityTriggered, pipeline))
   const count = (status: DodStatus) => verdicts.filter((verdict) => verdict === status).length
   const failed = count('failed')
   const pending = count('pending')
@@ -115,9 +120,10 @@ export function dodStateRows(
     readonly evidence?: string
   }[],
   securityTriggered: boolean,
+  pipeline?: string,
 ): DodItemRow[] {
   return items.map((item) => {
-    const status = dodStateStatus(item, securityTriggered)
+    const status = dodStateStatus(item, securityTriggered, pipeline)
     return {
       id: item.id,
       label: item.label,
@@ -149,6 +155,17 @@ const DOD_ITEM_BASE_ROLE: Readonly<Record<number, string>> = {
   7: 'devops', // per-stage commits + v1.0.0 tag
 }
 
+/** Owners of the design DoD profile (`ui_design` has no pytest/start.sh). */
+const DESIGN_DOD_ITEM_BASE_ROLE: Readonly<Record<number, string>> = {
+  1: 'pm',
+  2: 'ui_designer',
+  3: 'reviewer',
+  4: 'ui_designer',
+  5: 'qa',
+  6: 'tech_writer',
+  7: 'tech_writer',
+}
+
 /**
  * The role a failed DoD item is addressed to.
  *
@@ -161,8 +178,9 @@ const DOD_ITEM_BASE_ROLE: Readonly<Record<number, string>> = {
  * @param roster - the factory's current roster, used to apply the fallback ladder.
  * @returns the canonical role id that owns the fix.
  */
-export function dodLessonRoleFor(itemId: number, roster: readonly string[] = []): string {
-  const preferred = canonicalRoleId(DOD_ITEM_BASE_ROLE[itemId] ?? 'qa')
+export function dodLessonRoleFor(itemId: number, roster: readonly string[] = [], pipeline = 'fullstack'): string {
+  const base = pipeline === 'ui_design' ? DESIGN_DOD_ITEM_BASE_ROLE : DOD_ITEM_BASE_ROLE
+  const preferred = canonicalRoleId(base[itemId] ?? 'qa')
   const role = getRole(preferred) === undefined ? 'qa' : preferred
   if (roster.length === 0) return role
   const present = new Set(roster.map((member) => canonicalRoleId(member)))
@@ -234,7 +252,7 @@ export async function recordDodLessons(
   try {
     const report = await call.store.evolution.record(
       failures.map((item) => ({
-        role: dodLessonRoleFor(item.id, roster),
+        role: dodLessonRoleFor(item.id, roster, state.pipeline),
         stage: DOD_LESSON_STAGE,
         stageName: DOD_LESSON_STAGE_NAME,
         gateType: 'dod',

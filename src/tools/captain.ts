@@ -1000,8 +1000,9 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
       defineTool({
         name: 'factory_dod_check',
         description:
-          '跑 DoD 总验收（7 条机器校验：PRD↔用例映射 / pytest 实跑 / REVIEW APPROVED / SEC_PASS（安全路径）/ '
-          + 'start.sh --check / README 四标题 / git 逐阶段 commit 与 v1.0.0 tag），把结果写进 factory.json。'
+          '跑 DoD 总验收（7 条机器校验；代码流水线：PRD↔用例 / pytest / REVIEW / SEC_PASS / start.sh / '
+          + 'README / git；UI 设计流水线：设计需求 / UI_SPEC / DESIGN_REVIEW / HANDOFF / 可访问性 / '
+          + '设计 README / git），把结果写进 factory.json。'
           + '何时用：交付前必须跑；也能用来查看「还差哪几条」。缺证据一律算未达标，不接受文字自述。',
         parameters: {
           factoryId: FACTORY_ID,

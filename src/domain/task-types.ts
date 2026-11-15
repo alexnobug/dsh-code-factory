@@ -1,9 +1,9 @@
 /**
- * task-types.ts — the five routable task families.
+ * task-types.ts — the six routable task families.
  *
  * Port of the prototype's 任务类型 → 编制映射 (Kimi 骨架 `TASK_TYPES`, extended
- * to the five families this project promises): `web_fullstack`, `api_only`,
- * `data_pipeline`, `script_tool`, `ml_model`.
+ * to the six families this project promises): `web_fullstack`, `ui_design`,
+ * `api_only`, `data_pipeline`, `script_tool`, `ml_model`.
  *
  * `team` is the **default** roster in suggested join order. It is a starting
  * point, not a promise: `router.assembleTeam` adds the mandatory iron triangle
@@ -52,6 +52,28 @@ export const TASK_TYPES: readonly TaskTypeDef[] = [
     ],
     team: ['pm', 'ui_designer', 'sys_arch', 'db_arch', 'api_designer', 'security_eng', 'fe_dev', 'be_dev', 'reviewer', 'qa', 'devops'],
     pipeline: 'fullstack',
+  },
+  {
+    id: 'ui_design',
+    label: 'UI/UX 设计',
+    keywords: [
+      'ui设计',
+      'ui 设计',
+      'ux',
+      '交互设计',
+      '视觉设计',
+      '信息架构',
+      '线框图',
+      '原型设计',
+      '设计系统',
+      'design system',
+      '设计稿',
+      '界面设计',
+      '产品设计',
+      'figma',
+    ],
+    team: ['pm', 'ui_designer', 'fe_dev', 'reviewer', 'qa', 'tech_writer'],
+    pipeline: 'ui_design',
   },
   {
     id: 'api_only',
@@ -122,6 +144,7 @@ export const TASK_TYPE_IDS: readonly string[] = TASK_TYPES.map((def) => def.id)
 /** Every family id the project promises to route (schema for the self-check). */
 export const REQUIRED_TASK_TYPE_IDS: readonly string[] = [
   'web_fullstack',
+  'ui_design',
   'api_only',
   'data_pipeline',
   'script_tool',

@@ -37,8 +37,11 @@ import {
 /** Separator used inside `DodItemDef.expect` to list several required sections. */
 export const DOD_SECTION_SEPARATOR = '|'
 
-/** The four README sections DoD item 6 requires. */
+/** The four README sections DoD item 6 requires for code pipelines. */
 export const README_REQUIRED_SECTIONS: readonly string[] = ['简介', '安装', '启动', '接口一览']
+
+/** The four README sections the design DoD requires. */
+export const DESIGN_README_SECTIONS: readonly string[] = ['简介', '设计目标', '设计资产', '交接说明']
 
 /** Commands the runtime must run to answer DoD item 7. */
 export const DOD_GIT_COMMANDS: readonly string[] = ['git log --oneline', 'git tag --list']
@@ -113,6 +116,69 @@ export const DOD_ITEMS: readonly DodItemDef[] = [
 
 /** Number of DoD items the cockpit reports as `N/7`. */
 export const DOD_TOTAL = DOD_ITEMS.length
+
+/**
+ * Design-only DoD profile. A pure UI/UX factory has no pytest, start.sh or
+ * implementation commit to audit, so those machine checks are replaced by the
+ * design artifacts the `ui_design` pipeline actually produces. Both profiles
+ * deliberately keep seven items so the existing 7-item gate, status and
+ * delivery surfaces stay unchanged.
+ */
+export const DESIGN_DOD_ITEMS: readonly DodItemDef[] = [
+  {
+    id: 1,
+    label: 'PRD 含设计需求、目标用户、核心场景与验收标准',
+    kind: 'file',
+    artifact: 'PRD.md',
+    expect: ['背景与目标', '目标用户', '核心场景', '设计目标', '验收标准'].join(DOD_SECTION_SEPARATOR),
+  },
+  {
+    id: 2,
+    label: 'UI_SPEC 设计规范完整',
+    kind: 'file',
+    artifact: 'UI_SPEC.md',
+    expect: ['设计规范', '色彩与字体', '组件规范', '响应式规则'].join(DOD_SECTION_SEPARATOR),
+  },
+  {
+    id: 3,
+    label: '设计评审 APPROVED',
+    kind: 'keyword',
+    artifact: 'DESIGN_REVIEW.md',
+    expect: 'APPROVED',
+  },
+  {
+    id: 4,
+    label: 'HANDOFF 含设计决策、组件映射、交互说明与验收清单',
+    kind: 'file',
+    artifact: 'HANDOFF.md',
+    expect: ['设计决策', '组件映射', '交互说明', '验收清单'].join(DOD_SECTION_SEPARATOR),
+  },
+  {
+    id: 5,
+    label: 'ACCESSIBILITY 含对比度、键盘操作、屏幕阅读器与焦点顺序',
+    kind: 'file',
+    artifact: 'ACCESSIBILITY.md',
+    expect: ['对比度', '键盘操作', '屏幕阅读器', '焦点顺序'].join(DOD_SECTION_SEPARATOR),
+  },
+  {
+    id: 6,
+    label: 'README 含 简介/设计目标/设计资产/交接说明',
+    kind: 'file',
+    artifact: 'README.md',
+    expect: DESIGN_README_SECTIONS.join(DOD_SECTION_SEPARATOR),
+  },
+  {
+    id: 7,
+    label: `git 逐阶段 commit · 版本 tag ${DOD_RELEASE_TAG}`,
+    kind: 'git',
+    expect: DOD_RELEASE_TAG,
+  },
+]
+
+/** DoD items a pipeline must satisfy; code pipelines keep the original seven. */
+export function dodItemsForPipeline(pipeline: string): readonly DodItemDef[] {
+  return pipeline === 'ui_design' ? DESIGN_DOD_ITEMS : DOD_ITEMS
+}
 
 /* ---------------------------------------------------------------- types */
 
@@ -381,8 +447,17 @@ export interface DodValidation {
   readonly errors: readonly string[]
 }
 
-/** Parameter audit for the 7 items — catches an item that could never pass. */
-export function validateDodItems(defs: readonly DodItemDef[] = DOD_ITEMS): DodValidation {
+/**
+ * Parameter audit for the 7 items — catches an item that could never pass.
+ *
+ * The design-only profile deliberately has no `securityOnly` item (it has no
+ * runtime security path to skip), so callers may disable that one shape rule
+ * with `requireSecurityOnly: false`. Every other invariant still applies.
+ */
+export function validateDodItems(
+  defs: readonly DodItemDef[] = DOD_ITEMS,
+  options: { readonly requireSecurityOnly?: boolean } = {},
+): DodValidation {
   const errors: string[] = []
   const knownKinds: readonly DodKind[] = ['file', 'keyword', 'script', 'git', 'crossref']
   if (defs.length !== 7) errors.push(`DoD 条目应为 7 条，实际 ${defs.length} 条`)
@@ -423,7 +498,7 @@ export function validateDodItems(defs: readonly DodItemDef[] = DOD_ITEMS): DodVa
         break
     }
   }
-  if (!defs.some((def) => def.securityOnly)) {
+  if (options.requireSecurityOnly !== false && !defs.some((def) => def.securityOnly)) {
     errors.push('至少需要一条 securityOnly 条目，供未触发安全路径的工厂跳过')
   }
   return { ok: errors.length === 0, errors }

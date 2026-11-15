@@ -349,9 +349,10 @@ const fmt = (ms) => (ms === 0 ? 'n/a' : new Date(ms).toISOString())
 
 /* ------------------------------------------------------------ shared fixture */
 
-/** Briefs that the router classifies into each of the five families. */
+/** Briefs that the router classifies into each of the six families. */
 const FAMILY_BRIEFS = {
   web_fullstack: '开发一个企业官网，前端用 React 做网页',
+  ui_design: '做一套 UI/UX 设计，包含用户研究、信息架构与交互设计稿',
   api_only: '提供 REST API 接口的后端服务，微服务架构',
   data_pipeline: '写一个爬虫做数据清洗的 ETL 数据采集管道',
   ml_model: '训练一个机器学习深度学习模型',
@@ -660,14 +661,14 @@ check('A8 trim order: perf > po > tech_writer first, last *_dev never', () => {
 
 section('B pipeline integrity')
 
-check('B1 all five templates self-audit clean', () => {
+check('B1 all six templates self-audit clean', () => {
   const audit = D.validateAllPipelines()
   assert.deepEqual(audit.errors, [], 'validateAllPipelines reported errors')
   assert.equal(audit.ok, true)
-  // M17 — `>= 5` would have stayed green with four templates deleted. 5 is the
-  // documented contract: both READMEs and the spec header say "5 pipelines", and
+  // M17 — `>= 5` would have stayed green with four templates deleted. 6 is the
+  // documented contract: both READMEs and the spec header say "6 pipelines", and
   // check-docs locks all three occurrences against lib/domain/pipeline.js.
-  assert.equal(D.PIPELINE_IDS.length, 5, `the registry holds ${D.PIPELINE_IDS.length} pipelines; the docs declare 5`)
+  assert.equal(D.PIPELINE_IDS.length, 6, `the registry holds ${D.PIPELINE_IDS.length} pipelines; the docs declare 6`)
   for (const id of D.PIPELINE_IDS) {
     assert.equal(audit.byPipeline[id]?.ok, true, `${id} is not ok`)
     assert.equal(D.hasPipeline(id), true)
@@ -698,7 +699,7 @@ check('B3 stage ids unique, every stage staffed, every stage has a positive maxR
       assert.equal(stage.maxRounds > 0, true, `${id}/${stage.id}: maxRounds must be positive`)
       assert.equal(stage.roles.length >= 1, true, `${id}/${stage.id}: no role can work this stage`)
       for (const role of stage.roles) {
-        assert.equal(D.isCanonicalRoleId(role), true, `${id}/${stage.id}: unregistered role ${role}`)
+        assert.equal(D.isRoleId(role), true, `${id}/${stage.id}: unregistered role ${role}`)
         assert.equal(role !== D.ROUTER_ROLE_ID, true, `${id}/${stage.id}: the router is not a member`)
       }
       assert.equal(typeof stage.name === 'string' && stage.name.length > 0, true, `${id}/${stage.id}: no name`)
@@ -1065,6 +1066,26 @@ check('D1 the seven DoD items are defined and self-audit clean', () => {
     assert.equal(D.getDodItem(item.id).artifact !== undefined || item.kind === 'git', true, `item ${item.id}: no artifact`)
   }
   assert.equal(D.DOD_ITEMS.filter((item) => item.securityOnly === true).length, 1)
+})
+
+check('D6 the design-only DoD profile has seven non-script items and is selected only for ui_design', () => {
+  const items = D.DESIGN_DOD_ITEMS
+  const validation = D.validateDodItems(items, { requireSecurityOnly: false })
+  assert.deepEqual(validation.errors, [], 'design DoD self-audit reported errors')
+  assert.equal(items.length, 7, `design DoD holds ${items.length} items; the gate contract is 7`)
+  assert.deepEqual(items.map((item) => item.id), [1, 2, 3, 4, 5, 6, 7])
+  assert.equal(items.some((item) => item.kind === 'script'), false, 'a pure design factory cannot run code scripts')
+  assert.deepEqual(
+    items.filter((item) => item.kind === 'file').map((item) => item.artifact),
+    ['PRD.md', 'UI_SPEC.md', 'HANDOFF.md', 'ACCESSIBILITY.md', 'README.md'],
+  )
+  assert.equal(D.dodItemsForPipeline('ui_design'), items)
+  assert.equal(D.dodItemsForPipeline('fullstack'), D.DOD_ITEMS)
+  // Item 4 is securityOnly in the code profile, but HANDOFF in the design
+  // profile. Without the profile-aware lookup it would be silently skipped.
+  const audit = D.evaluateDod({}, items)
+  assert.equal(audit.results.find((item) => item.id === 4)?.skipped, false)
+  assert.equal(audit.results.find((item) => item.id === 4)?.needsExecution, true)
 })
 
 check('D2 with no evidence the audit invents nothing (only the skipped item passes)', () => {
@@ -3772,9 +3793,9 @@ check('I6 breadth: every stage of every template parks with consistent decisions
   }
   // M17 — `>= 40` would have stayed green if a template lost three stages. The
   // sweep visits every stage of every template, so `checked` IS the repo's stage
-  // total: both READMEs and the spec header document "43 stages", and check-docs
+  // total: both READMEs and the spec header document "50 stages", and check-docs
   // locks all three occurrences against lib/domain/pipeline.js.
-  assert.equal(checked, 43, `swept ${checked} parked stage plans; the five templates declare 43 stages`)
+  assert.equal(checked, 50, `swept ${checked} parked stage plans; the six templates declare 50 stages`)
   line(`  swept ${checked} parked stage plans across ${D.PIPELINE_IDS.length} templates`)
 })
 

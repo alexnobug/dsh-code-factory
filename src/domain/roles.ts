@@ -128,7 +128,7 @@ export const ROLES: readonly RoleDef[] = [
     tier: 'reasoner',
     color: '#e879f9',
     duties: '视觉体系 · 交互流程 · 行业与用户研究 · 配色与设计令牌 · 高保真与设计验收。只产出设计文档。',
-    outputs: ['UI_SPEC.md'],
+    outputs: ['UI_RESEARCH.md', 'IA_SPEC.md', 'WIREFRAMES.md', 'UI_SPEC.md', 'HANDOFF.md'],
     ironRules: [
       '只输出设计文档，不写实现代码',
       'UI_SPEC 必须按《设计负责人手册》的 7 段结构输出（视觉方向与行业依据 / 设计令牌 / 页面清单与信息架构 / 交互流程与全状态 / 组件规范 / 响应式与可访问性 / 设计自评表），缺段视为不合格',
@@ -227,7 +227,7 @@ export const ROLES: readonly RoleDef[] = [
     tier: 'reasoner',
     color: '#fb923c',
     duties: '逐文件 Review · 阻塞级/建议级分级 · 结论只输出 APPROVED / REJECTED。',
-    outputs: ['REVIEW.md'],
+    outputs: ['REVIEW.md', 'DESIGN_REVIEW.md'],
     ironRules: [
       '每条问题必须注明 文件:行号 与级别（阻塞级 / 建议级）',
       '只打回不修代码，修复由原责任人自己做',
@@ -304,9 +304,9 @@ export const EXTRA_ROLES: readonly RoleDef[] = [
     tier: 'chat',
     color: '#7dd3fc',
     duties: 'README · API 文档 · 交付说明。档案面与 devops 重叠，二者不并行。',
-    outputs: ['README.md', 'docs/'],
+    outputs: ['README.md', 'docs/', 'HANDOFF.md', 'ACCESSIBILITY.md'],
     ironRules: [
-      'README 必含「简介 / 安装 / 启动 / 接口一览」四个 Markdown 标题',
+      '代码流水线 README 必含「简介 / 安装 / 启动 / 接口一览」四个 Markdown 标题；设计流水线 README 按「简介 / 设计目标 / 设计资产 / 交接说明」',
       '文档必须与已冻结契约一致，禁止臆造不存在的接口',
     ],
   }),

@@ -334,8 +334,8 @@ export async function readFactoryStatus(call: ToolCallContext, input: StatusFact
   }
 
   const dispatchable = selectDispatchStage(state)
-  const dodRow = state.dod.length === 0 ? undefined : summarizeDodStates(state.dod, state.securityTriggered)
-  const dodItemRows = state.dod.length === 0 ? undefined : dodStateRows(state.dod, state.securityTriggered)
+  const dodRow = state.dod.length === 0 ? undefined : summarizeDodStates(state.dod, state.securityTriggered, state.pipeline)
+  const dodItemRows = state.dod.length === 0 ? undefined : dodStateRows(state.dod, state.securityTriggered, state.pipeline)
 
   // Read-only executor audit: it only projects the durable record plus the liveness
   // probe (see `explainStaleMembers`), and it is computed before `nextAction` so the

@@ -1,5 +1,5 @@
 /**
- * pipeline.ts — the five pipeline templates.
+ * pipeline.ts — the six pipeline templates.
  *
  * Order is data, not control flow: the engine walks `role → gate → failGoto`
  * and may never skip a stage. All five templates are complete — the skeleton's
@@ -51,6 +51,12 @@ import { ROLE_FALLBACKS, canonicalRoleId, isRoleId } from './roles.js'
 export const ARTIFACTS = {
   prd: 'PRD.md',
   uiSpec: 'UI_SPEC.md',
+  uiResearch: 'UI_RESEARCH.md',
+  iaSpec: 'IA_SPEC.md',
+  wireframes: 'WIREFRAMES.md',
+  designReview: 'DESIGN_REVIEW.md',
+  handoff: 'HANDOFF.md',
+  accessibility: 'ACCESSIBILITY.md',
   architecture: 'ARCHITECTURE.md',
   dbDesign: 'DB_DESIGN.md',
   apiContract: 'API_CONTRACT.md',
@@ -94,7 +100,7 @@ export const PROTOTYPE_STAGE_ORDER: readonly string[] = [
 ]
 
 /** All template ids; the router only ever returns one of these. */
-export const PIPELINE_IDS: readonly PipelineId[] = ['fullstack', 'api', 'data', 'lightweight', 'ml']
+export const PIPELINE_IDS: readonly PipelineId[] = ['fullstack', 'ui_design', 'api', 'data', 'lightweight', 'ml']
 
 /* --------------------------------------------------------- gate builders */
 
@@ -153,7 +159,7 @@ function stage(spec: StageSpec): StageDef {
 /* ------------------------------------------------------------ templates */
 
 /**
- * All five templates. `fullstack` is the prototype pipeline; the other four are
+ * All six templates. `fullstack` is the prototype pipeline; the other five are
  * the same discipline with the specialist stages they actually need.
  */
 export const PIPELINES: Pipelines = {
@@ -239,6 +245,65 @@ export const PIPELINES: Pipelines = {
       roles: ['devops'],
       maxRounds: 2,
       gate: dodGate(ARTIFACTS.readme, README_REQUIRED_SECTIONS),
+    }),
+  ],
+
+  /**
+   * Design-only delivery flow: no implementation, build, or test command.
+   * Its seven-stage DoD profile is selected by `dodItemsForPipeline('ui_design')`.
+   */
+  ui_design: [
+    stage({
+      id: 'requirement',
+      name: '设计需求分析',
+      roles: ['pm'],
+      humanApproval: true,
+      maxRounds: 2,
+      gate: checklist(ARTIFACTS.prd, ['背景与目标', '目标用户', '核心场景', '设计目标', '验收标准']),
+    }),
+    stage({
+      id: 'research',
+      name: '用户与竞品研究',
+      roles: ['ui_designer'],
+      maxRounds: 2,
+      gate: checklist(ARTIFACTS.uiResearch, ['用户画像', '场景分析', '竞品对比', '设计机会']),
+    }),
+    stage({
+      id: 'information_architecture',
+      name: '信息架构与流程',
+      roles: ['ui_designer'],
+      maxRounds: 2,
+      gate: checklist(ARTIFACTS.iaSpec, ['站点地图', '页面清单', '用户流程', '导航结构']),
+    }),
+    stage({
+      id: 'wireframe',
+      name: '线框与交互',
+      roles: ['ui_designer'],
+      maxRounds: 2,
+      gate: checklist(ARTIFACTS.wireframes, ['页面布局', '组件清单', '交互状态', '异常状态']),
+    }),
+    stage({
+      id: 'visual',
+      name: '视觉设计',
+      roles: ['ui_designer'],
+      maxRounds: 3,
+      gate: checklist(ARTIFACTS.uiSpec, ['设计规范', '色彩与字体', '组件规范', '响应式规则']),
+    }),
+    stage({
+      id: 'design_review',
+      name: '设计评审',
+      roles: ['reviewer'],
+      humanApproval: true,
+      failGoto: 'visual',
+      maxRounds: 3,
+      gate: keyword(ARTIFACTS.designReview, CONCLUSIONS.reviewPass, CONCLUSIONS.reviewFail),
+    }),
+    stage({
+      id: 'handoff',
+      name: '设计交付与可访问性',
+      roles: ['ui_designer', 'tech_writer', 'qa'],
+      maxRounds: 2,
+      gate: dodGate(),
     }),
   ],
 

@@ -319,7 +319,7 @@ export async function deliverFactory(call: ToolCallContext, input: DeliverFactor
       alreadyDelivered: true,
       phase: state.phase,
       deliveryPath: state.deliveryPath ?? deliveryPath,
-      dodPassed: state.dod.filter((item) => dodStateStatus(item, state.securityTriggered) === 'passed').length,
+      dodPassed: state.dod.filter((item) => dodStateStatus(item, state.securityTriggered, state.pipeline) === 'passed').length,
       dodTotal: state.dod.length,
       blocked: [],
       stagesPassed: true,

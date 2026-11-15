@@ -141,7 +141,7 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
   const selected = requestedStage === undefined ? selectDispatchStage(head) : undefined
   const stageIdResolved = requestedStage ?? selected?.rec.id
   if (stageIdResolved === undefined) {
-    const dod = head.dod.length === 0 ? undefined : summarizeDodStates(head.dod, head.securityTriggered)
+    const dod = head.dod.length === 0 ? undefined : summarizeDodStates(head.dod, head.securityTriggered, head.pipeline)
     return {
       summary: `工厂 ${factoryId} 的流水线所有阶段都已 passed —— 没有可裁决的门禁。下一步是 factory_dod_check（DoD 七条）后 factory_deliver。`,
       factoryId,

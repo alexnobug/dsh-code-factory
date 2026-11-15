@@ -42,6 +42,16 @@
 - `engines.node` 提升为 `>=24.9.0`；`peerDependencies` / devDependencies 升到
   `^0.2.2-rc.3`，`compatibility.json` 目标同步为 `0.2.2-rc.3`。
 
+### 新增 / Added
+
+- 新增第 6 套任务类型与流水线 **`ui_design`**：设计需求 → 用户/竞品研究 → 信息架构 →
+  线框交互 → 视觉设计 → 设计评审 → 设计交付与可访问性，共 7 阶段。
+- 新增设计版 DoD（`DESIGN_DOD_ITEMS`）：PRD / UI_SPEC / DESIGN_REVIEW / HANDOFF /
+  ACCESSIBILITY / 设计 README / git tag；纯设计工厂不再被 pytest、start.sh 等代码门禁卡住。
+- 角色白名单补充设计工件：`ui_designer` 的研究、IA、线框、HANDOFF，评审员的
+  `DESIGN_REVIEW.md`，以及 `tech_writer` 的 HANDOFF / ACCESSIBILITY。
+- 文档、路由样例、流水线/阶段计数（6 套 / 50 阶段）与验证脚本同步更新。
+
 ## [0.2.2] — 2026-10-18
 
 适配宿主 DSH `0.2.1-rc.2`：durable-child API 改了名，另有两处「只在文档里成立」的

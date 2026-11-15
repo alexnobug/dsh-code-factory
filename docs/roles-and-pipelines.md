@@ -6,7 +6,7 @@
 > 差异逐条记录在第 7 节。
 >
 > 自检口径（`src/domain` 的实际计数，见本文件末尾第 8 节）：规范岗位 **12** 个、附加岗位 3 个、
-> 原型 id 映射 **12** 条、其它可接受写法 39 条、流水线模板 **5** 套（阶段数 10 / 10 / 8 / 7 / 8）、
+> 原型 id 映射 **12** 条、其它可接受写法 39 条、流水线模板 **6** 套（阶段数 10 / 10 / 8 / 7 / 8）、
 > 任务类型 **5** 族、DoD **7** 条；`validateRoleRegistry` / `validateTaskTypes` /
 > `validateAllPipelines` / `validateDodItems` 全部 `ok: true` 且零告警。
 
@@ -20,14 +20,14 @@
 |---|---|---|---|---|---|---|---|---|
 | 1 | `router` | 调度官 | ROUTER | chat | `#22d3ee` | 任务分类 · 动态组队 · 流程模板加载。这是队长的调度帽，不产生工件。 | —（不写工件） | 3 |
 | 2 | `pm` | 产品经理 | PM | chat | `#60a5fa` | 需求澄清 · PRD 撰写 · 验收标准（Given/When/Then）。不做技术选型、不写代码。 | `PRD.md` | 3 |
-| 3 | `ui_designer` | UI/UX 设计负责人 | UI | reasoner | `#e879f9` | 视觉体系 · 交互流程 · 行业与用户研究 · 配色与设计令牌 · 高保真与设计验收。只产出设计文档。 | `UI_SPEC.md` | 7 |
+| 3 | `ui_designer` | UI/UX 设计负责人 | UI | reasoner | `#e879f9` | 视觉体系 · 交互流程 · 行业与用户研究 · 配色与设计令牌 · 高保真与设计验收。只产出设计文档。 | `UI_RESEARCH.md`、`IA_SPEC.md`、`WIREFRAMES.md`、`UI_SPEC.md`、`HANDOFF.md` | 7 |
 | 4 | `sys_arch` | 系统架构师 | ARCH | reasoner | `#a78bfa` | 技术选型 · 模块划分 · 架构设计。只在 PRD 与设计文档之上工作。 | `ARCHITECTURE.md` | 2 |
 | 5 | `db_arch` | 数据库架构师 | DBA | reasoner | `#818cf8` | ER 设计 · 索引策略 · 迁移脚本。migration 必须真实执行验证。 | `DB_DESIGN.md`、`migrations/` | 2 |
 | 6 | `api_designer` | API设计师 | API | chat | `#38bdf8` | 接口契约 · 字段级 Schema · 错误码。契约冻结后任何变更需走变更上报。 | `API_CONTRACT.md` | 2 |
 | 7 | `security_eng` | 安全工程师 | SEC | reasoner | `#fbbf24` | 威胁建模 · 代码安全审计 · 持有一票否决权。只打回，不改代码。 | `THREAT_MODEL.md`、`SECURITY_AUDIT.md` | 3 |
 | 8 | `fe_dev` | 前端工程师 | FE | reasoner | `#34d399` | 页面组件实现 · 按 UI 稿与 API 契约开发 · 构建自检。 | `src/frontend/` | 3 |
 | 9 | `be_dev` | 后端工程师 | BE | reasoner | `#2dd4bf` | 业务逻辑 · 接口实现 · 冒烟验证。按契约与数据库设计实现。 | `src/backend/` | 3 |
-| 10 | `reviewer` | 代码评审员 | CR | reasoner | `#fb923c` | 逐文件 Review · 阻塞级/建议级分级 · 结论只输出 APPROVED / REJECTED。 | `REVIEW.md` | 3 |
+| 10 | `reviewer` | 代码评审员 | CR | reasoner | `#fb923c` | 逐文件 Review · 阻塞级/建议级分级 · 结论只输出 APPROVED / REJECTED。 | `REVIEW.md`、`DESIGN_REVIEW.md` | 3 |
 | 11 | `qa` | 测试工程师 | QA | reasoner | `#f87171` | 用例设计 · 测试实测 · Bug 按 P0/P1/P2 分级 · 验收标准逐条映射。 | `tests/`、`TEST_REPORT.md` | 3 |
 | 12 | `devops` | DevOps | OPS | chat | `#94a3b8` | 构建打包 · 启动脚本 · README/DELIVERY · 版本 tag。只在测试通过后工作。 | `Dockerfile`、`start.sh`、`DELIVERY.md`、`README.md`、`docs/` | 3 |
 
@@ -51,7 +51,7 @@
 |---|---|---|---|---|---|---|---|
 | `perf` | 性能工程师 | PERF | reasoner | `#a3e635` | 压测 · 性能剖析 · 容量评估。只出报告与补丁建议。 | `PERF_REPORT.md` | 2 |
 | `po` | 产品负责人 | PO | chat | `#f0abfc` | 范围裁剪 · 优先级排序 · 商业价值判断。 | `BACKLOG.md` | 2 |
-| `tech_writer` | 技术文档工程师 | DOC | chat | `#7dd3fc` | README · API 文档 · 交付说明。档案面与 devops 重叠，二者不并行。 | `README.md`、`docs/` | 2 |
+| `tech_writer` | 技术文档工程师 | DOC | chat | `#7dd3fc` | README · API 文档 · 交付说明。档案面与 devops 重叠，二者不并行。 | `README.md`、`docs/`、`HANDOFF.md`、`ACCESSIBILITY.md` | 2 |
 
 ### 1.2 前端细分岗位（`SPECIALIST_ROLES`，自动指派，不在规范 12 个之内）
 
@@ -118,7 +118,7 @@
 
 ---
 
-## 3. 任务类型 → 流水线映射（5 族）
+## 3. 任务类型 → 流水线映射（6 族）
 
 路由打分 = 命中的关键词个数；并列时取注册表里靠前的一族；一个都没命中则回退到
 **注册表最后一项** `script_tool`（最省流水线）。
@@ -126,6 +126,7 @@
 | 任务类型 | 名称 | 关键词 | 默认编制（建议入队顺序） | 流水线 |
 |---|---|---|---|---|
 | `web_fullstack` | Web 全栈应用 | 网站 / 网页 / web / 前端 / 页面 / 小程序 / 后台管理 / 管理后台 / 全栈 / fullstack / 电商 / 商城 / dashboard / 控制台 | `pm`、`ui_designer`、`sys_arch`、`db_arch`、`api_designer`、`security_eng`、`fe_dev`、`be_dev`、`reviewer`、`qa`、`devops`（11） | `fullstack` |
+| `ui_design` | UI/UX 设计 | ui设计 / ui 设计 / ux / 交互设计 / 视觉设计 / 信息架构 / 线框图 / 原型设计 / 设计系统 / design system / 设计稿 / 界面设计 / 产品设计 / figma | `pm`、`ui_designer`、`fe_dev`、`reviewer`、`qa`、`tech_writer`（6） | `ui_design` |
 | `api_only` | 后端 API 服务 | api / 接口 / 后端服务 / 微服务 / restful / 服务端 / 后端 / endpoint / sdk | `pm`、`sys_arch`、`api_designer`、`db_arch`、`security_eng`、`be_dev`、`reviewer`、`qa`、`devops`（9） | `api` |
 | `data_pipeline` | 数据管道 | 爬虫 / etl / 数据清洗 / 数据采集 / 数据处理 / 数据管道 / 数据同步 / 数据仓库 / 报表 / 数据源 / 批量导入 | `pm`、`sys_arch`、`db_arch`、`be_dev`、`reviewer`、`qa`、`devops`（7） | `data` |
 | `ml_model` | 机器学习模型 | 模型 / 训练 / 机器学习 / 深度学习 / 神经网络 / 推荐算法 / 预测 / 微调 / llm / 推理服务 / embedding / rag / 特征工程 | `pm`、`sys_arch`、`be_dev`、`reviewer`、`qa`、`devops`（6） | `ml` |
@@ -253,7 +254,7 @@
 
 ---
 
-## 5. 流水线模板（5 套）
+## 5. 流水线模板（6 套）
 
 图例：`并行` = 多角色同时开工；`审批` = 需要人类确认（`humanApproval`）；`R n` = `maxRounds`；
 虚线 = `failGoto` 打回（只能回退，不能前进）。**阶段顺序不可跳**：`validatePipeline` 会拒绝
@@ -406,7 +407,41 @@ flowchart LR
 `design` 单角色 `sys_arch`，要求 `ARCHITECTURE.md` 含 数据流 / 特征工程 / 训练与推理架构；
 `implement` = `python -m compileall -q src`；`test` 阶段名为"评估验证"。
 
-### 5.6 五套模板共用的门禁词汇（`src/domain/pipeline.ts` 常量）
+### 5.6 `ui_design` —— UI/UX 设计（7 阶段，纯设计交付）
+
+| # | stage id | 名称 | 参与角色 | 并行 | 人工审批 | 门禁类型 | maxRounds | failGoto |
+|---|---|---|---|---|---|---|---|---|
+| 1 | `requirement` | 设计需求分析 | `pm` | — | ✅ | checklist | 2 | — |
+| 2 | `research` | 用户与竞品研究 | `ui_designer` | — | — | checklist | 2 | — |
+| 3 | `information_architecture` | 信息架构与流程 | `ui_designer` | — | — | checklist | 2 | — |
+| 4 | `wireframe` | 线框与交互 | `ui_designer` | — | — | checklist | 2 | — |
+| 5 | `visual` | 视觉设计 | `ui_designer` | — | — | checklist | 3 | — |
+| 6 | `design_review` | 设计评审 | `reviewer` | — | ✅ | keyword | 3 | `visual` |
+| 7 | `handoff` | 设计交付与可访问性 | `ui_designer`、`tech_writer`、`qa` | ✅ | — | dod | 2 | — |
+
+```mermaid
+flowchart LR
+  R[requirement<br/>审批] --> RS[research] --> IA[information_architecture] --> WF[wireframe] --> V[visual]
+  V --> DR[design_review<br/>审批] --> H[handoff<br/>设计 DoD]
+  DR -. 打回 .-> V
+```
+
+门禁细则：
+
+| 阶段 | 门禁要求 |
+|---|---|
+| `requirement` | `PRD.md` 含 背景与目标、目标用户、核心场景、设计目标、验收标准 |
+| `research` | `UI_RESEARCH.md` 含 用户画像、场景分析、竞品对比、设计机会 |
+| `information_architecture` | `IA_SPEC.md` 含 站点地图、页面清单、用户流程、导航结构 |
+| `wireframe` | `WIREFRAMES.md` 含 页面布局、组件清单、交互状态、异常状态 |
+| `visual` | `UI_SPEC.md` 含 设计规范、色彩与字体、组件规范、响应式规则 |
+| `design_review` | `DESIGN_REVIEW.md` 最后结论为 `结论: APPROVED`；`结论: REJECTED` 打回 `visual` |
+| `handoff` | 设计版 DoD 7 条：PRD / UI_SPEC / DESIGN_REVIEW / HANDOFF / ACCESSIBILITY / 设计 README / git tag |
+
+> 纯设计流水线**不运行 pytest、start.sh 或构建命令**。`dodItemsForPipeline('ui_design')` 会选择
+> `DESIGN_DOD_ITEMS`，共 7 条，保持 DoD 门禁、状态面板与交付工具的 7 条契约不变。
+
+### 5.7 六套模板共用的门禁词汇（`src/domain/pipeline.ts` 常量）
 
 | 常量 | 值 | 用途 |
 |---|---|---|
@@ -415,12 +450,12 @@ flowchart LR
 | `CONCLUSIONS.reviewPass` / `reviewFail` | `结论: APPROVED` / `结论: REJECTED` | `review` 门禁 |
 | `CONCLUSIONS.secPass` / `secFail` | `结论: SEC_PASS` / `结论: SEC_FAIL` | `sec_audit` 门禁 |
 | `CONCLUSIONS.testPass` / `testFail` | `结论: PASS` / `结论: FAIL` | `test` 门禁 |
-| `ARTIFACTS.*` | `PRD.md`、`UI_SPEC.md`、`ARCHITECTURE.md`、`DB_DESIGN.md`、`API_CONTRACT.md`、`THREAT_MODEL.md`、`SECURITY_AUDIT.md`、`REVIEW.md`、`TEST_REPORT.md`、`README.md`、`DELIVERY.md`、`start.sh` | 全部工件路径的唯一出处 |
+| `ARTIFACTS.*` | `PRD.md`、`UI_SPEC.md`、`UI_RESEARCH.md`、`IA_SPEC.md`、`WIREFRAMES.md`、`DESIGN_REVIEW.md`、`HANDOFF.md`、`ACCESSIBILITY.md`、`ARCHITECTURE.md`、`DB_DESIGN.md`、`API_CONTRACT.md`、`THREAT_MODEL.md`、`SECURITY_AUDIT.md`、`REVIEW.md`、`TEST_REPORT.md`、`README.md`、`DELIVERY.md`、`start.sh` | 全部工件路径的唯一出处 |
 
 ⚠️ **门禁命令只能来自这些模板**。`gates.ts` 的 `isSafeGateCommand()` 会拒绝带 `;`、`&&`、`|`、
 重定向、命令替换或破坏性动词（`rm -rf` 等）的命令；模型**无权**指定要执行的命令。
 
-### 5.7 门禁类型语义（`src/domain/gates.ts`）
+### 5.8 门禁类型语义（`src/domain/gates.ts`）
 
 | 类型 | 判定方式 | 谁来执行 |
 |---|---|---|
@@ -437,7 +472,8 @@ flowchart LR
 
 ## 6. DoD 七条（`src/domain/dod.ts`）
 
-`document` 阶段的门禁即这 7 条；`factory_dod_check`（M5 落地）走同一套纯校验器。
+代码流水线的 `document` 阶段、设计流水线的 `handoff` 阶段都用 7 条 DoD 门禁；
+`factory_dod_check` / `factory_deliver` 按当前工厂的 `pipeline` 选择对应 profile。
 
 | # | 条目 | 校验类型 | 工件 | 判据 | 安全路径专属 |
 |---|---|---|---|---|---|
@@ -448,6 +484,18 @@ flowchart LR
 | 5 | `start.sh --check` 退出码 0 | `script` | `start.sh` | `bash start.sh --check` 退出码 0 | — |
 | 6 | README 含 简介/安装/启动/接口一览 | `file` | `README.md` | 文件存在，且 4 个标题都在 | — |
 | 7 | git 逐阶段 commit · 版本 tag v1.0.0 | `git` | — | 存在 tag `v1.0.0`，且 commit 数 ≥ 阶段数（逐阶段提交） | — |
+
+### 6.1 UI 设计流水线的设计版 DoD（`DESIGN_DOD_ITEMS`）
+
+| # | 条目 | 校验类型 | 工件 | 判据 |
+|---|---|---|---|---|
+| 1 | PRD 含设计需求、目标用户、核心场景与验收标准 | `file` | `PRD.md` | 5 个标题都在 |
+| 2 | UI_SPEC 设计规范完整 | `file` | `UI_SPEC.md` | 设计规范 / 色彩与字体 / 组件规范 / 响应式规则 |
+| 3 | 设计评审 APPROVED | `keyword` | `DESIGN_REVIEW.md` | 最后结论命中 `APPROVED` |
+| 4 | HANDOFF 含设计决策、组件映射、交互说明与验收清单 | `file` | `HANDOFF.md` | 4 个标题都在 |
+| 5 | ACCESSIBILITY 可访问性检查 | `file` | `ACCESSIBILITY.md` | 对比度 / 键盘操作 / 屏幕阅读器 / 焦点顺序 |
+| 6 | README 含 简介/设计目标/设计资产/交接说明 | `file` | `README.md` | 4 个设计标题都在 |
+| 7 | git 逐阶段 commit · 版本 tag v1.0.0 | `git` | — | 存在 tag，且 commit 数 ≥ 阶段数 |
 
 `evaluateDod({ readFile, executed, git, securityTriggered, minCommits })` 是纯函数：缺读取器 /
 缺命令结果 / 缺 git 事实时返回 `needsExecution`，`summary.ok` 只在"零失败且零待执行"时为真。
@@ -465,7 +513,7 @@ flowchart LR
 | 3 | 原型 10 阶段到 `deliver` 结束 | 增加了第 10 阶段 `document`（`devops`，`dod` 门禁 + README 4 标题锚点） | 原型把 README/交付文档挂在 DoD 第 6 条上却没人在流水线里负责它；补一个阶段让 DoD 有执行者 |
 | 4 | `threat` 门禁 = keyword（"威胁建模完成"） | `checklist`：`THREAT_MODEL.md` 含 STRIDE / 威胁清单 / 缓解措施 | 自由文本结论词无法机器校验；章节清单是同类语义里可离线判定的最强形式 |
 | 5 | `contract` 门禁 = `schema_check（字段级）` | `checklist`：`API_CONTRACT.md` 含 接口清单 / 字段级 Schema / 错误码 | 五类门禁（checklist/keyword/script/composite/dod）里没有 `schema_check`；字段级要求转化为章节清单 + 人工审批冻结 |
-| 6 | 原型任务类型只有 4 族（无 `ml_model`） | 补齐 5 族（Kimi 骨架的 4 族 + `ml_model` + `ml` 模板） | 任务书要求 5 套模板全部实现；`ml_model` 若不注册就会错误路由到 `script_tool` |
+| 6 | 原型任务类型只有 4 族（无 `ml_model`） | 补齐 6 族（Kimi 骨架的 4 族 + `ui_design` + `ml_model`） | 任务书要求模板全部实现；`ui_design` / `ml_model` 若不注册就会错误路由到 `script_tool` |
 | 7 | 原型"11 人编制"，未定义上限与裁剪序 | 上限默认 8，裁剪序 `perf > po > tech_writer > …`，铁三角与安全岗不可裁 | 任务书硬性要求；配合第 4.4 节替补阶梯保证阶段不会因此无人 |
 | 8 | 原型阶段表没有 `maxRounds` 具体值（只有"打回 R 轮"图例） | `requirement`/`design`/`contract`/`document`/`deliver` = 2，`threat` = 1，`implement`/`review`/`test` = 3，`sec_audit` = 2~3 | 门禁失败容忍度必须落到数字上才能"超限升级人工"；返工成本高的阶段给 3 轮，纯校验阶段给 1–2 轮 |
 | 9 | Kimi 骨架有 `tech_writer` 负责 README | README/DELIVERY 归 `devops`（规范 12 岗之一）；`tech_writer` 降为附加岗位（会被优先裁剪） | 规范 12 岗里没有 `tech_writer`；文档职责必须由**一定在编**的角色承担，否则 cap=8 时文档阶段无人 |
@@ -500,8 +548,8 @@ node scripts/check-docs.mjs
 - `DOD_ITEMS.length === 7`，其中恰好 1 条 `securityOnly`。
 
 > 上面的不变量**已经进了仓库里的离线验证**：`node scripts/verify.mjs`（等价于 `pnpm verify`）以
-> 编译产物 `lib/domain` + `lib/store` + `lib/runtime` 为被测对象，跑 103 项检查 —— A 区路由组队、B 区流水线完整性
+> 编译产物 `lib/domain` + `lib/store` + `lib/runtime` 为被测对象，跑 104 项检查 —— A 区路由组队、B 区流水线完整性
 > （`failGoto` 回退、角色已注册、每阶段 `maxRounds`、门禁参数、阶段 staffing）、C 区门禁判定、
 > D 区 DoD 七条、E 区 store 往返、F 区锁解除与串行化、G 区 harness 自检、H 区 stranded attempt 恢复
-> 与执行者三态判据、I 区 planner 决策一致性（含随包发布的假宿主模型）。本次实测 **103/103 绿、exit 0**；
+> 与执行者三态判据、I 区 planner 决策一致性（含随包发布的假宿主模型）。本次实测 **104/104 绿、exit 0**；
 > 本文档的表格一致性由仓库里的 `node scripts/check-docs.mjs` 核对（逐字段比对 + 所有文档数字对照工具实测）。

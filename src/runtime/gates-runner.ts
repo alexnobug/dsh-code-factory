@@ -44,7 +44,7 @@ import type {
 import type { ArtifactReader, GateEvaluation } from '../domain/gates.js'
 import { evaluateGate, gateCommandSignature, isSafeArtifactPath, isSafeGateCommand } from '../domain/gates.js'
 import type { DodAudit, DodEvalResult, DodExecuted, DodGitFacts } from '../domain/dod.js'
-import { DOD_GIT_COMMANDS, DOD_ITEMS, evaluateDod } from '../domain/dod.js'
+import { DOD_GIT_COMMANDS, dodItemsForPipeline, evaluateDod } from '../domain/dod.js'
 import { getPipeline, PIPELINE_IDS } from '../domain/pipeline.js'
 import type { CommandOutcome, CommandRunner, CommandRunnerKind } from './commands.js'
 import {
@@ -65,7 +65,7 @@ import {
 export function collectTemplateCommands(pipeline: PipelineId): ReadonlySet<string> {
   const commands = new Set<string>()
   for (const stage of getPipeline(pipeline)) collectScriptCommands(stage.gate, commands)
-  for (const item of DOD_ITEMS) {
+  for (const item of dodItemsForPipeline(pipeline)) {
     if (typeof item.run === 'string' && item.run.trim().length > 0) commands.add(item.run.trim())
   }
   for (const command of DOD_GIT_COMMANDS) commands.add(command.trim())
@@ -431,7 +431,8 @@ export function createGateRunner(options: GateRunnerOptions): GateRunner {
     const skipped: number[] = []
     let git: GitFactsResult = { outcomes: [] }
 
-    for (const item of DOD_ITEMS) {
+    const dodItems = dodItemsForPipeline(context.pipeline ?? PIPELINE_IDS[0] ?? 'fullstack')
+    for (const item of dodItems) {
       if (item.securityOnly === true && !context.securityTriggered) {
         skipped.push(item.id)
         evidence.set(item.id, [])
@@ -468,7 +469,7 @@ export function createGateRunner(options: GateRunnerOptions): GateRunner {
       ...(git.facts !== undefined ? { git: git.facts } : {}),
       securityTriggered: context.securityTriggered,
       ...(context.minCommits !== undefined ? { minCommits: context.minCommits } : {}),
-    })
+    }, dodItems)
 
     // The verdicts are the domain's; this module only attaches what it executed.
     const items: DodItemOutcome[] = audit.results.map((result) => ({
