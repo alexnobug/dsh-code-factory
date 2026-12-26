@@ -283,6 +283,15 @@ factory_dispatch → 等成员用 factory_report（完成）或 factory_block（
 - 这是**提醒，不是自动暂停**：等审批、慢测试、人工决策都可能合法地“没变化”，最终由队长/用户决定。
 - 有真实进展（报告、门禁、阶段推进、DoD 变化等）时签名立刻变化，计数归零。
 
+### 5.1.3 统一「待你处理」收件箱（派生）
+
+- `factory_status` 返回 `inbox` 数组：由 `deriveAlerts(state, { stalled })` **从磁盘状态派生**，不是新的事实源、
+  不落盘，不会出现“已读后忘记清理”的假状态。
+- 条目按 `action`（没有你就动不了：待批计划、人工审批、轮次用尽、成员 blocked/error、halted）优先，
+  其次 `attention`（门禁待裁决、疑似停滞）；每条带 `id / kind / severity / title / detail / next`。
+- 停滞条目（`kind=stalled`）只在 `phase=running` 且进度签名连续达到阈值时出现；软暂停后由 `halted` 取代。
+- 面板快照的 `alerts` 使用同一派生规则（含 `stalled`），因此工具和驾驶舱读到的是同一份待办语义。
+
 ### 5.2 门禁停在 `gate` 是什么意思
 
 阶段 `status=gate` 表示"活干完了，等裁决"：

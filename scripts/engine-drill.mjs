@@ -1625,6 +1625,10 @@ stage('13-halt-resume', 'factory_halt parks the factory and factory_resume resto
     })
     check.ok(stalledStatus.notes.some((line) => /疑似停滞/u.test(line)), `factory_status must surface suspected stall: ${oneLine(stalledStatus.notes.join(';'))}`)
     check.ok(/factory_halt mode=pause/u.test(stalledStatus.nextAction), 'stall advice should point at the soft pause')
+    check.ok(
+      Array.isArray(stalledStatus.inbox) && stalledStatus.inbox.some((item) => item.kind === 'stalled' && item.severity === 'attention'),
+      `the derived inbox must carry the stalled item: ${oneLine((stalledStatus.inbox ?? []).map((item) => item.kind).join(','))}`,
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
   }

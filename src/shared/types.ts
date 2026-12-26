@@ -716,6 +716,7 @@ export type AlertKind =
   | 'member-blocked'
   | 'member-error'
   | 'halted'
+  | 'stalled'
 
 /** How loudly the panel should say it. `action` means "nothing moves without you". */
 export type AlertSeverity = 'action' | 'attention'
@@ -736,6 +737,7 @@ export const ALERT_KINDS = [
   'member-blocked',
   'member-error',
   'halted',
+  'stalled',
 ] as const satisfies readonly AlertKind[]
 
 /** Runtime whitelist for {@link AlertSeverity}. See {@link ALERT_KINDS}. */

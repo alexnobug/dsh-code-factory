@@ -65,6 +65,7 @@ import { getDodItem } from '../domain/dod.js'
 import { getStage } from '../domain/pipeline.js'
 import { canonicalRoleId, getRole } from '../domain/roles.js'
 import { deriveAlerts } from '../domain/alerts.js'
+import { progressIsStalled } from '../store/progress.js'
 import { selectEvolutionLessons } from '../store/evolution.js'
 
 /** Default size of the projected message feed. */
@@ -147,7 +148,7 @@ export function buildFactorySnapshot(state: FactoryState, sources: SnapshotSourc
     dod: state.dod.map(toSnapshotDod),
     artifacts: sortArtifacts(sources.artifacts ?? []),
     feed: takeNewestMessages(sources.feed ?? [], sources.feedLimit ?? DEFAULT_FEED_LIMIT),
-    alerts: deriveAlerts(state),
+    alerts: deriveAlerts(state, { stalled: progressIsStalled(state.progress) && state.phase === 'running' }),
     ...(state.deliveryPath === undefined ? {} : { deliveryPath: state.deliveryPath }),
     createdAt: state.createdAt,
     updatedAt: state.updatedAt,

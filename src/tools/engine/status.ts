@@ -22,6 +22,7 @@ import type {
   ImprovementStatus,
   ImprovementTarget,
   EvolutionStats,
+  SnapshotAlert,
 } from '../../shared/types.js'
 import { UNKNOWN_GATE_TYPE } from '../../shared/types.js'
 import { getStage } from '../../domain/pipeline.js'
@@ -37,6 +38,7 @@ import type { ToolCallContext } from '../context.js'
 import { optional, clip, optionalCount, roleRow, planPath, ledgerFor, findMemberFactoryForCall, findCaptainFactoryForCall } from './plumbing.js'
 import { summarizeDodStates, dodStateRows } from './dod.js'
 import { progressIsStalled } from '../../store/progress.js'
+import { deriveAlerts } from '../../domain/alerts.js'
 import type { DodItemRow, DodSummaryRow } from './plumbing.js'
 
 /** One stage row of a live status projection. */
@@ -256,6 +258,8 @@ export interface StatusFactoryResult {
   readonly factories?: FactoryIndexRow[]
   readonly executorAudit?: ExecutorAudit
   readonly evolution?: StatusEvolutionRow
+  /** Derived "待你处理" list: alerts (approval, block, stall, etc.), never persisted. */
+  readonly inbox?: SnapshotAlert[]
   readonly notes: string[]
   readonly nextAction: string
 }
@@ -424,6 +428,7 @@ export async function readFactoryStatus(call: ToolCallContext, input: StatusFact
     })),
     executorAudit,
     ...(evolution === undefined ? {} : { evolution }),
+    inbox: deriveAlerts(state, { stalled }),
     notes,
     nextAction: stalled
       ? `疑似停滞：先确认成员是否在正常长任务或等审批；如确实空转，用 factory_halt mode=pause 软暂停。${nextActionFor(state, executorAudit.stale)}`

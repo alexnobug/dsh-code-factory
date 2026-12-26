@@ -36,7 +36,10 @@ import { getStage } from './pipeline.js'
  * @param state - the durable record read from `factory.json`.
  * @returns the alert list; empty means nothing is blocked on anyone.
  */
-export function deriveAlerts(state: FactoryState): SnapshotAlert[] {
+export function deriveAlerts(
+  state: FactoryState,
+  options: { readonly stalled?: boolean } = {},
+): SnapshotAlert[] {
   const alerts: SnapshotAlert[] = []
 
   // A terminal factory has nothing left to act on. Reporting one would train the
@@ -86,6 +89,17 @@ export function deriveAlerts(state: FactoryState): SnapshotAlert[] {
     }
 
     pushStageAlert(alerts, stage, name, template?.humanApproval === true)
+  }
+
+  if (options.stalled === true && state.phase === 'running') {
+    alerts.push({
+      id: 'stalled',
+      kind: 'stalled',
+      severity: 'attention',
+      title: '疑似停滞：连续无形态变化',
+      detail: `进度签名已连续 ${state.progress?.unchanged ?? 0} 次不变；可能是在等审批、跑长任务，也可能空转。`,
+      next: '先确认成员状态；如确实空转，用 factory_halt mode=pause 软暂停（只停推进，在跑工作继续）。',
+    })
   }
 
   for (const member of state.members) {

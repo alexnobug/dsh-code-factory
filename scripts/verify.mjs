@@ -1713,6 +1713,7 @@ await checkAsync('E16 every closed vocabulary has exactly one definition, in sha
       'member-blocked',
       'member-error',
       'halted',
+      'stalled',
     ],
     ALERT_SEVERITIES: ['action', 'attention'],
   }

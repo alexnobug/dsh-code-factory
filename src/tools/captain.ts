@@ -166,6 +166,25 @@ const COMMAND_ROWS = {
   },
 } as const satisfies ValueSchemaSpec
 
+/** One derived "what needs attention" inbox row for factory_status. */
+const INBOX_ALERT_ROWS = {
+  type: 'array',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      id: { type: 'string', required: true },
+      kind: { type: 'string', required: true },
+      severity: { type: 'string', required: true },
+      title: { type: 'string', required: true },
+      detail: { type: 'string', required: true },
+      next: { type: 'string', required: true },
+      stage: { type: 'string' },
+      role: { type: 'string' },
+    },
+  },
+} as const satisfies ValueSchemaSpec
+
 /** One content-addressed artifact evidence row returned by factory_gate. */
 const GATE_EVIDENCE_ROWS = {
   type: 'array',
@@ -883,6 +902,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
                 },
               },
               evolution: EVOLUTION_SUMMARY,
+              inbox: INBOX_ALERT_ROWS,
               notes: { type: 'array', required: true, items: { type: 'string' } },
               nextAction: { type: 'string', required: true },
             },

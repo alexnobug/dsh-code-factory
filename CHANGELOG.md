@@ -50,6 +50,9 @@
 - 新增 **`factory_report requestId` 顺序重试幂等**：从持久 inbox 查找同成员/阶段/requestId 的原回报，
   重复提交返回 `duplicate=true` 与原消息 id，不重复写邮件/登记工件；`factory_message`/`factory_block`
   仍非幂等。另：契约（`GateFactoryResult.evidence` / 报告 `evidence` / 停滞字段）在工具 schema 同步。
+- 新增**统一派生收件箱**：`factory_status.inbox` 与面板 `alerts` 共用 `deriveAlerts` 规则，
+  汇总计划/审批/轮次用尽/成员阻塞/停滞等“待你处理”条目，带 `severity/title/detail/next`；
+  `stalled` 是新增的派生 alert kind，不落盘。
 
 ## [0.2.3] — 2026-11-14
 
