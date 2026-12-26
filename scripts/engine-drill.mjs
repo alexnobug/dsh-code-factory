@@ -1632,6 +1632,36 @@ stage('13-halt-resume', 'factory_halt parks the factory and factory_resume resto
       'factory_status must expose the revision audit trail',
     )
 
+    // A suffix reset is legal once the member settles: gate-stage rewind keeps
+    // passed stages intact (none passed here), clears round/lastGate, and can be
+    // followed by requireApproval which parks in halted for an explicit resume.
+    const revFixture = await callTool('factory_plan', captainCtx(ws, makeStore(ws), 'rev-plan'), {
+      brief: '运行中修订回退测试（独立 fixture）',
+    })
+    await callTool('factory_approve', captainCtx(ws, makeStore(ws), 'rev-approve'), { factoryId: revFixture.factoryId })
+    await parkAndCheck(ws, revFixture.factoryId, 'requirement')
+    const suffix = await callTool('factory_edit_plan', captainCtx(ws, makeStore(ws), 'rev-suffix'), {
+      factoryId: revFixture.factoryId,
+      reason: '用户调整验收范围，从头重做需求阶段',
+      fromStage: 'requirement',
+    })
+    check.equal(suffix.revision, 1, 'the suffix revision gets revision 1')
+    check.ok(suffix.resetStages.includes('requirement'), 'the suffix reset must include the named stage')
+    check.equal((await readRecord(ws, revFixture.factoryId)).stages.find((row) => row.id === 'requirement')?.status, 'pending', 'the reset stage must return to pending')
+    check.equal(suffix.preservedPassed.length, 0, 'no passed stage existed before the reset')
+    const approvalRevision = await callTool('factory_edit_plan', captainCtx(ws, makeStore(ws), 'rev-approval'), {
+      factoryId: revFixture.factoryId,
+      reason: '范围变更需要用户重新确认',
+      requireApproval: true,
+    })
+    check.equal(approvalRevision.phase, 'halted', 'requireApproval must park in halted')
+    check.equal(approvalRevision.approvalRequired, true, 'the result must flag the required approval')
+    const approvedAgain = await callTool('factory_resume', captainCtx(ws, makeStore(ws), 'rev-resume'), {
+      factoryId: revFixture.factoryId,
+      reason: '用户确认修订后的范围',
+    })
+    check.equal(approvedAgain.phase, 'running', 'the revised plan resumes only after explicit resume')
+
     // Repeated no-change writes increment the persisted progress sample; after
     // the threshold factory_status reports "疑似停滞" without mutating the record.
     const beforeStall = await readRecord(ws, plannedSoft.factoryId)
