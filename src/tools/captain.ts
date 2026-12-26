@@ -31,10 +31,12 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ParameterPropertySpec, ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
+import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 
 import { TASK_TYPE_IDS } from '../domain/task-types.js'
 import { IMPROVEMENT_STATUSES, IMPROVEMENT_TARGETS, REUSE_KINDS } from '../shared/types.js'
 import { CAPTAIN_TOOL_NAMES } from '../runtime/tool-surface.js'
+import { runDetachedFromFactoryLocks } from '../store/lock.js'
 import {
   approveFactory,
   checkDod,
@@ -73,14 +75,14 @@ import { renderToolResult, resolveToolCall, type FactoryToolConfig } from './con
 export const CAPTAIN_TOOL_ORDER: readonly string[] = CAPTAIN_TOOL_NAMES
 
 /**
- * Captain-only tool visibility for the 0.2.2 preset world.
+ * Captain-only tool visibility for DSH 0.3.
  *
- * `persona` / `toolFilter` are gone from SubagentStartRequest, so members share
- * the global tool registry. DSH's step-admission condition hides these captain
- * tools from delegated agents (depth > 0) while keeping them for the root
- * captain. Member-only factory tools stay visible to everyone.
+ * DSH 0.3 removed `ctx.tools.register(tool, { when })`: provider tools are now
+ * added to individual Agents through an `AgentToolRegistry` and `set(agent,
+ * names)`. We keep the same policy — root captains see all 13 captain tools,
+ * delegated members see none — while member-only factory tools stay global.
  */
-function captainToolWhen({ agent }: { readonly agent?: Agent }): boolean {
+function captainToolVisible({ agent }: { readonly agent?: Agent }): boolean {
   if (agent === undefined || agent === null) return true
   try {
     return delegationDepthOf(agent) === 0
@@ -100,10 +102,10 @@ function captainToolWhen({ agent }: { readonly agent?: Agent }): boolean {
 }
 
 function registerCaptainTool(
-  ctx: Context,
+  registry: AgentToolRegistry,
   definition: Parameters<Context['tools']['register']>[0],
 ): () => void {
-  return ctx.tools.register(definition, { when: captainToolWhen })
+  return registry.register(definition)
 }
 
 
@@ -487,11 +489,23 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
     ctx.effect(() => dispose, `code-factory: tool ${name}`)
   }
 
+  // DSH 0.3 per-Agent tool registry: registered definitions are in the unscoped
+  // catalog, while each Agent sees only the names explicitly added for it.
+  const captainRegistry = new AgentToolRegistry()
+  ctx.effect(() => ctx.tools.include(captainRegistry), 'code-factory: captain tool registry')
+  const syncCaptainTools = (agent: Agent): void => {
+    try {
+      captainRegistry.set(agent, captainToolVisible({ agent }) ? CAPTAIN_TOOL_NAMES : [])
+    } catch (error) {
+      ctx.logger.warn(`code-factory: captain tools could not be scoped for agent ${String((agent as { id?: unknown }).id)}: ${String(error)}`)
+    }
+  }
+
   /* ---------------------------------------------------------- factory_plan */
 
   effect(
     'factory_plan',
-    registerCaptainTool(ctx, 
+    registerCaptainTool(captainRegistry, 
       defineTool({
         name: 'factory_plan',
         description:
@@ -565,7 +579,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_edit_plan',
-    registerCaptainTool(ctx, 
+    registerCaptainTool(captainRegistry, 
       defineTool({
         name: 'factory_edit_plan',
         description:
@@ -627,7 +641,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_approve',
-    registerCaptainTool(ctx, 
+    registerCaptainTool(captainRegistry, 
       defineTool({
         name: 'factory_approve',
         description:
@@ -673,7 +687,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_dispatch',
-    registerCaptainTool(ctx, 
+    registerCaptainTool(captainRegistry, 
       defineTool({
         name: 'factory_dispatch',
         description:
@@ -729,7 +743,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_gate',
-    registerCaptainTool(ctx, 
+    registerCaptainTool(captainRegistry, 
       defineTool({
         name: 'factory_gate',
         description:
@@ -795,7 +809,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_status',
-    registerCaptainTool(ctx, 
+    registerCaptainTool(captainRegistry, 
       defineTool({
         name: 'factory_status',
         description:
@@ -868,7 +882,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_reuse',
-    registerCaptainTool(ctx, 
+    registerCaptainTool(captainRegistry, 
       defineTool({
         name: 'factory_reuse',
         description:
@@ -942,7 +956,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_message',
-    registerCaptainTool(ctx, 
+    registerCaptainTool(captainRegistry, 
       defineTool({
         name: 'factory_message',
         description:
@@ -996,7 +1010,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_dod_check',
-    registerCaptainTool(ctx, 
+    registerCaptainTool(captainRegistry, 
       defineTool({
         name: 'factory_dod_check',
         description:
@@ -1047,7 +1061,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_halt',
-    registerCaptainTool(ctx, 
+    registerCaptainTool(captainRegistry, 
       defineTool({
         name: 'factory_halt',
         description:
@@ -1086,7 +1100,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_resume',
-    registerCaptainTool(ctx, 
+    registerCaptainTool(captainRegistry, 
       defineTool({
         name: 'factory_resume',
         description:
@@ -1124,7 +1138,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_deliver',
-    registerCaptainTool(ctx, 
+    registerCaptainTool(captainRegistry, 
       defineTool({
         name: 'factory_deliver',
         description:
@@ -1170,7 +1184,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
 
   effect(
     'factory_delete',
-    registerCaptainTool(ctx, 
+    registerCaptainTool(captainRegistry, 
       defineTool({
         name: 'factory_delete',
         description:
@@ -1210,4 +1224,15 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
       }),
     ),
   )
+
+  // Sync existing root/member Agents (e.g. a host that mounted us after a
+  // Session was already live), then keep up with every later Agent creation.
+  ctx.effect(
+    () => ctx.on('agent/created', ({ agent }) => {
+      syncCaptainTools(agent)
+      return undefined
+    }),
+    'code-factory: captain tool visibility',
+  )
+  for (const agent of runDetachedFromFactoryLocks(() => ctx.agents.list())) syncCaptainTools(agent)
 }

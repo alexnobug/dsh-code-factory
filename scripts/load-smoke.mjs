@@ -128,7 +128,7 @@ const STAGES = [
   'B the shipped template alone exposes no factory tool',
   'C this repository installs into the scratch profile',
   'D the composed profile tree really carries the plugin',
-  'E the live composition registers all fifteen factory tools',
+  'E the live composition registers all sixteen factory tools',
   'F the packed release artifact installs and composes',
 ]
 const TOTAL_STAGES = STAGES.length
@@ -351,8 +351,10 @@ module.exports = {
     const tick = () => {
       let snapshot
       try {
-        const schemas = ctx.tools.schemas()
-        snapshot = { ok: true, count: schemas.length, names: schemas.map((s) => s.name).sort() }
+        // DSH 0.3 removed ToolsService.schemas(); the unscoped getAll() view
+        // lists the definitions in the selected root (Native root: model tools).
+        const entries = typeof ctx.tools.getAll === 'function' ? ctx.tools.getAll() : ctx.tools.schemas()
+        snapshot = { ok: true, count: entries.length, names: entries.map((s) => s.name).sort() }
       } catch (err) {
         snapshot = { ok: false, error: String((err && err.stack) || err) }
       }

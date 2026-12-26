@@ -7,13 +7,13 @@
     "engines, dsh.bundle.patch, dsh.client.inject) whenever either side moves."
   ],
   "name": "dsh-code-factory",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "dsh": {
-    "target": "0.2.2-rc.3",
+    "target": "0.3.0-rc.5",
     "supported": [
-      "^0.2.2-rc.3"
+      "^0.3.0-rc.5"
     ],
-    "node": ">=24.9.0",
+    "node": ">=24.22.3",
     "profile": "desktop",
     "runtime": "DSH Desktop (app.asar core, dsh-primary-runtime)",
     "installCommand": "dsh plugin --profile <name> add <this-package-or-path>",
@@ -21,72 +21,84 @@
   },
   "packages": {
     "@deepseek-ai/cordis": {
-      "range": "^4.1.0",
+      "range": "^4.2.1",
       "role": "plugin host & service container (Context, ctx.effect)"
     },
     "@deepseek-ai/schemastery": {
-      "range": "^3.19.0",
+      "range": "^3.20.1",
       "role": "Config schema for the plugin entry"
     },
     "@deepseek-ai/dsh-agent": {
-      "range": "^0.2.2-rc.3",
+      "range": "^0.3.0-rc.5",
       "role": "Agent/session types used by the tool surface"
     },
     "@deepseek-ai/dsh-session": {
-      "range": "^0.2.2-rc.3",
+      "range": "^0.3.0-rc.5",
       "role": "SessionId brand types for durable member sessions (types only; the plugin never appends session events — see docs/API-CONTRACTS.md §1.7)"
     },
     "@deepseek-ai/dsh-tools": {
-      "range": "^0.2.2-rc.3",
+      "range": "^0.3.0-rc.5",
       "role": "defineTool for the factory_* tool surface"
     },
     "@deepseek-ai/dsh-subagent": {
-      "range": "^0.2.2-rc.3",
+      "range": "^0.3.0-rc.5",
       "role": "startActivation members (durable child sessions)"
     },
     "@deepseek-ai/dsh-system-prompt": {
-      "range": "^0.2.2-rc.3",
+      "range": "^0.3.0-rc.5",
       "role": "captain-protocol prompt section"
     },
     "@deepseek-ai/dsh-commands": {
-      "range": "^0.2.2-rc.3",
+      "range": "^0.3.0-rc.5",
       "role": "the /factory slash command"
     },
     "@deepseek-ai/dsh-llm": {
-      "range": "^0.2.2-rc.3",
+      "range": "^0.3.0-rc.5",
       "role": "member model routing (AgentOptions)"
     },
     "@deepseek-ai/dsh-client-ui-slots": {
-      "range": "^0.2.2-rc.3",
+      "range": "^0.3.0-rc.5",
       "role": "client slot registration (cockpit panel, conversation card)"
     },
     "@deepseek-ai/dsh-client-ui-layout": {
-      "range": "^0.2.2-rc.3",
+      "range": "^0.3.0-rc.5",
       "role": "full-width layout slot for the cockpit"
     },
     "@deepseek-ai/dsh-client-ui-sidebar-right": {
-      "range": "^0.2.2-rc.3",
+      "range": "^0.3.0-rc.5",
       "role": "sidebar entry that opens the cockpit"
     },
     "@deepseek-ai/dsh-client-ui-conversation": {
-      "range": "^0.2.2-rc.3",
+      "range": "^0.3.0-rc.5",
       "role": "conversation-side card surface"
     },
     "@deepseek-ai/dsh-client-ui-chat": {
-      "range": "^0.2.2-rc.3",
+      "range": "^0.3.0-rc.5",
       "role": "chat-side rendering used by the cockpit panel"
     },
     "@deepseek-ai/dsh-client-locale": {
-      "range": "^0.2.2-rc.3",
+      "range": "^0.3.0-rc.5",
       "role": "zh-CN/en-US dictionaries for the panel"
     },
     "@deepseek-ai/dsh-client-connection": {
-      "range": "^0.2.2-rc.3",
+      "range": "^0.3.0-rc.5",
       "role": "client transport for the /code-factory HTTP status route"
     },
     "@deepseek-ai/dsh-api-session-controller": {
-      "range": "^0.2.2-rc.3",
+      "range": "^0.3.0-rc.5",
       "role": "session controller face exposed to the Web panel"
+    },
+    "@deepseek-ai/dsh-error": {
+      "range": "^0.3.0-rc.5",
+      "role": "peer"
+    },
+    "@deepseek-ai/dsh-scope": {
+      "range": "^0.3.0-rc.5",
+      "role": "peer"
+    },
+    "@deepseek-ai/dsh-user-approval": {
+      "range": "^0.3.0-rc.5",
+      "role": "peer"
     }
   },
   "packagesNote": "Every entry above is an OPTIONAL peerDependency in package.json: the DSH shell provides them at runtime, so an incompatible version blocks activation instead of being installed. `react` (^18.2.0) is the only non-@deepseek-ai runtime peer (the shell provides it to lib/client.js via require()).",

@@ -10,7 +10,7 @@
  * Isolating every shape that could move here means a harness upgrade is a
  * one-file review instead of a hunt through the runtime.
  *
- * What is verified for **0.2.2-rc.3** (this project's pinned peer version):
+ * What is verified for **0.3.0-rc.5** (this project's pinned peer version):
  *
  * | surface | evidence |
  * |---|---|
@@ -615,14 +615,18 @@ export function lookupProvider(ctx: Context, name: string): SubagentProvider | u
  * activation execution. Providers without it execute through `start` and do not
  * accept subsequent messages" (`dsh-subagent/lib/types/types.d.ts:327-340`).
  * This is deliberately not a `SubagentCapabilities` check — those flags describe
- * which *start-time options* a backend honours, while a provider without
- * `prepareContinuable` cannot establish a continuable child at all.
+ * which *start-time options* a backend honours. DSH 0.3 local providers declare
+ * `continuable: true` instead of exposing `prepareContinuable()`; older
+ * providers/fakes that still carry the method are accepted as a compatibility
+ * fallback.
  *
  * @param provider - the provider to test.
  * @returns whether a continuable start may be attempted.
  */
 export function supportsContinuable(provider: SubagentProvider | undefined): boolean {
-  return provider !== undefined && provider !== null && typeof provider.prepareContinuable === 'function'
+  if (provider === undefined || provider === null) return false
+  if (provider.continuable === true) return true
+  return typeof (provider as unknown as { prepareContinuable?: unknown }).prepareContinuable === 'function'
 }
 
 /** Message id type re-export so callers need one import for the seam. */

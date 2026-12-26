@@ -14,13 +14,13 @@
  * the *running host's* registry view first, then let the caller retry without
  * any name the host reports as unknown (`compat.startWithLenientFilter`).
  *
- * 0.2.2-rc.3 note: `toolFilter` is no longer part of the public start request
+ * 0.3.0-rc.5 note: `toolFilter` is not part of the public start request
  * (`SubagentStartRequest` / `SubagentActivationSpec` dropped it; host tool
  * composition comes from the preset). Captain tools are instead hidden from
- * delegated agents with step-admission conditions (`tools.register(..., { when })`
- * in `tools/captain.ts`). This module keeps the deny-list computation and
+ * delegated agents with per-Agent `AgentToolRegistry.set(...)` sets in
+ * `tools/captain.ts`. This module keeps the deny-list computation and
  * name-liveness preflight for diagnostics and for older hosts that still honour
- * the field; the 0.2.2 spawn does not send it.
+ * the field; the 0.3 spawn does not send it.
  *
  * Why the member filter is **deny-based**, not `allow`-based:
  * `ToolRestriction.allow` means "keep only these global tools" — a three-entry

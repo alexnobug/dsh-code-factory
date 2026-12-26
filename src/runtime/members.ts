@@ -8,7 +8,7 @@
  * turn, reports through `factory_report`, and goes idle again — exactly the model
  * the reference plugin `@nanmicoder/dsh-agent-teams` established.
  *
- * API shape (verified, 0.2.2-rc.3):
+ * API shape (verified, 0.3.0-rc.5):
  *
  * ```ts
  * const started = await ctx.subagents.startActivation({
@@ -28,7 +28,7 @@
  *
  * `persona` / `toolFilter` are gone from the public start request; the persona is
  * merged into the initial prompt. Captain tools are hidden from delegated agents
- * with step-admission conditions in `tools/captain.ts`; delegation-shaped tools
+ * with per-Agent `AgentToolRegistry.set(...)` sets in `tools/captain.ts`; delegation-shaped tools
  * from the host preset remain guarded by `installMemberDelegationGuard`.
  *
  * **`maxDepth` is deliberately not sent.** See
@@ -324,7 +324,7 @@ function focusWithLessons(
  *  3. the three member factory tools are registered;
  *  4. the legacy deny-list is computed from the live registry for audit and
  *     name-liveness; 0.2.2 does not send it on the flat start spec. Captain tools
- *     are hidden from members by `tools.register(..., { when })`.
+ *     are hidden from members by the per-Agent `AgentToolRegistry` sets.
  *
  * On success `state.members[].sessionId` is filled and the member becomes `idle`:
  * the initial prompt *is* its first dispatch, so the member starts working in the

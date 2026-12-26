@@ -111,16 +111,17 @@
 
 ---
 
-## 5. ⚠️ 0.2.2-rc.3 起：成员工具面由步骤准入与父 composition 共同决定
+## 5. ⚠️ 0.3.0-rc.5 起：成员工具面由 per-Agent 注册表与父 composition 共同决定
 
-- **发生了什么**：0.2.2 仍然没有 `persona` / `toolFilter` 启动字段；`SubagentActivationSpec`
+- **发生了什么**：0.3 仍没有 `persona` / `toolFilter` 启动字段；`SubagentActivationSpec`
   是扁平结构（`parent` / `prompt: ContentBlock[]` / `signal` / `delivery` / `agentOptions`）。
-  成员角色人设现在合并进初始 `prompt`，不再作为独立字段交给宿主。
-- **队长工具的边界**：13 个队长工具在注册时带有步骤准入条件
-  （`ctx.tools.register(..., { when })`）：`delegationDepthOf(agent) > 0` 的 delegated agent
-  看不到它们。这样成员只保留 `factory_report` / `factory_inbox` / `factory_block` 三个
-  `factory_*` 工具；普通编码工具来自父 preset，保持可用。这是**注册期可见性**，不是旧
-  `toolFilter` 的 host 强制。
+  成员角色人设合并进初始 `prompt`；provider 以 `continuable: true` 声明续聊能力。
+- **队长工具的边界**：13 个队长工具注册进 `AgentToolRegistry`
+  （`@deepseek-ai/dsh-tools/pipeline`），通过 `ctx.tools.include()` 纳入工具面，并在加载时
+  与 `agent/created` 时调用 `set(agent, names)`：`delegationDepthOf(agent) > 0` 的 delegated
+  agent 得到空集合，根队长得到全部 13 个。成员因此只保留 `factory_report` / `factory_inbox` /
+  `factory_block` 三个 `factory_*` 工具；普通编码工具来自父 preset，保持可用。这是
+  **0.3 的 per-Agent 注册期可见性**，不是旧 `toolFilter` 的 host 强制。
 - **委派工具**：`subagent` / `workflow` 等委派形状工具仍由父 preset 提供，插件无法用
   `toolFilter` 逐子隐藏；`installMemberDelegationGuard` 在运行期拒绝成员再派生的调用。
   因此「成员不得派生」是**调用拦截**而非不可见。若需要完全不可见，需在 profile 的自定义
@@ -133,7 +134,7 @@
   传 `maxDepth: 0` 会**让每一次成员 spawn 都失败**（连成员本身都创建不出来），而且它不会
   继承给成员自己的委派。深度约束由上述可见性 + 父链守卫承担。
 - **残余风险**：若父 composition 提供额外的、非委派形状的越权工具，插件无法按成员逐个
-  隐藏；这是 0.2.2 的 preset 组合模型，不是本插件能单方面修复的。完整契约见
+  隐藏；这是 DSH 0.3 的 preset 组合模型，不是本插件能单方面修复的。完整契约见
   [API-CONTRACTS.md](API-CONTRACTS.md) §1.4。
 
 ---

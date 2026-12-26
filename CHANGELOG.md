@@ -20,6 +20,27 @@
 - tag 本身也受检：`v0.2.0` 指向的那个提交，它的 `package.json` 必须声明的正是
   0.2.0。把 tag 打在别版本的提交上会失败。
 
+## [0.3.0] — 2026-12-26
+
+适配宿主 DSH `0.3.0-rc.5`：工具注册从全局 `ctx.tools.register(tool, { when })` 迁移到
+`AgentToolRegistry` 的 per-Agent `set(agent, names)`；本地 subagent presenter 用
+`continuable: true` 声明；客户端运行时升级到 React 19。
+
+### 变更 / Changed
+
+- 13 个队长工具改注册到 `AgentToolRegistry` 并 `ctx.tools.include(registry)`：
+  加载时同步 `ctx.agents.list()`，之后监听 `agent/created`，根队长获得全部 13 个工具，
+  delegated member 得到空集合；3 个 member 工具继续全局注册。
+- `supportsContinuable` 优先读取 provider 的 `continuable: true`，保留旧
+  `prepareContinuable` fake 作为兼容 fallback。
+- 依赖升级：DSH 包 `0.3.0-rc.5`、`cordis 4.2.1`、`schemastery 3.20.1`、
+  React/React DOM `19.3.1`、`@types/react`/`@types/react-dom` 19.3；补上
+  `dsh-error` / `dsh-scope` / `dsh-user-approval` 显式 peer。
+- `engines.node` 按 DSH 0.3 要求提升到 `>=24.22.3`，新增
+  `engines.dsh: ^0.3.0-rc.5`；`compatibility.json` 同步为 `0.3.0-rc.5`。
+- 真实 DSH load smoke 探针改用 `ctx.tools.getAll()`（`schemas()` 已移除），
+  16 个 factory 工具、45-tool registry 重新实测通过。
+
 ## [0.2.3] — 2026-11-14
 
 适配宿主 DSH `0.2.2-rc.3`：`SubagentActivationSpec` 由「`request` 嵌套」改为扁平结构

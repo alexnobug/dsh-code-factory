@@ -521,7 +521,7 @@ export function createFakeMemberHost(options: FakeMemberHostOptions = {}): FakeM
     async startActivation(spec: {
       readonly provider: string
       readonly label: string
-      /** 0.2.2 flat prompt (ContentBlock[]). */
+      /** Flat prompt (ContentBlock[], DSH 0.2.2+). */
       readonly prompt?: readonly ContentBlock[]
       /** Legacy 0.2.1 nested request; kept so older tests/hosts still run. */
       readonly request?: { readonly prompt?: readonly ContentBlock[]; readonly toolFilter?: ToolRestriction }

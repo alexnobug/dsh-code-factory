@@ -2,10 +2,10 @@
  * member.ts — the **3 member tools** (`factory_report` / `factory_inbox` /
  * `factory_block`), as `defineTool` definitions.
  *
- * These are the member-facing factory tools. On DSH 0.2.2 the captain tools are
- * hidden from delegated agents by step-admission conditions (`tools.register(...,
- * { when })` in `tools/captain.ts`), while the spawn preflight refuses to create
- * a member before all three of these exist. That is the tool half of the depth-0
+ * These are the member-facing factory tools. On DSH 0.3 the captain tools are
+ * hidden from delegated agents by per-Agent `AgentToolRegistry.set(...)` sets
+ * (`tools/captain.ts`), while the spawn preflight refuses to create a member
+ * before all three of these exist. That is the tool half of the depth-0
  * rule — a member works, reports and escalates, and never adjudicates. The
  * historical `toolFilter` list is still computed as an audit/preflight guard for
  * older hosts, but it is not sent on the 0.2.2 flat start spec.

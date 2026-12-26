@@ -2,11 +2,10 @@
  * provider-guard.ts — the provider preflight every member spawn runs first.
  *
  * The rule this module implements (API-CONTRACTS §1.4, re-verified against the
- * 0.2.2-rc.3 `.d.ts`): a **continuable** child is established by the
- * continuation manager, and the one provider capability that decides whether a
- * provider can establish one is `prepareContinuable` — "Method presence selects
- * local activation execution. Providers without it execute through start and do
- * not accept subsequent messages" (`types.d.ts:327-340`).
+ * 0.3.0-rc.5 `.d.ts`): a **continuable** child is established by the
+ * continuation manager, and a local provider declares its ability to establish
+ * one with `continuable: true` (DSH 0.3; the old `prepareContinuable()` method
+ * remains accepted only as a fake/legacy fallback).
  *
  * `SubagentCapabilities` is a separate, narrower contract: the start-time options
  * a backend supports (`agentOptions` / `agentPreset` / `outputSchema` /
@@ -15,10 +14,11 @@
  * validation; it decides only what a *continuable* spawn depends on — the
  * service and the `prepareContinuable` method.
  *
- * What moved in 0.2.2-rc.3: the start request is flat and `persona` /
+ * What moved in 0.3.0-rc.5: the start request is flat and `persona` /
  * `toolFilter` are gone; the persona is merged into the initial prompt and
- * captain tools are hidden from delegated agents by step-admission conditions.
- * Provider discovery also lost `list()`; only `getProvider(name)` remains. See
+ * captain tools are hidden from delegated agents by per-Agent
+ * `AgentToolRegistry.set(...)` sets. Provider discovery lost `list()`; only
+ * `getProvider(name)` remains. See
  * `docs/API-CONTRACTS.md` §1.4.
  *
  * There is no silent degradation anywhere in this file: an unsupported provider
