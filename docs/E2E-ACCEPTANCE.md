@@ -29,7 +29,7 @@
 | G1 | 宿主入口已落地：`src/index.ts` 存在并产出 `lib/index.js` | `pnpm run doctor:install` → 第 2 项 `host bundle lib/index.js exists` 必须是 OK（即 **9/9**） | ✅ **已满足**：实测 **9/9**，exit 0 |
 | G2 | 构建链路绿 | `pnpm build` → exit 0；`lib/index.js` 与 `lib/client.js` 都存在 | ✅ exit 0；两个产物均存在 |
 | G3 | 离线验证绿 | `node scripts/verify.mjs` → `SUCCESS: 104/104` | ✅ `SUCCESS: 104/104`，exit 0（A–J 十个分区） |
-| G4 | `factory_*` 工具已注册（`src/tools/` 落地并接线） | 会话里能看到/调用 `factory_plan` | ✅ `src/tools/`（5 模块，16 个 `defineTool`：13 队长 + 3 成员）已接线到 `src/index.ts`；headless profile 实测可调用 |
+| G4 | `factory_*` 工具已注册（`src/tools/` 落地并接线） | 会话里能看到/调用 `factory_plan` | ✅ `src/tools/`（5 模块，18 个 `defineTool`：13 队长 + 5 成员）已接线到 `src/index.ts`；headless profile 实测可调用 |
 | G5 | 状态路由已注册（`src/web/` 落地并接线，路径 `/plugins/code-factory/state`） | 对**磁盘上确实存在的** factoryId 请求 `?id=` 必须得到 200 + 快照 | 🟡 **代码就绪、待现场判定**：`src/web/{routes,snapshot}.ts` 已落地并接线；本机 desktop 未安装插件，所以 19387 上仍是 404（**未安装 ≠ 未实现**），安装后按 §3 场景 8 判定 |
 | G6 | 成员运行时可用（`src/runtime/` 落地：唤醒 / 门禁执行器 / 调度） | 批准后成员能被子代理唤醒（`members[].sessionId` 非空） | 🟡 **离线已覆盖、真实 spawn 待现场**：headless harness 已跑通 spawn → 投递 → 报告 → 回收；**带真实子代理的端到端正是本次验收要做的事** |
 
@@ -618,7 +618,7 @@ $s = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | Conver
 | 5 | `dsh rescue --from-default-profile web` 能否"只创建不启动" | `dsh --help` 只给了"create … then boot it"的示例 | 直接跑一次观察（它是新建 profile，不碰 desktop） |
 | 6 | `pnpm add <本地目录>` 生成的依赖协议（`link:` / `file:`） | 取决于 pnpm 语义，未实测安装 | 装完读 profile `package.json` 的 `dependencies` 条目 |
 | 7 | `$DSH_HOME\sessions\<slug>\<sessionId>\` 内部的文件布局 | 只核实到"每个会话是一个目录"（本机 10 个目录） | 现场 `Get-ChildItem -Recurse` 观察一次 |
-| 8 | `factory_*` 工具的确切参数名与输出字段 | `src/tools/` 已落地（5 模块 / 16 个 `defineTool`），但参数名以工具描述为准 | 调用前先读工具 schema（`/` 提示或工具卡）；本文按工具名给操作，不锁定参数 |
+| 8 | `factory_*` 工具的确切参数名与输出字段 | `src/tools/` 已落地（5 模块 / 18 个 `defineTool`），但参数名以工具描述为准 | 调用前先读工具 schema（`/` 提示或工具卡）；本文按工具名给操作，不锁定参数 |
 | 9 | 状态路由未命中时的确切状态码分布（404 vs 4xx 变体） | 契约要求"未命中 404、不返回空对象"（§7.3），实现未落地 | 落地后按场景 8 的负例实测 |
 | 10 | 面板空态/失败态文案与轮询失败提示 | 依赖实现细节与 locale 文案 | 场景 8 现场观察，必要时比对 `src/client/locales.ts` |
 

@@ -86,7 +86,7 @@ const CAPTAIN_TOOL_NAMES = [
   'factory_delete',
 ]
 
-const MEMBER_TOOL_NAMES = ['factory_report', 'factory_inbox', 'factory_block']
+const MEMBER_TOOL_NAMES = ['factory_report', 'factory_inbox', 'factory_block', 'factory_ask', 'factory_answer']
 
 /** Every advertised name this engine must implement. */
 const ENGINE_TOOL_NAMES = [...CAPTAIN_TOOL_NAMES, ...MEMBER_TOOL_NAMES]
@@ -112,6 +112,8 @@ const TOOL_ENTRY = {
   factory_report: 'reportFromMember',
   factory_inbox: 'readMemberInbox',
   factory_block: 'blockFromMember',
+  factory_ask: 'askMember',
+  factory_answer: 'answerMember',
 }
 
 /** Exports that are deliberately not tool handlers. */
@@ -740,7 +742,7 @@ stage('00-surface', 'every advertised tool resolves to a real engine handler', a
     check.ok(world.Surface.FACTORY_TOOL_NAMES.includes(name), `FACTORY_TOOL_NAMES is missing ${name}`)
   }
   check.equal(world.Surface.FACTORY_TOOL_PREFIX, 'factory_', 'the factory tool prefix is the rename tripwire')
-  check.equal(ENGINE_TOOL_NAMES.length, 16, 'the engine-backed surface is 16 names (13 captain + 3 member)')
+  check.equal(ENGINE_TOOL_NAMES.length, 18, 'the engine-backed surface is 18 names (13 captain + 5 member)')
 
   // The member filter a spawn hands to `tools.restrict()` must name only tools the
   // registry admits — `unknownFilterNames` is the validator for exactly that, and
@@ -1245,6 +1247,61 @@ stage('08-member-tools', 'member report/inbox/block resolve their factory from t
   check.ok(Array.isArray(reported.artifactsRegistered), 'the report must report which artifacts it registered')
   const afterReport = await readRecord(workspace, id)
   check.equal(memberOf(afterReport, staffed.role).status, 'done', 'the roster row must move to done on disk')
+
+  // Controlled member Q&A: durable question, wait-cycle refusal, only the
+  // addressee answers, requestId replay, and the answer reaches status/audit.
+  const peer = afterReport.members.find((row) => typeof row.sessionId === 'string' && row.sessionId !== '' && row.role !== staffed.role)
+  check.ok(peer !== undefined, 'the Q&A fixture must have a second active member')
+  if (peer !== undefined) {
+    const asked = await callTool('factory_ask', memberCtx(workspace, makeStore(workspace), 'qa-ask', staffed.sessionId, staffed.role), {
+      factoryId: id,
+      to: peer.role,
+      question: '这个接口的空态和错误态如何区分？',
+      ttlMinutes: 5,
+      requestId: 'qa-ask-1',
+    })
+    check.equal(asked.status, 'open', 'a fresh question must be open')
+    check.equal(asked.from, staffed.role, 'the questioner must be derived from the caller session')
+    check.equal(asked.to, peer.role, 'the addressee must be canonicalized')
+    const replayAsk = await callTool('factory_ask', memberCtx(workspace, makeStore(workspace), 'qa-ask-replay', staffed.sessionId, staffed.role), {
+      factoryId: id,
+      to: peer.role,
+      question: '这个接口的空态和错误态如何区分？',
+      requestId: 'qa-ask-1',
+    })
+    check.equal(replayAsk.duplicate, true, 'a same-requestId question must be a duplicate')
+    check.equal(replayAsk.questionId, asked.questionId, 'the duplicate must return the original question id')
+    const cycle = await settles(() => callTool('factory_ask', memberCtx(workspace, makeStore(workspace), 'qa-cycle', peer.sessionId, peer.role), {
+      factoryId: id,
+      to: staffed.role,
+      question: '反向追问应被防环拒绝',
+    }))
+    check.equal(cycle.ok, false, 'a reciprocal open question must be rejected as a wait cycle')
+    const wrongAnswer = await settles(() => callTool('factory_answer', memberCtx(workspace, makeStore(workspace), 'qa-wrong', staffed.sessionId, staffed.role), {
+      factoryId: id,
+      questionId: asked.questionId,
+      answer: '提问者不能替对方回答',
+    }))
+    check.equal(wrongAnswer.ok, false, 'only the addressee may answer a question')
+    const answered = await callTool('factory_answer', memberCtx(workspace, makeStore(workspace), 'qa-answer', peer.sessionId, peer.role), {
+      factoryId: id,
+      questionId: asked.questionId,
+      answer: '空态用占位文案；错误态显示错误原因与重试入口。',
+      requestId: 'qa-answer-1',
+    })
+    check.equal(answered.status, 'answered', 'a valid answer closes the question')
+    const replayAnswer = await callTool('factory_answer', memberCtx(workspace, makeStore(workspace), 'qa-answer-replay', peer.sessionId, peer.role), {
+      factoryId: id,
+      questionId: asked.questionId,
+      answer: '空态用占位文案；错误态显示错误原因与重试入口。',
+      requestId: 'qa-answer-1',
+    })
+    check.equal(replayAnswer.duplicate, true, 'a same-requestId answer must be a duplicate')
+    const qaStatus = await callTool('factory_status', captainCtx(workspace, makeStore(workspace), 'qa-status'), { factoryId: id })
+    const qaRow = (qaStatus.qa ?? []).find((row) => row.id === asked.questionId)
+    check.ok(qaRow !== undefined && qaRow.status === 'answered' && qaRow.answeredBy === peer.role, 'factory_status.qa must expose the answered question')
+  }
+
   const registered = await makeStore(workspace).listArtifacts(id)
   check.ok(
     registered.some((row) => row.path === 'PRD.md'),

@@ -616,6 +616,8 @@ export interface FactoryState {
   members: MemberState[]
   stages: StageStateRec[]
   dod: DodState[]
+  /** Controlled member-to-member Q&A ledger, oldest first (bounded). */
+  qa?: QaRecord[]
   /** Running-plan revisions, oldest first; passed stages are preserved. */
   revisions?: PlanRevision[]
   /**
@@ -646,6 +648,25 @@ export interface PlanRevision {
   readonly resetStages: readonly string[]
   readonly preservedPassed: readonly string[]
   readonly approvalRequired: boolean
+}
+
+/** One durable controlled member-to-member question (factory_ask / factory_answer). */
+export interface QaRecord {
+  readonly id: string
+  readonly from: string
+  readonly to: string
+  readonly stage?: string
+  readonly question: string
+  readonly createdAt: number
+  readonly expiresAt: number
+  status: 'open' | 'answered' | 'cancelled'
+  answer?: string
+  answeredAt?: number
+  answeredBy?: string
+  requestId?: string
+  answerRequestId?: string
+  askMessageId?: string
+  answerMessageId?: string
 }
 
 /** One sampled progress fingerprint; detects repeated no-change writes. */

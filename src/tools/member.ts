@@ -1,6 +1,6 @@
 /**
- * member.ts — the **3 member tools** (`factory_report` / `factory_inbox` /
- * `factory_block`), as `defineTool` definitions.
+ * member.ts — the **5 member tools** (`factory_report` / `factory_inbox` /
+ * `factory_block` / `factory_ask` / `factory_answer`), as `defineTool` definitions.
  *
  * These are the member-facing factory tools. On DSH 0.3 the captain tools are
  * hidden from delegated agents by per-Agent `AgentToolRegistry.set(...)` sets
@@ -23,7 +23,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ParameterPropertySpec, ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
 
 import { MEMBER_BASE_TOOL_NAMES } from '../runtime/tool-surface.js'
-import { blockFromMember, readMemberInbox, reportFromMember } from './engine.js'
+import { answerMember, askMember, blockFromMember, readMemberInbox, reportFromMember } from './engine.js'
 import { renderToolResult, resolveToolCall, type FactoryToolConfig } from './context.js'
 
 /* ---------------------------------------------------------------- fragments */
@@ -68,7 +68,7 @@ const INBOX_ROWS = {
 /* ------------------------------------------------------------ registration */
 
 /**
- * Registers the 3 member tools into the shared registry.
+ * Registers the 5 member tools into the shared registry.
  *
  * Called before the captain tools (`tools/index.ts`): the spawn preflight in
  * `runtime/tool-surface` checks these names against the live registry, so they
@@ -239,6 +239,105 @@ export function registerFactoryMemberTools(ctx: Context, config: FactoryToolConf
         async execute(args, exec) {
           const call = resolveToolCall(exec, config)
           return await blockFromMember(call, args)
+        },
+      }),
+    ),
+  )
+
+  /* ----------------------------------------------------------- factory_ask */
+
+  effect(
+    'factory_ask',
+    ctx.tools.register(
+      defineTool({
+        name: 'factory_ask',
+        description:
+          '成员向另一名已激活成员提出**受控的、持久化的问题**（不是自由群聊）：写入 factory.json.qa 与对方邮箱，'
+          + '带 TTL（默认 15 分钟）、防等待环、最多 20 条未关闭；同一 requestId 重试返回原问题。'
+          + '被提问者用 factory_answer(questionId, answer=...) 回答，或任一方 cancel=true 取消。'
+          + '何时用：reviewer 向 implementer 追问接口/边界/验收细节，且不应打断阶段推进；不要用本工具聊无关话题。',
+        parameters: {
+          factoryId: FACTORY_ID,
+          to: { type: 'string', required: true, description: '被提问的成员角色 id（必须是本工厂已激活成员，不能是自己）。' },
+          question: { type: 'string', required: true, description: '要问的具体问题（会被落盘并投递到对方收件箱）。' },
+          stage: { type: 'string', description: '关联阶段 id；省略时用你当前阶段。' },
+          ttlMinutes: { type: 'number', description: '有效期（分钟，1–1440，默认 15）；过期后不能再回答。' },
+          requestId: { type: 'string', description: '可选幂等键：同一成员重复提问同一个 requestId 时返回原问题。' },
+          deliver: { type: 'boolean', description: '默认 true；false 时只写邮箱、不唤醒对方。' },
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              summary: { type: 'string', required: true },
+              factoryId: { type: 'string', required: true },
+              questionId: { type: 'string', required: true },
+              from: { type: 'string', required: true },
+              to: { type: 'string', required: true },
+              stage: { type: 'string' },
+              status: { type: 'string', required: true },
+              createdAt: { type: 'number', required: true },
+              expiresAt: { type: 'number', required: true },
+              delivered: { type: 'boolean', required: true },
+              deliveryError: { type: 'string' },
+              messageId: { type: 'string', required: true },
+              duplicate: { type: 'boolean' },
+              nextAction: { type: 'string', required: true },
+            },
+          },
+          render: (_args, value) => renderToolResult(String(value.summary), value),
+        },
+        async execute(args, exec) {
+          const call = resolveToolCall(exec, config)
+          return await askMember(call, args)
+        },
+      }),
+    ),
+  )
+
+  /* -------------------------------------------------------- factory_answer */
+
+  effect(
+    'factory_answer',
+    ctx.tools.register(
+      defineTool({
+        name: 'factory_answer',
+        description:
+          '回答（或取消）factory_ask 创建的问题：只有被提问者能回答；提问者/被提问者可 cancel=true 取消；'
+          + '已回答/已取消/已过期的问题拒绝再次处理；同一 requestId 重试返回原结果。回答会写回提问者邮箱并投递。'
+          + '何时用：你收到【成员提问】或 factory_status.qa 中有待回答的问题时。',
+        parameters: {
+          factoryId: FACTORY_ID,
+          questionId: { type: 'string', required: true, description: 'factory_ask 返回的提问 id。' },
+          answer: { type: 'string', description: '回答内容（cancel=false/缺省时必填）。' },
+          cancel: { type: 'boolean', description: 'true 表示取消这次提问（提问者或被提问者都可取消）。' },
+          requestId: { type: 'string', description: '可选幂等键：同一成员重复回答同一个 requestId 时返回原结果。' },
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              summary: { type: 'string', required: true },
+              factoryId: { type: 'string', required: true },
+              questionId: { type: 'string', required: true },
+              from: { type: 'string', required: true },
+              to: { type: 'string', required: true },
+              status: { type: 'string', required: true },
+              answeredBy: { type: 'string', required: true },
+              delivered: { type: 'boolean', required: true },
+              deliveryError: { type: 'string' },
+              messageId: { type: 'string' },
+              duplicate: { type: 'boolean' },
+              nextAction: { type: 'string', required: true },
+            },
+          },
+          render: (_args, value) => renderToolResult(String(value.summary), value),
+        },
+        async execute(args, exec) {
+          const call = resolveToolCall(exec, config)
+          return await answerMember(call, args)
         },
       }),
     ),

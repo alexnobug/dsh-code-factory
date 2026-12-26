@@ -95,12 +95,14 @@
 
 ### 3.1 总表
 
-共 **16 个** `factory_*` 工具：**13 个**队长工具（`src/tools/captain.ts`）+ **3 个**成员工具（`src/tools/member.ts`）。队长工具**不外借给成员**；成员只有 `factory_report` / `factory_inbox` / `factory_block` 三个。表中 `*` 表示必填参数。
+共 **18 个** `factory_*` 工具：**13 个**队长工具（`src/tools/captain.ts`）+ **5 个**成员工具（`src/tools/member.ts`）。队长工具**不外借给成员**；成员只有 `factory_report` / `factory_inbox` / `factory_block` / `factory_ask` / `factory_answer` 三个。表中 `*` 表示必填参数。
 
 | 工具 | 用途 | 关键参数（代码派生） | 何时用 | 返回什么 | 幂等 |
 |---|---|---|---|---|---|
 | `factory_plan` | 生成 staged 计划（唯一规划入口） | `brief*`、`name`、`taskType`、`members[]`、`maxMembers` | 用户给了目标、还没有已批准的计划时 | 计划详情 + `factoryId` + `team` / `stages` + `notes` + `nextAction` | 是（同一 brief 复用已有 staged 计划，`reusedPlan=true`） |
 | `factory_edit_plan` | staged 修改计划；running/halted 用 `reason` 做运行中修订（更新 brief、可选重置 `fromStage` 起的未完成后缀、可选重新审批） | `factoryId*`、`brief`、`name`、`taskType`、`members[]`、`maxMembers`、`note`、`reason`、`fromStage`、`requireApproval` | staged 编辑；或运行中需要改需求/回退未完成阶段 | 计划详情 + `changedFields` + `editedAt`；运行中另带 `revision` / `resetStages` / `preservedPassed` | 否（写 `revisions` 审计与可选阶段重置） |
+| `factory_ask` | 成员向另一名已激活成员提问（受控、持久化、带 TTL/防环） | `factoryId`、`to*`、`question*`、`stage`、`ttlMinutes`、`requestId`、`deliver` | reviewer/implementer 需要澄清接口、边界、验收细节时 | `questionId` / `from` / `to` / `status` / `expiresAt` / `delivered` / `messageId` | 是（写 `qa` 账本与双方邮箱；同 `requestId` 幂等） |
+| `factory_answer` | 回答或取消提问（仅被提问者可回答；双方可取消） | `factoryId`、`questionId*`、`answer`、`cancel`、`requestId` | 收到【成员提问】或 `factory_status.qa` 有待回答项时 | `questionId` / `status` / `answeredBy` / `messageId` | 是（状态改为 answered/cancelled 并回信；同 `requestId` 幂等） |
 | `factory_approve` | staged → running，按需唤醒成员（**唯一 spawn 入口**） | `factoryId*` | 用户明确说「可以 / 批准 / 开始」之后 | `decisions` / `spawned` / `missingRoles` + `nextAction` | 是（`alreadyApproved=true`，不重复 spawn） |
 | `factory_dispatch` | 推进当前阶段：算出"现在谁有活"并派发 | `factoryId*`、`stageId`、`findings[]`、`note` | 刚批准之后；阶段通过或被打回之后要往下走时 | 每个角色的决策（spawn / wake / rework / wait / skip / escalate）+ `nextAction` | 是（不重复派发；当前没有派发项时返回 `wait`） |
 | `factory_gate` | 对当前阶段做门禁裁决 | `factoryId*`、`stageId`、`findings[]`、`humanConfirm`、`minCommits` | 成员 `factory_report(status=done)` 之后；或阶段停在门禁要解封时 | `action`（advance / reject / escalate / await_approval / delivered）+ `detail` + `round` / `maxRounds` + `dod` | 否（裁决会推进/回退阶段并改轮次） |
@@ -123,6 +125,8 @@
 ```text
 factory_plan        brief*:string  name:string  taskType:enum  members:string[]  maxMembers:number
 factory_edit_plan   factoryId*:string  brief:string  name:string  taskType:enum  members:string[]  maxMembers:number  note:string  reason:string  fromStage:string  requireApproval:boolean
+factory_ask         factoryId:string  to*:string  question*:string  stage:string  ttlMinutes:number  requestId:string  deliver:boolean
+factory_answer      factoryId:string  questionId*:string  answer:string  cancel:boolean  requestId:string
 factory_approve     factoryId*:string
 factory_dispatch    factoryId*:string  stageId:string  findings:string[]  note:string
 factory_gate        factoryId*:string  stageId:string  findings:string[]  humanConfirm:boolean  minCommits:number
@@ -185,6 +189,18 @@ factory_dispatch → 等成员用 factory_report（完成）或 factory_block（
 - `requireApproval=true`：修订后把工厂置为 `halted`；必须等用户明确确认后 `factory_resume`，再 `factory_dispatch`。
 - 每次修订追加到 `factory.json.revisions`（最多 50 条，含 reason / resetStages / preservedPassed / approvalRequired），
   并在 `factory_status.revisions` 与审计 feed 可查。编制、任务类型、流水线仍不可在运行中修改。
+
+### 3.6 受控成员问答（`factory_ask` / `factory_answer`）
+
+- 成员可向**另一名已激活成员**提问（不能问自己）：问题写入 `factory.json.qa` 与对方邮箱（`kind=handoff`），
+  默认 TTL 15 分钟（1–1440 可调）；最多 20 条未关闭。
+- **防等待环**：若当前 open 提问图里已存在 `to → ... → from` 的路径，新增 `from → to` 会被拒绝。
+- **谁能回答**：只有被提问者 `to` 可以回答；提问者或被提问者可用 `cancel=true` 取消；
+  已回答/已取消/已过期的问题不能重复处理。`requestId` 让提问和回答都能顺序重试幂等。
+- 回答后写回提问者邮箱并尝试投递；`factory_status.qa` 投影展示 `open / expired / answered / cancelled`
+  与双方、提问、回答；过期的 `open` 记录在状态里派生为 `expired`，不会伪造已关闭。
+- 目的边界：用于阶段内横向澄清（reviewer ↔ implementer），不是自由群聊；队长仍通过 `factory_message` 协调，
+  重大问题走 `factory_block`。
 
 任何时候都可以用 `factory_status` 读磁盘真相来决策；需要留痕迹就用 `factory_message`。**不要凭记忆推进流水线**：每个工具返回里的 `nextAction` 才是权威指引（§9.1）。
 

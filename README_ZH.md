@@ -189,12 +189,12 @@ docs/               API 契约、角色与流水线规格、架构说明、E2E �
 - **`src/domain/` 会被打进浏览器产物**：领域层不允许有任何 host 侧依赖。
 - **当前状态（截至本次刷新 t29）**：**全部已落地并接线** —— 领域层（`src/domain/`，10 模块 / 4048 行）、
   持久层（`src/store/`，8 模块 / 5185 行）、成员运行时与门禁执行器（`src/runtime/`）、工具面 + 宿主入口
-  （`src/tools/` + `src/index.ts`，16 个 `factory_*` 工具）、提示词段落（`src/prompt/`，4 模块，order 118 已接线）、
+  （`src/tools/` + `src/index.ts`，18 个 `factory_*` 工具）、提示词段落（`src/prompt/`，4 模块，order 118 已接线）、
   HTTP 状态路由（`src/web/`，2 模块）、驾驶舱客户端（`src/client/`，6 模块 → `lib/client.js`）、`/factory` 命令
   （`src/command.ts`）。验证：`pnpm build` exit 0、`node scripts/verify.mjs` 104/104、`pnpm run doctor:install` 9/9、
   `node scripts/check-docs.mjs`（这些文档里的每个数字）。**多进程协调也已落地**：每次状态修改都会在
   `<root>/.locks/` 下取一个锁文件，第二个宿主在同一工作区上会等待（并能看到自己在等谁），而不是静默覆盖。
-  操作者手册已落地：[docs/usage.md](docs/usage.md)（两阶段协议 / 16 个工具 / 状态模型 / 五类门禁 / 打回循环 /
+  操作者手册已落地：[docs/usage.md](docs/usage.md)（两阶段协议 / 18 个工具 / 状态模型 / 五类门禁 / 打回循环 /
   人工审批点 / 故障排查）；能力边界见 [docs/limitations.md](docs/limitations.md)。各目录的模块数/行数在
   [docs/architecture.md](docs/architecture.md) §3，由 `scripts/check-docs.mjs` 强制对齐。
 

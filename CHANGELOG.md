@@ -59,6 +59,9 @@
 - P1 运行中修订计划：`factory_edit_plan` 在 `running`/`halted` 支持 `reason` + `brief` / `fromStage` /
   `requireApproval`；保留 `passed` 阶段，支持重置未完成后缀、结清旧 attempt、审计 `revisions`、
   `factory_status.revisions`，必要时置 halted 等用户重新确认；运行中仍不改编制/任务类型/流水线。
+- P1 受控成员问答：新增 `factory_ask` / `factory_answer`（成员工具 5 个、工具面 18 个）：
+  持久 `factory.json.qa`、TTL、直接/间接等待环拒绝、仅被提问者回答、双方可取消、`requestId` 幂等，
+  提问/回答写入邮箱并投递，`factory_status.qa` 派生展示 open/expired/answered/cancelled。
 
 ## [0.2.3] — 2026-11-14
 

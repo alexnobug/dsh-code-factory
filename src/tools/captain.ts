@@ -166,6 +166,28 @@ const COMMAND_ROWS = {
   },
 } as const satisfies ValueSchemaSpec
 
+/** Controlled member Q&A rows for factory_status. */
+const QA_ROWS = {
+  type: 'array',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      id: { type: 'string', required: true },
+      from: { type: 'string', required: true },
+      to: { type: 'string', required: true },
+      stage: { type: 'string' },
+      question: { type: 'string', required: true },
+      status: { type: 'string', required: true },
+      createdAt: { type: 'number', required: true },
+      expiresAt: { type: 'number', required: true },
+      answer: { type: 'string' },
+      answeredAt: { type: 'number' },
+      answeredBy: { type: 'string' },
+    },
+  },
+} as const satisfies ValueSchemaSpec
+
 /** Running-plan revision audit rows for factory_status. */
 const REVISION_ROWS = {
   type: 'array',
@@ -958,6 +980,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
               },
               recovery: RECOVERY_ROWS,
               revisions: REVISION_ROWS,
+              qa: QA_ROWS,
               evolution: EVOLUTION_SUMMARY,
               inbox: INBOX_ALERT_ROWS,
               notes: { type: 'array', required: true, items: { type: 'string' } },

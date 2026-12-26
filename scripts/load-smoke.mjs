@@ -6,7 +6,7 @@
  * `scripts/verify.mjs` only ever loads `lib/domain`, `lib/store` and `lib/runtime`
  * **in-process**; nothing in this repository has ever exercised the DSH host's real
  * load path — `lib/index.js` (the Cordis entry), `lib/command.js` and
- * `lib/tools/*` — so “does the plugin actually mount and register its 16 tools in
+ * `lib/tools/*` — so “does the plugin actually mount and register its 18 tools in
  * a real profile” was discoverable only by a human following `docs/E2E-ACCEPTANCE.md`
  * §2.0 by hand. This drill automates exactly that, and automates it *safely*.
  *
@@ -128,7 +128,7 @@ const STAGES = [
   'B the shipped template alone exposes no factory tool',
   'C this repository installs into the scratch profile',
   'D the composed profile tree really carries the plugin',
-  'E the live composition registers all sixteen factory tools',
+  'E the live composition registers all eighteen factory tools',
   'F the packed release artifact installs and composes',
 ]
 const TOTAL_STAGES = STAGES.length
@@ -543,9 +543,9 @@ try {
   expectedToolNames = [...surfaceModule.FACTORY_TOOL_NAMES]
   const captainNames = [...surfaceModule.CAPTAIN_TOOL_NAMES]
   const memberNames = [...surfaceModule.MEMBER_BASE_TOOL_NAMES]
-  expectEqual('the tool surface declares sixteen tools', expectedToolNames.length, 16)
+  expectEqual('the tool surface declares eighteen tools', expectedToolNames.length, 18)
   expectEqual('the tool surface declares thirteen captain tools', captainNames.length, 13)
-  expectEqual('the tool surface declares three member tools', memberNames.length, 3)
+  expectEqual('the tool surface declares five member tools', memberNames.length, 5)
 
   const after = observeTools()
   expectEqual('booting the composed profile exits 0', after.boot.status, 0)

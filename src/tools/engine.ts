@@ -1,7 +1,7 @@
 /**
  * engine.ts — the public surface of the factory orchestration engine.
  *
- * This file is a barrel: the 16 tool handlers and {@link ledgerFor} used to
+ * This file is a barrel: the 18 tool handlers and {@link ledgerFor} used to
  * live in this single ~3.3k-line module, and review finding M5 split them by
  * tool domain. The modules behind them are:
  *
@@ -15,13 +15,14 @@
  *   - `./engine/status.js` — `factory_status`;
  *   - `./engine/reuse.js` — `factory_reuse` (cross-project reuse library);
  *   - `./engine/members.js` — `factory_report` / `factory_inbox` /
- *     `factory_block` / `factory_message`;
+ *     `factory_block` / `factory_message`; `./engine/qa.js` — `factory_ask` /
+ *     `factory_answer`;
  *   - `./engine/delivery.js` — `factory_dod_check` / `factory_deliver` /
  *     `factory_halt` / `factory_resume` / `factory_delete`.
  *
  * The export set below is machine-checked: `scripts/engine-drill.mjs` stage
  * `00-surface` asserts that the **function** exports of `lib/tools/engine.js`
- * are exactly the 16 tool handlers plus `ledgerFor`. Never widen it — add a
+ * are exactly the 18 tool handlers plus `ledgerFor`. Never widen it — add a
  * helper to the module that needs it, not here.
  *
  * @module dsh-code-factory/tools/engine
@@ -41,5 +42,7 @@ export { gateFactory } from './engine/gate.js'
 export type { GateFactoryInput, GateFactoryResult } from './engine/gate.js'
 export { messageFactory, reportFromMember, readMemberInbox, blockFromMember } from './engine/members.js'
 export type { MessageFactoryInput, MessageFactoryResult, MemberReportInput, MemberReportResult, MemberInboxInput, InboxRow, MemberInboxResult, MemberBlockInput, MemberBlockResult } from './engine/members.js'
+export { askMember, answerMember } from './engine/qa.js'
+export type { AskMemberInput, AskMemberResult, AnswerMemberInput, AnswerMemberResult } from './engine/qa.js'
 export { checkDod, haltFactory, resumeFactory, deliverFactory, deleteFactory } from './engine/delivery.js'
 export type { DodCheckInput, DodCheckResult, HaltFactoryInput, HaltFactoryResult, ResumeFactoryInput, ResumeFactoryResult, DeliverFactoryInput, DeliverFactoryResult, DeleteFactoryInput, DeleteFactoryResult } from './engine/delivery.js'
