@@ -250,6 +250,22 @@ factory_dispatch → 等成员用 factory_report（完成）或 factory_block（
 - 边界：当前插件只拦截 factory 级高风险操作；DSH 宿主通用工具（任意 shell 删除、外发、凭据读取）
   仍需宿主级 tool approval hook 才能逐调用拦截；secrets vault/注入仍未实现。
 
+### 3.11 只读本地 CLI（P2 本地接口起点）
+
+包内新增 bin `dsh-code-factory`（`scripts/factory-cli.mjs`），不启动服务、不需要 token、默认只读：
+
+```text
+dsh-code-factory list [--json] [--workspace <dir>] [--state-dir <leaf>]
+dsh-code-factory status [factoryId] [--json]
+dsh-code-factory evidence [factoryId] [--json]
+```
+
+- `list`：工厂索引（id / name / phase / taskType / pipeline / updatedAt）；
+- `status`：阶段、成员状态（不含 session id）、任务、DoD 摘要、提问计数、修订审计、风险审批计数、工件哈希；
+- `evidence`：工件路径 + bytes + sha256、阶段门禁证据、DoD 逐条、风险审批结果；
+- 输出经过 `redactSecrets`，不返回原始成员对话、session id、邮箱正文或秘密；
+- 本切片先做只读 CLI；控制型 loopback HTTP API / MCP（创建计划、批准、裁决）尚未实现，后续 P2 继续。
+
 任何时候都可以用 `factory_status` 读磁盘真相来决策；需要留痕迹就用 `factory_message`。**不要凭记忆推进流水线**：每个工具返回里的 `nextAction` 才是权威指引（§9.1）。
 
 ---

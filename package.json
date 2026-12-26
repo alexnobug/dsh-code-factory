@@ -8,7 +8,8 @@
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
   "bin": {
-    "dsh-code-factory-doctor": "scripts/doctor.mjs"
+    "dsh-code-factory-doctor": "scripts/doctor.mjs",
+    "dsh-code-factory": "scripts/factory-cli.mjs"
   },
   "exports": {
     ".": {
@@ -34,7 +35,8 @@
     "ROLLBACK.md",
     "types",
     "scripts/doctor.mjs",
-    "scripts/profile-backup.mjs"
+    "scripts/profile-backup.mjs",
+    "scripts/factory-cli.mjs"
   ],
   "keywords": [
     "dsh",
@@ -76,6 +78,7 @@
     "verify": "node scripts/verify.mjs",
     "drill:gates": "node scripts/gates-drill.mjs --quiet",
     "drill:engine": "node scripts/engine-drill.mjs --quiet",
+    "drill:cli": "node scripts/cli-drill.mjs",
     "drill:delivery": "node scripts/delivery-drill.mjs --quiet",
     "check:coverage": "node scripts/coverage-gate.mjs --quiet",
     "check:coverage:self": "node scripts/coverage-gate.mjs --selftest",

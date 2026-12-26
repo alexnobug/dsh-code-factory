@@ -75,6 +75,9 @@
   （真正交付时）、`factory_reuse`（harvest/apply）接 DSH `ctx.approval.request`，仅 `allowed-once`
   放行，缺失/拒绝/取消/异常均 fail-closed；`factory.json.riskApprovals` 与 `factory_status.riskApprovals`
   记录审批审计。宿主通用工具级 hook 与 secrets vault 仍未覆盖。
+- P2 只读本地 CLI：新增 `dsh-code-factory` bin（`scripts/factory-cli.mjs`），支持 `list` / `status` /
+  `evidence`、`--json`、`--workspace` / `--state-dir`；只读安全投影（脱敏、无原始会话/邮箱正文/session id）。
+  控制型 loopback HTTP API / MCP 尚未实现。
 
 ## [0.2.3] — 2026-11-14
 
