@@ -108,7 +108,7 @@
 | `factory_reuse` | 跨项目复用库：检索/沉淀/复制已交付系统的模块与文档 | `action*`（list / search / harvest / apply）、`query`、`taskType`、`tags[]`、`kind`、`limit`、`factoryId`、`paths[]`、`name`、`description`、`taskTypes[]`、`entryId`、`targetDir`、`overwrite` | 已交付工厂沉淀可复用资产；新项目规划命中时检索/复制到 `reuse/`；确认后按项目需求改造 | `entries[]` / `entry` / `appliedFiles[]` / `targetDir` / `notes` / `nextAction` | 否（harvest/apply 写库或工作区；search/list 只读） |
 | `factory_message` | 往某个收件人的邮箱写一条消息，默认同时投递 | `factoryId*`、`to*`、`content*`、`kind`、`stage`、`round`、`deliver` | 给成员补指令或背景；给自己（`to=captain`）留审计记录 | `messageId`、`delivered`、`via` / `mode`、`error` | 否（每次新增一条消息） |
 | `factory_dod_check` | 跑 DoD 总验收并把结果写进 `factory.json` | `factoryId*`、`minCommits` | 交付之前必跑；也可用来查看"还差哪几条" | `ok` / `passed` / `failed` / `pending` + `items` + `commands` + `missing` | 基本幂等（刷新同一批结果；会真实重跑命令） |
-| `factory_halt` | 暂停工厂（磁盘状态保留） | `factoryId*`、`reason` | 用户说「先停一下」或需要人工介入时 | `phase=halted`、`interrupted` / `failed` | 是（`alreadyHalted=true`） |
+| `factory_halt` | 暂停工厂（磁盘状态保留）；默认立即中断在跑成员，`mode=pause` 为软暂停 | `factoryId*`、`reason`、`mode` | 用户说「先停一下」或需要人工介入时 | `phase=halted`、`mode`、`interrupted` / `failed` | 是（`alreadyHalted=true`） |
 | `factory_resume` | 恢复被暂停的工厂 | `factoryId*`、`reason*` | 用户明确要求继续时（要写明在哪儿说的） | `phase=running`、`currentStage` | 是（`alreadyRunning=true`）；它**不派发**工作 |
 | `factory_deliver` | 交付（会重新跑一次 DoD） | `factoryId*`、`deliveryPath`、`note`、`minCommits` | `factory_dod_check` 全绿之后，作为最后一步 | `delivered`、`dodPassed` / `dodTotal`、`blocked` | 是（`alreadyDelivered=true`） |
 | `factory_delete` | 结束工厂：默认归档，可选真删 | `factoryId*`、`mode`（archive / destroy）、`confirm` | 用户确认不再需要这个工厂时 | `mode`、`archived` / `removed`、`drained`、`path` | 基本幂等（已结束的工厂不会重复回收成员；`destroy` 必须 `confirm=true`） |
@@ -130,7 +130,7 @@ factory_status      factoryId:string  sessionId:string  feedLimit:number
 factory_reuse       action*:enum(list|search|harvest|apply)  query:string  taskType:string  tags:string[]  kind:enum  limit:number  factoryId:string  paths:string[]  name:string  description:string  taskTypes:string[]  entryId:string  targetDir:string  overwrite:boolean
 factory_message     factoryId*:string  to*:string  content*:string  kind:enum  stage:string  round:number  deliver:boolean
 factory_dod_check   factoryId*:string  minCommits:number
-factory_halt        factoryId*:string  reason:string
+factory_halt        factoryId*:string  reason:string  mode?:stop|pause
 factory_resume      factoryId*:string  reason*:string
 factory_deliver     factoryId*:string  deliveryPath:string  note:string  minCommits:number
 factory_delete      factoryId*:string  mode:enum(archive|destroy)  confirm:boolean
@@ -353,7 +353,9 @@ factory_dispatch → 等成员用 factory_report（完成）或 factory_block（
 ### 8.3 暂停与恢复
 
 - **你说**：「先停一下」，或说出需要人工介入的具体问题。
-- **会发生**：`factory_halt` → `phase=halted`，正在工作的成员被中断，**磁盘状态与成员会话都保留**；重复调用返回 `alreadyHalted=true`。
+- **会发生**：`factory_halt` → `phase=halted`，**磁盘状态与成员会话都保留**；重复调用返回 `alreadyHalted=true`。
+  - 默认 `mode=stop`：立即中断正在工作的成员；
+  - `mode=pause`：**软暂停**——只停止推进与新的派发，正在跑的成员继续完成并可以回报；需要立即中断时再发一次 `factory_halt mode=stop`。
 - **恢复**：你说「继续」（队长会用 `factory_resume`，`reason` 必填：写清你在哪儿说要继续）→ `phase=running`。注意 `factory_resume` **不派发**任何工作，队长还要 `factory_dispatch` 才会重新动起来。
 
 ### 8.4 交付

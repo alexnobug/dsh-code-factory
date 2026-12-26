@@ -40,6 +40,8 @@
   `engines.dsh: ^0.3.0-rc.5`；`compatibility.json` 同步为 `0.3.0-rc.5`。
 - 真实 DSH load smoke 探针改用 `ctx.tools.getAll()`（`schemas()` 已移除），
   16 个 factory 工具、45-tool registry 重新实测通过。
+- 新增**软暂停**：`factory_halt mode=pause` 只停止推进/派发，在跑成员继续完成并回报；
+  默认 `mode=stop` 保持原有立即中断语义。`factory_resume` 两条路径共用。
 
 ## [0.2.3] — 2026-11-14
 

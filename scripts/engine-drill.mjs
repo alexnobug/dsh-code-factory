@@ -1504,6 +1504,48 @@ stage('13-halt-resume', 'factory_halt parks the factory and factory_resume resto
       reason: '再确认一次',
     })
     check.equal(replay.alreadyRunning, true, 'resuming a running factory is idempotent')
+
+    // Soft pause: stop advancing/dispatching without interrupting the member
+    // that already holds the current turn. A fresh factory is needed because
+    // the hard halt above already interrupted the first roster.
+    const plannedSoft = await callTool('factory_plan', captainCtx(ws, makeStore(ws), 'h-plan-soft'), {
+      brief: `${BRIEF}（软暂停测试）`,
+    })
+    const approvedSoft = await callTool('factory_approve', captainCtx(ws, makeStore(ws), 'h-approve-soft'), {
+      factoryId: plannedSoft.factoryId,
+    })
+    check.ok(approvedSoft.spawned.length >= 1, 'the soft-pause fixture needs a working member')
+    const beforeSoft = await readRecord(ws, plannedSoft.factoryId)
+    const workingBefore = beforeSoft.members.filter((row) => row.status === 'working').length
+    const pausedSoft = await callTool('factory_halt', captainCtx(ws, makeStore(ws), 'h-halt-soft'), {
+      factoryId: plannedSoft.factoryId,
+      mode: 'pause',
+      reason: '等待用户补充范围，但让在跑工作完成',
+    })
+    check.equal(pausedSoft.phase, 'halted', 'soft pause must park the factory')
+    check.equal(pausedSoft.mode, 'pause', 'soft pause must report its mode')
+    check.deepEqual(pausedSoft.interrupted, [], 'soft pause must not interrupt an in-flight member')
+    const onDiskSoft = await readRecord(ws, plannedSoft.factoryId)
+    check.equal(
+      onDiskSoft.members.filter((row) => row.status === 'working').length,
+      workingBefore,
+      'soft pause must leave the in-flight member working (and able to report)',
+    )
+    const softDispatchRefused = await rejects('dispatch(a softly paused factory)', () =>
+      callTool('factory_dispatch', captainCtx(ws, makeStore(ws), 'h-dispatch-soft'), {
+        factoryId: plannedSoft.factoryId,
+      }))
+    check.ok(/halted|暂停/u.test(softDispatchRefused), `soft pause must refuse dispatch: ${oneLine(softDispatchRefused)}`)
+    const softResumed = await callTool('factory_resume', captainCtx(ws, makeStore(ws), 'h-resume-soft'), {
+      factoryId: plannedSoft.factoryId,
+      reason: '用户确认继续',
+    })
+    check.equal(softResumed.phase, 'running', 'soft pause is resumed through the same resume path')
+    check.equal(
+      (await readRecord(ws, plannedSoft.factoryId)).members.filter((row) => row.status === 'working').length,
+      workingBefore,
+      'resume must not re-staff or interrupt a softly paused member',
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -141,6 +141,13 @@ export async function checkDod(call: ToolCallContext, input: DodCheckInput): Pro
 export interface HaltFactoryInput {
   readonly factoryId: string
   readonly reason?: string
+  /**
+   * `stop` (default) interrupts in-flight members so the pipeline is fully
+   * parked; `pause` is a soft pause: stop advancing/dispatching while letting
+   * already-running turns finish and report. The state machine only adds the
+   * parked phase, so both modes are resumed with `factory_resume`.
+   */
+  readonly mode?: 'stop' | 'pause'
 }
 /** Result of {@link haltFactory}. */
 export interface HaltFactoryResult {
@@ -148,17 +155,20 @@ export interface HaltFactoryResult {
   readonly factoryId: string
   readonly phase: string
   readonly alreadyHalted: boolean
+  /** Which pause mode was applied (optional for backwards-compatible callers). */
+  readonly mode?: 'stop' | 'pause'
   readonly interrupted: string[]
   readonly failed: string[]
   readonly reason: string
   readonly nextAction: string
 }
-/** Stops the pipeline: interrupts every working member and parks the factory. */
+/** Stops/pauses the pipeline: parks the factory; `stop` also interrupts working members. */
 export async function haltFactory(call: ToolCallContext, input: HaltFactoryInput): Promise<HaltFactoryResult> {
   const factoryId = requireFactoryId(input.factoryId)
   const head = await loadFactory(call, factoryId)
   requireCaptainOf(call, head)
   const reason = optional(input.reason) ?? '队长/用户要求暂停'
+  const mode: 'stop' | 'pause' = input.mode === 'pause' ? 'pause' : 'stop'
 
   if (head.phase === 'halted') {
     return {
@@ -166,6 +176,7 @@ export async function haltFactory(call: ToolCallContext, input: HaltFactoryInput
       factoryId,
       phase: head.phase,
       alreadyHalted: true,
+      mode,
       interrupted: [],
       failed: [],
       reason,
@@ -182,36 +193,50 @@ export async function haltFactory(call: ToolCallContext, input: HaltFactoryInput
     }
     const interrupted: string[] = []
     const failed: string[] = []
-    for (const member of current.members) {
-      const sessionId = member.sessionId
-      if (sessionId === undefined || sessionId === '') continue
-      if (member.status !== 'working' && member.status !== 'rework') continue
-      const result = interruptMember(call.plugin, call.caller, sessionId)
-      if (result.ok) {
-        interrupted.push(canonicalRoleId(member.role))
-        transitionMember(member, 'idle', call.store.now())
-      } else {
-        failed.push(`${canonicalRoleId(member.role)}: ${result.error ?? '中断失败'}`)
+    if (mode === 'stop') {
+      for (const member of current.members) {
+        const sessionId = member.sessionId
+        if (sessionId === undefined || sessionId === '') continue
+        if (member.status !== 'working' && member.status !== 'rework') continue
+        const result = interruptMember(call.plugin, call.caller, sessionId)
+        if (result.ok) {
+          interrupted.push(canonicalRoleId(member.role))
+          transitionMember(member, 'idle', call.store.now())
+        } else {
+          failed.push(`${canonicalRoleId(member.role)}: ${result.error ?? '中断失败'}`)
+        }
       }
     }
     transitionPhase(current, 'halted', call.store.now())
     return { interrupted, failed }
   })
 
-  await captainNote(call, factoryId, `[已暂停] ${reason}；中断成员: ${value.interrupted.join('、') || '（无工作成员）'}`)
+  await captainNote(
+    call,
+    factoryId,
+    mode === 'pause'
+      ? `[软暂停] ${reason}；推进已停，在跑成员继续`
+      : `[已暂停] ${reason}；中断成员: ${value.interrupted.join('、') || '（无工作成员）'}`,
+  )
 
   return {
     summary:
-      `工厂 ${factoryId} 已暂停（halted）：中断 ${value.interrupted.length} 个成员`
-      + (value.failed.length > 0 ? `，${value.failed.length} 个中断失败` : '')
-      + '。磁盘状态保留，未回收任何成员会话。',
+      mode === 'pause'
+        ? `工厂 ${factoryId} 已软暂停（halted）：停止推进与派发，在跑成员不被中断，可继续完成并回报。`
+        : `工厂 ${factoryId} 已暂停（halted）：中断 ${value.interrupted.length} 个成员`
+          + (value.failed.length > 0 ? `，${value.failed.length} 个中断失败` : '')
+          + '。磁盘状态保留，未回收任何成员会话。',
     factoryId,
     phase: state.phase,
     alreadyHalted: false,
+    mode,
     interrupted: value.interrupted,
     failed: value.failed,
     reason,
-    nextAction: '说明暂停原因；恢复时用 factory_resume（必须写明原因），再 factory_dispatch 继续。',
+    nextAction:
+      mode === 'pause'
+        ? '停止推进；在跑成员仍可回报。需要继续时用 factory_resume（附原因），再 factory_dispatch；若要立即中断在跑成员，用 factory_halt mode=stop。'
+        : '说明暂停原因；恢复时用 factory_resume（必须写明原因），再 factory_dispatch 继续。',
   }
 }
 /** Arguments of {@link resumeFactory}. */

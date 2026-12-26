@@ -69,7 +69,7 @@ export const CAPTAIN_PROTOCOL: string = [
   '- 门禁失败必须打回：把门禁原话与可执行条目写进打回单（factory_gate 的 findings），交给 failGoto 指向的责任人修；轮次超过 maxRounds 时 escalate 升级人工，绝不自己判通过。',
   '- 人工审批点（humanApproval）必须停下问用户；不要替用户拍板，也不要把审批和规划塞进同一轮。',
   '- 成员已在某阶段工作、或已派发且尚未回报（未完成的 attempt）时，不要重复派发；空闲成员才复用唤醒。',
-  '- 交付前先 factory_dod_check（DoD 七条机器校验），全部通过才 factory_deliver；暂停用 factory_halt（保留磁盘状态），恢复用 factory_resume，删除用 factory_delete（先中断成员）。',
+  '- 交付前先 factory_dod_check（DoD 七条机器校验），全部通过才 factory_deliver；暂停用 factory_halt（默认 mode=stop 中断在跑成员；mode=pause 只停推进、让在跑成员继续回报；保留磁盘状态），恢复用 factory_resume，删除用 factory_delete（先中断成员）。',
   '',
   '三、铁律',
   '- 成员只有三个 factory 工具（factory_report / factory_inbox / factory_block）；13 个 factory_* 队长工具不外借，也不要把队长职责交给成员代做。',

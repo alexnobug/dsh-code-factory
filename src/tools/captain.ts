@@ -1065,11 +1065,17 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
       defineTool({
         name: 'factory_halt',
         description:
-          '暂停工厂：中断正在工作的成员，phase 置为 halted（磁盘状态保留，不回收成员会话）。'
+          '暂停工厂：phase 置为 halted（磁盘状态保留，不回收成员会话）。默认 mode=stop 会中断正在工作的成员；'
+          + 'mode=pause 是软暂停：停止推进/派发，但让在跑成员继续完成并回报。'
           + '何时用：用户要求「先停一下」、或需要人工介入时。重复调用是幂等的。恢复要用 factory_resume。',
         parameters: {
           factoryId: FACTORY_ID,
           reason: { type: 'string', description: '暂停原因（用户原话或当前卡点），会记进 feed。' },
+          mode: {
+            type: 'string',
+            enum: ['stop', 'pause'],
+            description: 'stop（默认）立即中断在跑成员；pause 只停推进，在跑成员继续并回报。',
+          },
         },
         output: {
           schema: {
@@ -1080,6 +1086,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
               factoryId: { type: 'string', required: true },
               phase: { type: 'string', required: true },
               alreadyHalted: { type: 'boolean', required: true },
+              mode: { type: 'string', enum: ['stop', 'pause'] },
               interrupted: { type: 'array', required: true, items: { type: 'string' } },
               failed: { type: 'array', required: true, items: { type: 'string' } },
               reason: { type: 'string', required: true },
