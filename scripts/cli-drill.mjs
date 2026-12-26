@@ -2,7 +2,7 @@
 /** Offline smoke for the read-only local CLI (P2 bridge foundation). */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -49,8 +49,18 @@ try {
   assert.equal(evidence.artifacts[0].path, artifact.path)
   assert.equal(evidence.artifacts[0].sha256, artifact.sha256)
   assert.equal(JSON.stringify(evidence).includes('sk-abcdef1234567890'), false, 'evidence must not leak secrets')
+  const outFile = join(workspace, 'factory-export.json')
+  run('export', '--out', outFile, '--json')
+  const exportedText = await readFile(outFile, 'utf8')
+  const exported = JSON.parse(exportedText)
+  assert.equal(exported.schema, 'dsh-code-factory.export/v1')
+  assert.equal(exported.factoryId, saved.id)
+  assert.equal(exported.artifacts[0].sha256, artifact.sha256)
+  assert.equal(exportedText.includes('sk-abcdef1234567890'), false, 'export must not leak secrets')
+  assert.equal(exportedText.includes('captain-cli-smoke-session'), false, 'export must not leak session ids')
+  assert.equal(exportedText.includes('raw inbox secret'), false, 'export must not include raw mail')
   assert.match(run('--help'), /read-only local factory CLI/u)
-  process.stdout.write('SUCCESS: cli drill — read-only list/status/evidence and redaction passed\n')
+  process.stdout.write('SUCCESS: cli drill — read-only list/status/evidence/export and redaction passed\n')
 } finally {
   await rm(workspace, { recursive: true, force: true })
 }

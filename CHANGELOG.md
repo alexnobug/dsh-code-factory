@@ -84,6 +84,9 @@
 - P2 只读 stdio MCP server：新增 `dsh-code-factory-mcp` bin（`scripts/factory-mcp.mjs`），支持
   initialize/tools/list/tools/call，暴露 `factory_list` / `factory_status` / `factory_evidence` 只读安全投影；
   `scripts/mcp-drill.mjs` 覆盖协议握手与调用；控制型 MCP 尚未实现。
+- P2 运维导出：只读 CLI 新增 `export [factoryId] [--out <file>]`，输出 `dsh-code-factory.export/v1`
+  安全证据包（状态/工件哈希/门禁/DoD/任务/审计摘要；不含原始对话/session id/秘密），可用于归档与交接；
+  不修改工厂状态。`cli-drill` 覆盖脱敏与导出。
 
 ## [0.2.3] — 2026-11-14
 

@@ -14,7 +14,7 @@
  * operations (plan/approve/gate) and a token-scoped loopback API/MCP server are
  * intentionally not part of this read-only first slice.
  */
-import { existsSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -22,13 +22,14 @@ const here = fileURLToPath(new URL('.', import.meta.url))
 const lib = (rel) => import(pathToFileURL(resolve(here, '..', 'lib', rel)).href)
 
 function parseArgs(argv) {
-  const out = { command: 'help', factoryId: undefined, json: false, workspace: process.cwd(), stateDir: '.code-factory' }
+  const out = { command: 'help', factoryId: undefined, json: false, workspace: process.cwd(), stateDir: '.code-factory', out: undefined }
   const positional = []
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
     if (arg === '--json') out.json = true
     else if (arg === '--workspace') out.workspace = argv[++index] ?? out.workspace
     else if (arg === '--state-dir') out.stateDir = argv[++index] ?? out.stateDir
+    else if (arg === '--out') out.out = argv[++index] ?? out.out
     else if (arg === '--help' || arg === '-h') out.command = 'help'
     else if (arg === '--version' || arg === '-v') out.command = 'version'
     else if (!arg.startsWith('-')) positional.push(arg)
@@ -44,6 +45,7 @@ Usage:
   dsh-code-factory list [--workspace <dir>] [--state-dir <leaf>] [--json]
   dsh-code-factory status [factoryId] [--workspace <dir>] [--json]
   dsh-code-factory evidence [factoryId] [--workspace <dir>] [--json]
+  dsh-code-factory export [factoryId] [--out <file>] [--workspace <dir>] [--json]
   dsh-code-factory --help | --version
 
 Safe by default: no raw member conversations, session ids, secrets or mutation.
@@ -64,7 +66,7 @@ async function main() {
   const pkg = JSON.parse((await import('node:fs')).readFileSync(resolve(here, '..', 'package.json'), 'utf8'))
   if (args.command === 'version') { output(args, { version: pkg.version }, pkg.version); return }
   if (args.command === 'help' || args.command === undefined) { output(args, { usage: HELP }, HELP); return }
-  if (!['list', 'status', 'evidence'].includes(args.command)) {
+  if (!['list', 'status', 'evidence', 'export'].includes(args.command)) {
     process.stderr.write(`unknown command: ${args.command}\n\n${HELP}`)
     process.exitCode = 2
     return
@@ -101,6 +103,41 @@ async function main() {
   const tasks = (state.tasks ?? []).map((task) => ({ id: task.id, title: safe(task.title), owner: task.owner, status: task.status, stage: task.stage, progress: task.progress === undefined ? undefined : safe(task.progress), result: task.result === undefined ? undefined : safe(task.result), notes: task.notes.length }))
   const stageView = state.stages.map((stage) => ({ id: stage.id, status: stage.status, round: stage.round, lastGate: stage.lastGate === undefined ? undefined : { type: stage.lastGate.type, ok: stage.lastGate.ok, at: stage.lastGate.at, detail: safe(stage.lastGate.detail) } }))
   const dodSummary = state.dod.length === 0 ? undefined : { passed: state.dod.filter((row) => row.status === 'passed' || row.ok === true).length, total: state.dod.length }
+
+  if (args.command === 'export') {
+    const bundle = {
+      schema: 'dsh-code-factory.export/v1',
+      exportedAt: new Date().toISOString(),
+      factoryId: state.id,
+      name: safe(state.name),
+      phase: state.phase,
+      taskType: state.taskType,
+      pipeline: state.pipeline,
+      securityTriggered: state.securityTriggered === true,
+      privacy: state.privacy === true,
+      updatedAt: state.updatedAt,
+      stages: stageView,
+      members: state.members.map((member) => ({ role: member.role, status: member.status, currentStage: member.currentStage, hasSession: typeof member.sessionId === 'string' && member.sessionId !== '' })),
+      dodSummary,
+      dod: state.dod.map((row) => ({ id: row.id, label: safe(row.label), ok: row.ok === true, status: row.status, evidence: safe(row.evidence) })),
+      tasks,
+      qa: qaCounts,
+      revisions: (state.revisions ?? []).map((row) => ({ revision: row.revision, at: row.at, briefChanged: row.briefChanged, fromStage: row.fromStage, resetStages: [...row.resetStages], preservedPassed: [...row.preservedPassed], approvalRequired: row.approvalRequired })),
+      riskApprovals: risk,
+      artifacts: artifacts.map((row) => ({ path: row.path, by: row.by, stage: row.stage, bytes: row.bytes, sha256: row.sha256, at: row.at })),
+      unread,
+      messageCount: (await store.readAllMessages(id)).length,
+    }
+    const text = `${JSON.stringify(bundle, null, 2)}\n`
+    if (args.out !== undefined) {
+      const target = resolve(args.out)
+      writeFileSync(target, text, 'utf8')
+      output(args, { exported: true, path: target, factoryId: state.id, bytes: Buffer.byteLength(text) }, `已导出安全证据包: ${target}`)
+    } else {
+      process.stdout.write(text)
+    }
+    return
+  }
 
   if (args.command === 'status') {
     const view = {

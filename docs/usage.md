@@ -258,11 +258,14 @@ factory_dispatch → 等成员用 factory_report（完成）或 factory_block（
 dsh-code-factory list [--json] [--workspace <dir>] [--state-dir <leaf>]
 dsh-code-factory status [factoryId] [--json]
 dsh-code-factory evidence [factoryId] [--json]
+dsh-code-factory export [factoryId] [--out <file>] [--json]
 ```
 
 - `list`：工厂索引（id / name / phase / taskType / pipeline / updatedAt）；
 - `status`：阶段、成员状态（不含 session id）、任务、DoD 摘要、提问计数、修订审计、风险审批计数、工件哈希；
 - `evidence`：工件路径 + bytes + sha256、阶段门禁证据、DoD 逐条、风险审批结果；
+- `export`：生成安全证据包 JSON（`schema: dsh-code-factory.export/v1`），合并 status/evidence/任务/审计，
+  不写工厂状态；`--out <file>` 写入文件，省略时输出到 stdout（适合运维归档与前后端交接）；
 - 输出经过 `redactSecrets`，不返回原始成员对话、session id、邮箱正文或秘密；
 - 本切片先做只读 CLI；控制型 loopback HTTP API / MCP（创建计划、批准、裁决）尚未实现，后续 P2 继续。
 
