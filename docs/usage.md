@@ -234,8 +234,21 @@ factory_dispatch → 等成员用 factory_report（完成）或 factory_block（
   - `PROJECT_MEMORY.md` 仍可人工维护并被注入。
 - **密钥脱敏（best-effort）**：进入邮箱/报告/门禁详情的文本经 `clip`/`redactSecrets` 处理，覆盖
   `sk-…`、`ghp_…`、`AKIA…`、`Bearer …`、`password/token/api_key/secret = …`、PEM 私钥块；
-  原始凭证不会写入 inbox 或回报摘要。它是模式匹配，不是秘密管理系统；真正的风险审批/工具级
-  审批钩子与 secrets 注入仍待接入（当前 P1 #10 的剩余部分）。
+  原始凭证不会写入 inbox 或回报摘要。它是模式匹配，不是秘密管理系统。
+
+### 3.10 风险审批（DSH `ctx.approval`）
+
+- 策略表 `src/domain/risk.ts`：工作区普通读写为 low 自动放行；删除/归档、交付发布、reuse harvest/apply
+  为 high/medium，需一次性人工批准；`out-of-bounds`（越界）与显式 `secret-access` 为 critical/hard-deny
+  （不询问答案者，直接拒绝）。
+- 已接入的高风险工厂操作：`factory_delete`（archive/destroy）、`factory_deliver`（仅当 DoD/阶段都通过、
+  将要真正标记 delivered 时）、`factory_reuse action=harvest`、`factory_reuse action=apply`。
+- 审批通过 `ctx.approval.request({agent, toolName, reason, signal})` 发起；只有 `allowed-once` 放行，
+  `rejected` / `cancelled` / 服务不存在 / 答案者异常一律 **fail-closed**，在状态变更前拒绝。
+- 审计：DSH 会话的 `approval/asked` + `approval/decided` 事件 + `factory.json.riskApprovals`
+  （最近 100 条）+ `factory_status.riskApprovals`；拒绝也会记录。
+- 边界：当前插件只拦截 factory 级高风险操作；DSH 宿主通用工具（任意 shell 删除、外发、凭据读取）
+  仍需宿主级 tool approval hook 才能逐调用拦截；secrets vault/注入仍未实现。
 
 任何时候都可以用 `factory_status` 读磁盘真相来决策；需要留痕迹就用 `factory_message`。**不要凭记忆推进流水线**：每个工具返回里的 `nextAction` 才是权威指引（§9.1）。
 

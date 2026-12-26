@@ -21,6 +21,7 @@ import type { ToolCallContext } from '../context.js'
 
 import { optional, required, captainNote, gateRunnerFor, commandRows } from './plumbing.js'
 import { DOD_LESSON_STAGE, dodStateStatus, dodRows, recordDodLessons, resolveDodLessons } from './dod.js'
+import { requireRiskApproval } from './approval.js'
 import type { CommandRow, DodItemRow } from './plumbing.js'
 
 /* -------------------------------------------------------------------- DoD */
@@ -377,6 +378,15 @@ export async function deliverFactory(call: ToolCallContext, input: DeliverFactor
   }
 
   const note = optional(input.note)
+  if (blocked.length === 0) {
+    await requireRiskApproval(call, {
+      operation: 'factory_deliver',
+      toolName: 'factory_deliver',
+      factoryId,
+      target: deliveryPath,
+      reason: `交付工厂「${state.name}」（${factoryId}）到 ${deliveryPath}；DoD ${audit.audit.summary.passed}/${audit.audit.summary.total} 通过`,
+    })
+  }
   const { state: saved } = await mutateFactory(call, factoryId, (current) => {
     if (current.captainSessionId !== call.callerId) {
       throw new FactoryToolError(`code-factory: 只有队长能交付工厂 ${factoryId}。`)
@@ -466,6 +476,15 @@ export async function deleteFactory(call: ToolCallContext, input: DeleteFactoryI
     )
   }
 
+  await requireRiskApproval(call, {
+    operation: modeRaw === 'destroy' ? 'factory_delete_destroy' : 'factory_delete_archive',
+    toolName: 'factory_delete',
+    factoryId,
+    target: modeRaw,
+    reason: modeRaw === 'destroy'
+      ? `永久删除工厂 ${factoryId}（不可恢复）`
+      : `归档工厂 ${factoryId} 并中断其成员（保留记录）`,
+  })
   const { value } = await mutateFactory(call, factoryId, async (current) => {
     if (current.captainSessionId !== call.callerId) {
       throw new FactoryToolError(`code-factory: 只有队长能结束工厂 ${factoryId}。`)

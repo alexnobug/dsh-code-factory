@@ -37,6 +37,7 @@ import {
 import { FactoryToolError, loadFactory, logLine, requireFactoryId } from '../context.js'
 import type { ToolCallContext } from '../context.js'
 import { optional, optionalCount } from './plumbing.js'
+import { requireRiskApproval } from './approval.js'
 
 /* ------------------------------------------------------------------ types */
 
@@ -261,6 +262,13 @@ export async function reuseFactory(call: ToolCallContext, input: ReuseFactoryInp
     }
     const kind = optionalKind(input.kind) ?? 'module'
     const taskTypes = labelList(input.taskTypes)
+    await requireRiskApproval(call, {
+      operation: 'factory_reuse_harvest',
+      toolName: 'factory_reuse',
+      factoryId,
+      target: paths.join(','),
+      reason: `把工厂 ${factoryId} 的 ${paths.length} 个路径沉淀到跨项目复用库「${state.name}」`,
+    })
     const entry = await guarded(call, library, () =>
       library.harvest({
         sourceFactoryId: state.id,
@@ -298,6 +306,12 @@ export async function reuseFactory(call: ToolCallContext, input: ReuseFactoryInp
   }
   const targetDir = optional(input.targetDir)
   const overwrite = input.overwrite === true
+  await requireRiskApproval(call, {
+    operation: 'factory_reuse_apply',
+    toolName: 'factory_reuse',
+    target: entryId,
+    reason: `把跨项目复用资产 ${entryId} 复制到工作区 ${targetDir ?? 'reuse/'}${overwrite ? '（允许覆盖）' : ''}`,
+  })
   const applied = await guarded(call, library, () =>
     library.apply(entryId, call.workspace, targetDir, overwrite),
   )

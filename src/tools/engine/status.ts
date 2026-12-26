@@ -24,6 +24,7 @@ import type {
   EvolutionStats,
   SnapshotAlert,
   PlanRevision,
+  RiskApprovalRecord,
 } from '../../shared/types.js'
 import { UNKNOWN_GATE_TYPE } from '../../shared/types.js'
 import { getStage } from '../../domain/pipeline.js'
@@ -300,6 +301,8 @@ export interface StatusFactoryResult {
   readonly qa?: QaRow[]
   /** Explicit in-stage tasks / shared todos. */
   readonly tasks?: TaskRow[]
+  /** Risk-gated approval/denial audit records, oldest first. */
+  readonly riskApprovals?: RiskApprovalRecord[]
   /** Derived "待你处理" list: alerts (approval, block, stall, etc.), never persisted. */
   readonly inbox?: SnapshotAlert[]
   readonly notes: string[]
@@ -480,6 +483,7 @@ export async function readFactoryStatus(call: ToolCallContext, input: StatusFact
       : { revisions: state.revisions.map((item) => ({ ...item, resetStages: [...item.resetStages], preservedPassed: [...item.preservedPassed] })) }),
     ...((state.qa ?? []).length === 0 ? {} : { qa: qaRows(state, call.store.now()) }),
     ...((state.tasks ?? []).length === 0 ? {} : { tasks: taskRows(state) }),
+    ...((state.riskApprovals ?? []).length === 0 ? {} : { riskApprovals: (state.riskApprovals ?? []).map((row) => ({ ...row })) }),
     ...(evolution === undefined ? {} : { evolution }),
     inbox: deriveAlerts(state, { stalled }),
     notes,

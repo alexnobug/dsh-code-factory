@@ -70,7 +70,11 @@
   工作区可选 `PROJECT_MEMORY.md` 以只读块注入（截断 6000 字符，缺失静默跳过），不自动写入。
 - P1 隐私工厂与密钥脱敏：`factory_plan`/staged edit 新增 `privacy`，隐私工厂禁止 reuse harvest、
   不写进化教训，`factory_status.privacy` 可见；报告/邮箱/门禁文本经模式脱敏（API key、Bearer、
-  password/token 赋值、PEM 私钥）。风险审批钩子与 secrets 注入仍未完成。
+  password/token 赋值、PEM 私钥）。secrets 注入仍未实现。
+- P1 风险审批：新增 `domain/risk.ts` 策略；`factory_delete`（archive/destroy）、`factory_deliver`
+  （真正交付时）、`factory_reuse`（harvest/apply）接 DSH `ctx.approval.request`，仅 `allowed-once`
+  放行，缺失/拒绝/取消/异常均 fail-closed；`factory.json.riskApprovals` 与 `factory_status.riskApprovals`
+  记录审批审计。宿主通用工具级 hook 与 secrets vault 仍未覆盖。
 
 ## [0.2.3] — 2026-11-14
 

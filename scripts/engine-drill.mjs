@@ -1855,6 +1855,21 @@ stage('14-delete', 'factory_delete archives by default and destroys only on expl
       callTool('factory_delete', captainCtx(ws, makeStore(ws), 'd-mode'), { factoryId: first.factoryId, mode: 'rmrf' }))
     check.ok(existsSync(live), 'a refused delete must not remove anything')
 
+    const approval = world.host.ctx.approval
+    const approvalBefore = approval.requests.length
+    approval.nextOutcome = 'rejected'
+    const rejectedDelete = await settles(() => callTool('factory_delete', captainCtx(ws, makeStore(ws), 'd-denied'), { factoryId: first.factoryId }))
+    check.equal(rejectedDelete.ok, false, 'a rejected approval must refuse the delete')
+    check.equal(approval.requests.length, approvalBefore + 1, 'the risk gate must ask the DSH approval answerer once')
+    check.ok(existsSync(live), 'a denied approval must not remove or archive anything')
+    check.equal((await readRecord(ws, first.factoryId)).riskApprovals?.at(-1)?.outcome, 'rejected', 'the denial must be audited in factory.json')
+    const riskStatus = await callTool('factory_status', captainCtx(ws, makeStore(ws), 'd-risk-status'), { factoryId: first.factoryId })
+    check.ok(
+      (riskStatus.riskApprovals ?? []).some((row) => row.toolName === 'factory_delete' && row.allowed === false && row.outcome === 'rejected'),
+      'factory_status.riskApprovals must expose the denied approval',
+    )
+    approval.nextOutcome = 'allowed-once'
+
     const archived = await callTool('factory_delete', captainCtx(ws, makeStore(ws), 'd-archive'), { factoryId: first.factoryId })
     check.equal(archived.factoryId, first.factoryId, 'the archive must answer for the factory')
     check.equal(archived.mode, 'archive', 'archiving is the default mode')
@@ -2012,6 +2027,16 @@ async function main() {
     const workspace = join(root, 'ws')
     await mkdir(workspace, { recursive: true })
     world.host = world.Fakes.createFakeMemberHost({ provider: CONFIG.memberProvider })
+    // The DSH approval seam is resolved dynamically; give the offline host a
+    // deterministic answerer so delete/deliver/reuse risk gates are exercised.
+    world.host.ctx.approval = {
+      requests: [],
+      nextOutcome: 'allowed-once',
+      async request(req) {
+        this.requests.push(req)
+        return this.nextOutcome
+      },
+    }
     world.captain = captainAgent(`captain-${process.pid}`)
     world.store = makeStore(workspace, (warning) => say(`      [store warning] ${oneLine(warning)}`))
 

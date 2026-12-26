@@ -166,6 +166,27 @@ const COMMAND_ROWS = {
   },
 } as const satisfies ValueSchemaSpec
 
+/** Risk approval audit rows for factory_status. */
+const RISK_APPROVAL_ROWS = {
+  type: 'array',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      at: { type: 'number', required: true },
+      operation: { type: 'string', required: true },
+      toolName: { type: 'string', required: true },
+      code: { type: 'string', required: true },
+      level: { type: 'string', required: true },
+      outcome: { type: 'string', required: true },
+      allowed: { type: 'boolean', required: true },
+      reason: { type: 'string', required: true },
+      actor: { type: 'string', required: true },
+      target: { type: 'string' },
+    },
+  },
+} as const satisfies ValueSchemaSpec
+
 /** Explicit task rows shared by factory_status and factory_task. */
 const TASK_NOTE_ROWS = {
   type: 'array',
@@ -1023,6 +1044,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
               revisions: REVISION_ROWS,
               qa: QA_ROWS,
               tasks: TASK_ROWS,
+              riskApprovals: RISK_APPROVAL_ROWS,
               evolution: EVOLUTION_SUMMARY,
               inbox: INBOX_ALERT_ROWS,
               notes: { type: 'array', required: true, items: { type: 'string' } },

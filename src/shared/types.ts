@@ -618,6 +618,8 @@ export interface FactoryState {
   dod: DodState[]
   /** Privacy factory: no cross-project reuse/evolution write-back. */
   privacy?: boolean
+  /** Risk-gated operation approval/denial audit, oldest first (bounded). */
+  riskApprovals?: RiskApprovalRecord[]
   /** Controlled member-to-member Q&A ledger, oldest first (bounded). */
   qa?: QaRecord[]
   /** Explicit in-stage tasks / shared todos (factory_task), bounded. */
@@ -640,6 +642,20 @@ export interface FactoryState {
   createdAt: number
   updatedAt: number
   deliveryPath?: string
+}
+
+/** One approval/denial audit record for a risk-gated factory operation. */
+export interface RiskApprovalRecord {
+  readonly at: number
+  readonly operation: string
+  readonly toolName: string
+  readonly code: string
+  readonly level: string
+  readonly outcome: string
+  readonly allowed: boolean
+  readonly reason: string
+  readonly actor: string
+  readonly target?: string
 }
 
 /** One durable running-plan revision (brief and/or rework suffix). */
