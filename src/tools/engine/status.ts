@@ -43,6 +43,8 @@ import { deriveAlerts } from '../../domain/alerts.js'
 import type { DodItemRow, DodSummaryRow } from './plumbing.js'
 import { qaRows } from './qa.js'
 import type { QaRow } from './qa.js'
+import { taskRows } from './tasks.js'
+import type { TaskRow } from './tasks.js'
 
 /** One stage row of a live status projection. */
 export interface StatusStageRow {
@@ -295,6 +297,8 @@ export interface StatusFactoryResult {
   readonly revisions?: StatusRevisionRow[]
   /** Controlled member Q&A ledger projection (expired is derived from TTL). */
   readonly qa?: QaRow[]
+  /** Explicit in-stage tasks / shared todos. */
+  readonly tasks?: TaskRow[]
   /** Derived "待你处理" list: alerts (approval, block, stall, etc.), never persisted. */
   readonly inbox?: SnapshotAlert[]
   readonly notes: string[]
@@ -470,6 +474,7 @@ export async function readFactoryStatus(call: ToolCallContext, input: StatusFact
       ? {}
       : { revisions: state.revisions.map((item) => ({ ...item, resetStages: [...item.resetStages], preservedPassed: [...item.preservedPassed] })) }),
     ...((state.qa ?? []).length === 0 ? {} : { qa: qaRows(state, call.store.now()) }),
+    ...((state.tasks ?? []).length === 0 ? {} : { tasks: taskRows(state) }),
     ...(evolution === undefined ? {} : { evolution }),
     inbox: deriveAlerts(state, { stalled }),
     notes,

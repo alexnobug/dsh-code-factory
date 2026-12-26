@@ -166,6 +166,41 @@ const COMMAND_ROWS = {
   },
 } as const satisfies ValueSchemaSpec
 
+/** Explicit task rows shared by factory_status and factory_task. */
+const TASK_NOTE_ROWS = {
+  type: 'array',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      id: { type: 'string', required: true },
+      at: { type: 'number', required: true },
+      by: { type: 'string', required: true },
+      text: { type: 'string', required: true },
+    },
+  },
+} as const satisfies ValueSchemaSpec
+const TASK_ROWS = {
+  type: 'array',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      id: { type: 'string', required: true },
+      title: { type: 'string', required: true },
+      stage: { type: 'string' },
+      owner: { type: 'string', required: true },
+      status: { type: 'string', required: true },
+      progress: { type: 'string' },
+      result: { type: 'string' },
+      createdBy: { type: 'string', required: true },
+      createdAt: { type: 'number', required: true },
+      updatedAt: { type: 'number', required: true },
+      notes: { ...TASK_NOTE_ROWS, required: true },
+    },
+  },
+} as const satisfies ValueSchemaSpec
+
 /** Controlled member Q&A rows for factory_status. */
 const QA_ROWS = {
   type: 'array',
@@ -981,6 +1016,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
               recovery: RECOVERY_ROWS,
               revisions: REVISION_ROWS,
               qa: QA_ROWS,
+              tasks: TASK_ROWS,
               evolution: EVOLUTION_SUMMARY,
               inbox: INBOX_ALERT_ROWS,
               notes: { type: 'array', required: true, items: { type: 'string' } },

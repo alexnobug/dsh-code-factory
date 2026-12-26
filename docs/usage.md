@@ -95,7 +95,7 @@
 
 ### 3.1 总表
 
-共 **18 个** `factory_*` 工具：**13 个**队长工具（`src/tools/captain.ts`）+ **5 个**成员工具（`src/tools/member.ts`）。队长工具**不外借给成员**；成员只有 `factory_report` / `factory_inbox` / `factory_block` / `factory_ask` / `factory_answer` 三个。表中 `*` 表示必填参数。
+共 **19 个** `factory_*` 工具：**13 个**队长工具（`src/tools/captain.ts`）+ **6 个**成员工具（`src/tools/member.ts`）。队长工具**不外借给成员**；成员只有 `factory_report` / `factory_inbox` / `factory_block` / `factory_ask` / `factory_answer` / `factory_task` 三个。表中 `*` 表示必填参数。
 
 | 工具 | 用途 | 关键参数（代码派生） | 何时用 | 返回什么 | 幂等 |
 |---|---|---|---|---|---|
@@ -103,6 +103,7 @@
 | `factory_edit_plan` | staged 修改计划；running/halted 用 `reason` 做运行中修订（更新 brief、可选重置 `fromStage` 起的未完成后缀、可选重新审批） | `factoryId*`、`brief`、`name`、`taskType`、`members[]`、`maxMembers`、`note`、`reason`、`fromStage`、`requireApproval` | staged 编辑；或运行中需要改需求/回退未完成阶段 | 计划详情 + `changedFields` + `editedAt`；运行中另带 `revision` / `resetStages` / `preservedPassed` | 否（写 `revisions` 审计与可选阶段重置） |
 | `factory_ask` | 成员向另一名已激活成员提问（受控、持久化、带 TTL/防环） | `factoryId`、`to*`、`question*`、`stage`、`ttlMinutes`、`requestId`、`deliver` | reviewer/implementer 需要澄清接口、边界、验收细节时 | `questionId` / `from` / `to` / `status` / `expiresAt` / `delivered` / `messageId` | 是（写 `qa` 账本与双方邮箱；同 `requestId` 幂等） |
 | `factory_answer` | 回答或取消提问（仅被提问者可回答；双方可取消） | `factoryId`、`questionId*`、`answer`、`cancel`、`requestId` | 收到【成员提问】或 `factory_status.qa` 有待回答项时 | `questionId` / `status` / `answeredBy` / `messageId` | 是（状态改为 answered/cancelled 并回信；同 `requestId` 幂等） |
+| `factory_task` | 显式任务板 / 阶段内待办（成员与队长均可调用） | `factoryId`、`action*`、`taskId`、`title`、`owner`、`stage`、`status`、`progress`、`result`、`note`、`requestId` | 长阶段/并行角色需要登记交付物清单、进展、结果与备注时 | `task` / `tasks` / `counts` / `messageId` / `delivered` / `duplicate` | 是（写 `tasks` 账本；备注通知 owner；create 支持 `requestId` 幂等） |
 | `factory_approve` | staged → running，按需唤醒成员（**唯一 spawn 入口**） | `factoryId*` | 用户明确说「可以 / 批准 / 开始」之后 | `decisions` / `spawned` / `missingRoles` + `nextAction` | 是（`alreadyApproved=true`，不重复 spawn） |
 | `factory_dispatch` | 推进当前阶段：算出"现在谁有活"并派发 | `factoryId*`、`stageId`、`findings[]`、`note` | 刚批准之后；阶段通过或被打回之后要往下走时 | 每个角色的决策（spawn / wake / rework / wait / skip / escalate）+ `nextAction` | 是（不重复派发；当前没有派发项时返回 `wait`） |
 | `factory_gate` | 对当前阶段做门禁裁决 | `factoryId*`、`stageId`、`findings[]`、`humanConfirm`、`minCommits` | 成员 `factory_report(status=done)` 之后；或阶段停在门禁要解封时 | `action`（advance / reject / escalate / await_approval / delivered）+ `detail` + `round` / `maxRounds` + `dod` | 否（裁决会推进/回退阶段并改轮次） |
@@ -127,6 +128,7 @@ factory_plan        brief*:string  name:string  taskType:enum  members:string[] 
 factory_edit_plan   factoryId*:string  brief:string  name:string  taskType:enum  members:string[]  maxMembers:number  note:string  reason:string  fromStage:string  requireApproval:boolean
 factory_ask         factoryId:string  to*:string  question*:string  stage:string  ttlMinutes:number  requestId:string  deliver:boolean
 factory_answer      factoryId:string  questionId*:string  answer:string  cancel:boolean  requestId:string
+factory_task        factoryId:string  action*:enum  taskId:string  title:string  owner:string  stage:string  status:string  progress:string  result:string  note:string  requestId:string
 factory_approve     factoryId*:string
 factory_dispatch    factoryId*:string  stageId:string  findings:string[]  note:string
 factory_gate        factoryId*:string  stageId:string  findings:string[]  humanConfirm:boolean  minCommits:number
@@ -201,6 +203,19 @@ factory_dispatch → 等成员用 factory_report（完成）或 factory_block（
   与双方、提问、回答；过期的 `open` 记录在状态里派生为 `expired`，不会伪造已关闭。
 - 目的边界：用于阶段内横向澄清（reviewer ↔ implementer），不是自由群聊；队长仍通过 `factory_message` 协调，
   重大问题走 `factory_block`。
+
+### 3.7 任务板 / 阶段内待办（`factory_task`）
+
+成员与队长都可调用，显式维护 `factory.json.tasks`，不从聊天文本推断任务：
+
+- `action="create"`：`title` 必填；`owner` 成员创建时默认自己、队长创建时必须指定；`stage` 默认当前阶段；
+  `status` 默认 `active`；可带 `progress` / `note`；`requestId` 提供顺序重试幂等。
+- `action="update"`：`taskId` 必填，可改 `status` / `progress` / `result` / `note` / `owner`；
+  仅**任务负责人、创建者或队长**可更新；`owner` 仅队长/创建者可改。
+- 状态机：`active ↔ review/blocked ↔ done`，`cancelled` 终态；`done` 可重新打开为 `active/review`。
+- `note` 追加到任务 `notes`；如果留言人不是 owner，会写邮箱并尝试投递到 owner（用户备注直达责任人）。
+- `action="list"`：可按 `stage` / `status` 过滤，返回 `tasks` 与五态计数；`factory_status.tasks` 展示同一份任务板。
+- 当前用途：长阶段、并行角色、review 返修与遗留问题清单；尚未新增驾驶舱独立任务面板（先保证持久化协议与工具可见）。
 
 任何时候都可以用 `factory_status` 读磁盘真相来决策；需要留痕迹就用 `factory_message`。**不要凭记忆推进流水线**：每个工具返回里的 `nextAction` 才是权威指引（§9.1）。
 

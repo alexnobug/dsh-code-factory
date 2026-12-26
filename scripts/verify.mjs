@@ -1009,7 +1009,7 @@ check('C9 registered tool names match the declared surface, in order', () => {
     'factory_deliver',
     'factory_delete',
   ]
-  const expectedMember = ['factory_report', 'factory_inbox', 'factory_block', 'factory_ask', 'factory_answer']
+  const expectedMember = ['factory_report', 'factory_inbox', 'factory_block', 'factory_ask', 'factory_answer', 'factory_task']
 
   assert.deepEqual([...R.CAPTAIN_TOOL_NAMES], expectedCaptain, 'the declared captain surface changed')
   assert.deepEqual([...R.MEMBER_BASE_TOOL_NAMES], expectedMember, 'the declared member surface changed')
@@ -3131,6 +3131,7 @@ const H_REGISTERED_TOOLS = new Set([
   'factory_block',
   'factory_ask',
   'factory_answer',
+  'factory_task',
   'factory_plan',
   'factory_gate',
   'read',

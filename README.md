@@ -173,7 +173,7 @@ src/
   domain/           pure logic: roles, task types, pipelines, gates, DoD, router  (landed)
   store/            factory.json / inbox / artifacts / archive, atomic writes + lock  (landed)
   runtime/          member lifecycle + gate runner + scheduler     (landed)
-  tools/            factory_* captain & member tool surface        (landed: 13 + 5 tools)
+  tools/            factory_* captain & member tool surface        (landed: 13 + 6 tools)
   prompt/           captain protocol + member brief                (landed, wired at order 118)
   web/              HTTP status route + snapshot projection        (landed; skipped without a webServer)
   client/           cockpit panel (browser half)                   (landed → lib/client.js)
@@ -215,7 +215,7 @@ docs/               API contract, role/pipeline spec, architecture, E2E acceptan
   coordination is now enforced too: every state mutation takes a lock file under `<root>/.locks/`, so a
   second host on the same workspace waits (and is told who it is waiting for) instead of silently
   overwriting. The operator's manual has since landed: [docs/usage.md](docs/usage.md)
-  (two-phase protocol, 18 tools, state model, gate types, rework loop, human-approval points,
+  (two-phase protocol, 19 tools, state model, gate types, rework loop, human-approval points,
   troubleshooting); capability boundaries are in [docs/limitations.md](docs/limitations.md).
   Module/line counts live in [docs/architecture.md](docs/architecture.md) §3, enforced by
   `scripts/check-docs.mjs`.

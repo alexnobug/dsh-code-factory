@@ -62,6 +62,10 @@
 - P1 受控成员问答：新增 `factory_ask` / `factory_answer`（成员工具 5 个、工具面 18 个）：
   持久 `factory.json.qa`、TTL、直接/间接等待环拒绝、仅被提问者回答、双方可取消、`requestId` 幂等，
   提问/回答写入邮箱并投递，`factory_status.qa` 派生展示 open/expired/answered/cancelled。
+- P1 任务板 / 阶段内待办：新增 `factory_task`（成员工具 6 个、工具面 19 个）：
+  持久 `factory.json.tasks`（owner / active·review·blocked·done·cancelled / progress / result / notes），
+  `create`/`update`/`list`，仅 owner/创建者/队长可更新，非 owner 备注写邮箱并投递，`requestId` create 幂等；
+  `factory_status.tasks` 暴露同一任务板。
 
 ## [0.2.3] — 2026-11-14
 

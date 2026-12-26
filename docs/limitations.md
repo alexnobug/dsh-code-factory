@@ -119,7 +119,7 @@
 - **队长工具的边界**：13 个队长工具注册进 `AgentToolRegistry`
   （`@deepseek-ai/dsh-tools/pipeline`），通过 `ctx.tools.include()` 纳入工具面，并在加载时
   与 `agent/created` 时调用 `set(agent, names)`：`delegationDepthOf(agent) > 0` 的 delegated
-  agent 得到空集合，根队长得到全部 13 个。成员因此只保留 `factory_report` / `factory_inbox` / `factory_ask` / `factory_answer` /
+  agent 得到空集合，根队长得到全部 13 个。成员因此只保留 `factory_report` / `factory_inbox` / `factory_ask` / `factory_answer` / `factory_task` /
   `factory_block` 三个 `factory_*` 工具；普通编码工具来自父 preset，保持可用。这是
   **0.3 的 per-Agent 注册期可见性**，不是旧 `toolFilter` 的 host 强制。
 - **委派工具**：`subagent` / `workflow` 等委派形状工具仍由父 preset 提供，插件无法用

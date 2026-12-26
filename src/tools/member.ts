@@ -1,6 +1,6 @@
 /**
- * member.ts — the **5 member tools** (`factory_report` / `factory_inbox` /
- * `factory_block` / `factory_ask` / `factory_answer`), as `defineTool` definitions.
+ * member.ts — the **6 member tools** (`factory_report` / `factory_inbox` /
+ * `factory_block` / `factory_ask` / `factory_answer` / `factory_task`), as `defineTool` definitions.
  *
  * These are the member-facing factory tools. On DSH 0.3 the captain tools are
  * hidden from delegated agents by per-Agent `AgentToolRegistry.set(...)` sets
@@ -23,7 +23,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ParameterPropertySpec, ValueSchemaSpec } from '@deepseek-ai/dsh-tools'
 
 import { MEMBER_BASE_TOOL_NAMES } from '../runtime/tool-surface.js'
-import { answerMember, askMember, blockFromMember, readMemberInbox, reportFromMember } from './engine.js'
+import { answerMember, askMember, blockFromMember, manageTasks, readMemberInbox, reportFromMember } from './engine.js'
 import { renderToolResult, resolveToolCall, type FactoryToolConfig } from './context.js'
 
 /* ---------------------------------------------------------------- fragments */
@@ -65,10 +65,46 @@ const INBOX_ROWS = {
   },
 } as const satisfies ValueSchemaSpec
 
+/** One task row / note row for factory_task output. */
+const TASK_NOTE_ROWS = {
+  type: 'array',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      id: { type: 'string', required: true },
+      at: { type: 'number', required: true },
+      by: { type: 'string', required: true },
+      text: { type: 'string', required: true },
+    },
+  },
+} as const satisfies ValueSchemaSpec
+const TASK_ROW = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true },
+    title: { type: 'string', required: true },
+    stage: { type: 'string' },
+    owner: { type: 'string', required: true },
+    status: { type: 'string', required: true },
+    progress: { type: 'string' },
+    result: { type: 'string' },
+    createdBy: { type: 'string', required: true },
+    createdAt: { type: 'number', required: true },
+    updatedAt: { type: 'number', required: true },
+    notes: { ...TASK_NOTE_ROWS, required: true },
+  },
+} as const satisfies ValueSchemaSpec
+const TASK_ROWS = {
+  type: 'array',
+  items: TASK_ROW,
+} as const satisfies ValueSchemaSpec
+
 /* ------------------------------------------------------------ registration */
 
 /**
- * Registers the 5 member tools into the shared registry.
+ * Registers the 6 member tools into the shared registry.
  *
  * Called before the captain tools (`tools/index.ts`): the spawn preflight in
  * `runtime/tool-surface` checks these names against the live registry, so they
@@ -338,6 +374,69 @@ export function registerFactoryMemberTools(ctx: Context, config: FactoryToolConf
         async execute(args, exec) {
           const call = resolveToolCall(exec, config)
           return await answerMember(call, args)
+        },
+      }),
+    ),
+  )
+
+  /* ---------------------------------------------------------- factory_task */
+
+  effect(
+    'factory_task',
+    ctx.tools.register(
+      defineTool({
+        name: 'factory_task',
+        description:
+          '显式任务板 / 阶段内待办（成员与队长都可调用）：create / update / list。'
+          + '任务是持久化对象（owner、状态 active/review/blocked/done/cancelled、progress、result、notes），'
+          + '不靠解析聊天；别人加的 note 会写入 owner 邮箱并投递。成员可更新自己负责或创建的任务，队长可管理全部。',
+        parameters: {
+          factoryId: FACTORY_ID,
+          action: { type: 'string', required: true, enum: ['create', 'update', 'list'], description: 'create 建任务；update 改状态/进展/结果/owner/备注；list 看任务板。' },
+          taskId: { type: 'string', description: 'update 必填：任务 id。' },
+          title: { type: 'string', description: 'create 必填：任务标题。' },
+          owner: { type: 'string', description: '负责人角色 id；成员省略时为自己，队长创建时必须指定。' },
+          stage: { type: 'string', description: '关联阶段 id；create 省略时用当前阶段。list 时可作过滤。' },
+          status: { type: 'string', description: '任务状态 active / review / blocked / done / cancelled；list 时可作过滤。' },
+          progress: { type: 'string', description: '进展摘要（可更新）。' },
+          result: { type: 'string', description: '完成结果（可更新）。' },
+          note: { type: 'string', description: '追加备注；非 owner 留言会写入并投递到 owner 邮箱。' },
+          requestId: { type: 'string', description: 'create 可选幂等键：同一创建者重复 requestId 返回原任务。' },
+        },
+        output: {
+          schema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              summary: { type: 'string', required: true },
+              factoryId: { type: 'string', required: true },
+              action: { type: 'string', required: true },
+              task: TASK_ROW,
+              tasks: TASK_ROWS,
+              counts: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  total: { type: 'number', required: true },
+                  active: { type: 'number', required: true },
+                  review: { type: 'number', required: true },
+                  blocked: { type: 'number', required: true },
+                  done: { type: 'number', required: true },
+                  cancelled: { type: 'number', required: true },
+                },
+              },
+              messageId: { type: 'string' },
+              delivered: { type: 'boolean' },
+              deliveryError: { type: 'string' },
+              duplicate: { type: 'boolean' },
+              nextAction: { type: 'string', required: true },
+            },
+          },
+          render: (_args, value) => renderToolResult(String(value.summary), value),
+        },
+        async execute(args, exec) {
+          const call = resolveToolCall(exec, config)
+          return await manageTasks(call, args)
         },
       }),
     ),

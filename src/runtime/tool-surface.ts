@@ -66,7 +66,7 @@ import { describeError } from './compat.js'
  * Names are the stable operation names this plugin registers; they are the same
  * three the plan fixes (实施方案 §4.5 「成员工具（3 个）」).
  */
-export const MEMBER_BASE_TOOL_NAMES: readonly string[] = ['factory_report', 'factory_inbox', 'factory_block', 'factory_ask', 'factory_answer']
+export const MEMBER_BASE_TOOL_NAMES: readonly string[] = ['factory_report', 'factory_inbox', 'factory_block', 'factory_ask', 'factory_answer', 'factory_task']
 
 /** The member's three factory tools, as a set (name-liveness check target). */
 export const MEMBER_BASE_TOOL_SET: ReadonlySet<string> = new Set(MEMBER_BASE_TOOL_NAMES)

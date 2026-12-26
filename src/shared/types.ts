@@ -618,6 +618,8 @@ export interface FactoryState {
   dod: DodState[]
   /** Controlled member-to-member Q&A ledger, oldest first (bounded). */
   qa?: QaRecord[]
+  /** Explicit in-stage tasks / shared todos (factory_task), bounded. */
+  tasks?: FactoryTaskRecord[]
   /** Running-plan revisions, oldest first; passed stages are preserved. */
   revisions?: PlanRevision[]
   /**
@@ -667,6 +669,29 @@ export interface QaRecord {
   answerRequestId?: string
   askMessageId?: string
   answerMessageId?: string
+}
+
+/** One explicit in-stage task / shared todo (factory_task). */
+export type FactoryTaskStatus = 'active' | 'review' | 'blocked' | 'done' | 'cancelled'
+export interface FactoryTaskNote {
+  readonly id: string
+  readonly at: number
+  readonly by: string
+  readonly text: string
+}
+export interface FactoryTaskRecord {
+  readonly id: string
+  title: string
+  stage?: string
+  owner: string
+  status: FactoryTaskStatus
+  progress?: string
+  result?: string
+  readonly createdBy: string
+  readonly createdAt: number
+  updatedAt: number
+  notes: FactoryTaskNote[]
+  requestId?: string
 }
 
 /** One sampled progress fingerprint; detects repeated no-change writes. */

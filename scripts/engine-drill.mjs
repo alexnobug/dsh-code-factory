@@ -86,7 +86,7 @@ const CAPTAIN_TOOL_NAMES = [
   'factory_delete',
 ]
 
-const MEMBER_TOOL_NAMES = ['factory_report', 'factory_inbox', 'factory_block', 'factory_ask', 'factory_answer']
+const MEMBER_TOOL_NAMES = ['factory_report', 'factory_inbox', 'factory_block', 'factory_ask', 'factory_answer', 'factory_task']
 
 /** Every advertised name this engine must implement. */
 const ENGINE_TOOL_NAMES = [...CAPTAIN_TOOL_NAMES, ...MEMBER_TOOL_NAMES]
@@ -114,6 +114,7 @@ const TOOL_ENTRY = {
   factory_block: 'blockFromMember',
   factory_ask: 'askMember',
   factory_answer: 'answerMember',
+  factory_task: 'manageTasks',
 }
 
 /** Exports that are deliberately not tool handlers. */
@@ -742,7 +743,7 @@ stage('00-surface', 'every advertised tool resolves to a real engine handler', a
     check.ok(world.Surface.FACTORY_TOOL_NAMES.includes(name), `FACTORY_TOOL_NAMES is missing ${name}`)
   }
   check.equal(world.Surface.FACTORY_TOOL_PREFIX, 'factory_', 'the factory tool prefix is the rename tripwire')
-  check.equal(ENGINE_TOOL_NAMES.length, 18, 'the engine-backed surface is 18 names (13 captain + 5 member)')
+  check.equal(ENGINE_TOOL_NAMES.length, 19, 'the engine-backed surface is 19 names (13 captain + 6 member)')
 
   // The member filter a spawn hands to `tools.restrict()` must name only tools the
   // registry admits — `unknownFilterNames` is the validator for exactly that, and
@@ -1301,6 +1302,49 @@ stage('08-member-tools', 'member report/inbox/block resolve their factory from t
     const qaRow = (qaStatus.qa ?? []).find((row) => row.id === asked.questionId)
     check.ok(qaRow !== undefined && qaRow.status === 'answered' && qaRow.answeredBy === peer.role, 'factory_status.qa must expose the answered question')
   }
+
+  // Explicit task board: member creates/updates own task; captain's note reaches
+  // the owner; list and factory_status expose the same durable rows.
+  const taskCreated = await callTool('factory_task', memberCtx(workspace, makeStore(workspace), 'task-create', staffed.sessionId, staffed.role), {
+    factoryId: id,
+    action: 'create',
+    title: '补齐空态与错误态测试说明',
+    progress: '待补测试清单',
+    requestId: 'task-create-1',
+  })
+  check.ok(typeof taskCreated.task?.id === 'string', 'factory_task create must return a task row')
+  const taskId = taskCreated.task?.id
+  const taskReplay = await callTool('factory_task', memberCtx(workspace, makeStore(workspace), 'task-create-replay', staffed.sessionId, staffed.role), {
+    factoryId: id,
+    action: 'create',
+    title: '补齐空态与错误态测试说明',
+    requestId: 'task-create-1',
+  })
+  check.equal(taskReplay.duplicate, true, 'a same-requestId task create must be a duplicate')
+  check.equal(taskReplay.task?.id, taskId, 'the duplicate task must point at the original')
+  const taskUpdated = await callTool('factory_task', memberCtx(workspace, makeStore(workspace), 'task-update', staffed.sessionId, staffed.role), {
+    factoryId: id,
+    action: 'update',
+    taskId,
+    status: 'review',
+    progress: '测试说明已提交，等待评审',
+  })
+  check.equal(taskUpdated.task?.status, 'review', 'the owner must be able to move the task to review')
+  const taskNoted = await callTool('factory_task', captainCtx(workspace, makeStore(workspace), 'task-note'), {
+    factoryId: id,
+    action: 'update',
+    taskId,
+    note: '用户补充：空态和错误态都必须在 TEST_REPORT 中出现。',
+  })
+  check.ok(typeof taskNoted.messageId === 'string', 'a captain task note must write a mailbox message for the owner')
+  check.equal(taskNoted.task?.notes.length, 1, 'the task note must be appended')
+  const taskList = await callTool('factory_task', captainCtx(workspace, makeStore(workspace), 'task-list'), {
+    factoryId: id,
+    action: 'list',
+  })
+  check.ok((taskList.tasks ?? []).some((task) => task.id === taskId && task.status === 'review'), 'factory_task list must expose the updated task')
+  const taskStatus = await callTool('factory_status', captainCtx(workspace, makeStore(workspace), 'task-status'), { factoryId: id })
+  check.ok((taskStatus.tasks ?? []).some((task) => task.id === taskId), 'factory_status.tasks must expose the same task board')
 
   const registered = await makeStore(workspace).listArtifacts(id)
   check.ok(
