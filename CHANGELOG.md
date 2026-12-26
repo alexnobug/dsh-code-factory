@@ -56,6 +56,9 @@
 - 新增**冷读恢复投影** `factory_status.recovery`：列出未结算 `dispatchAttempts`，按执行者探针标为
   `live` / `stranded` / `needs_verification`，明确重启后哪些尝试必须先核对回报/工件而不能盲目重派；
   只读派生，不改变既有 stranded 恢复与 attempt 结算逻辑。
+- P1 运行中修订计划：`factory_edit_plan` 在 `running`/`halted` 支持 `reason` + `brief` / `fromStage` /
+  `requireApproval`；保留 `passed` 阶段，支持重置未完成后缀、结清旧 attempt、审计 `revisions`、
+  `factory_status.revisions`，必要时置 halted 等用户重新确认；运行中仍不改编制/任务类型/流水线。
 
 ## [0.2.3] — 2026-11-14
 

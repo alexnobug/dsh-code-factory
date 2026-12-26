@@ -81,7 +81,7 @@
 
 对计划有意见时用 `factory_edit_plan`（brief / 名称 / 任务类型 / 编制 / 上限 / 一次说明）。改完 `planReviewState` 回到 `awaiting_review`：**必须重新等你批准**。
 
-一旦批准（更准确地说：一旦有成员会话），`factory_edit_plan` 会拒绝执行——编制已冻结，此时只能走 `factory_message`（补指令）或门禁打回单（§6）来调整。
+一旦批准（更准确地说：一旦有成员会话），编制/任务类型/流水线冻结，staged 编辑被拒绝；运行中改需求用 `factory_edit_plan` 的 `reason` 修订路径（§3.5），不能改编制。
 
 ### 2.4 为什么这么设计
 
@@ -100,7 +100,7 @@
 | 工具 | 用途 | 关键参数（代码派生） | 何时用 | 返回什么 | 幂等 |
 |---|---|---|---|---|---|
 | `factory_plan` | 生成 staged 计划（唯一规划入口） | `brief*`、`name`、`taskType`、`members[]`、`maxMembers` | 用户给了目标、还没有已批准的计划时 | 计划详情 + `factoryId` + `team` / `stages` + `notes` + `nextAction` | 是（同一 brief 复用已有 staged 计划，`reusedPlan=true`） |
-| `factory_edit_plan` | 修改还没批准的 staged 计划 | `factoryId*`、`brief`、`name`、`taskType`、`members[]`、`maxMembers`、`note` | 用户对计划有意见、计划仍 staged、且没有成员会话 | 计划详情 + `changedFields` + `editedAt` | 否（每次写一条修订 feed；改完仍是 `awaiting_review`） |
+| `factory_edit_plan` | staged 修改计划；running/halted 用 `reason` 做运行中修订（更新 brief、可选重置 `fromStage` 起的未完成后缀、可选重新审批） | `factoryId*`、`brief`、`name`、`taskType`、`members[]`、`maxMembers`、`note`、`reason`、`fromStage`、`requireApproval` | staged 编辑；或运行中需要改需求/回退未完成阶段 | 计划详情 + `changedFields` + `editedAt`；运行中另带 `revision` / `resetStages` / `preservedPassed` | 否（写 `revisions` 审计与可选阶段重置） |
 | `factory_approve` | staged → running，按需唤醒成员（**唯一 spawn 入口**） | `factoryId*` | 用户明确说「可以 / 批准 / 开始」之后 | `decisions` / `spawned` / `missingRoles` + `nextAction` | 是（`alreadyApproved=true`，不重复 spawn） |
 | `factory_dispatch` | 推进当前阶段：算出"现在谁有活"并派发 | `factoryId*`、`stageId`、`findings[]`、`note` | 刚批准之后；阶段通过或被打回之后要往下走时 | 每个角色的决策（spawn / wake / rework / wait / skip / escalate）+ `nextAction` | 是（不重复派发；当前没有派发项时返回 `wait`） |
 | `factory_gate` | 对当前阶段做门禁裁决 | `factoryId*`、`stageId`、`findings[]`、`humanConfirm`、`minCommits` | 成员 `factory_report(status=done)` 之后；或阶段停在门禁要解封时 | `action`（advance / reject / escalate / await_approval / delivered）+ `detail` + `round` / `maxRounds` + `dod` | 否（裁决会推进/回退阶段并改轮次） |
@@ -122,7 +122,7 @@
 
 ```text
 factory_plan        brief*:string  name:string  taskType:enum  members:string[]  maxMembers:number
-factory_edit_plan   factoryId*:string  brief:string  name:string  taskType:enum  members:string[]  maxMembers:number  note:string
+factory_edit_plan   factoryId*:string  brief:string  name:string  taskType:enum  members:string[]  maxMembers:number  note:string  reason:string  fromStage:string  requireApproval:boolean
 factory_approve     factoryId*:string
 factory_dispatch    factoryId*:string  stageId:string  findings:string[]  note:string
 factory_gate        factoryId*:string  stageId:string  findings:string[]  humanConfirm:boolean  minCommits:number
@@ -173,6 +173,18 @@ factory_dispatch → 等成员用 factory_report（完成）或 factory_block（
                  → factory_gate 裁决
                  → advance / reject / escalate / await_approval / delivered
 ```
+
+### 3.5 运行中修订计划
+
+`factory_edit_plan` 在 `running` / `halted` 时进入**修订路径**（必须给 `reason`）：
+
+- `brief`：更新持久化需求；已通过阶段不会重跑。当前在跑成员会收到一封系统邮箱说明新 brief。
+- `fromStage`：从该阶段起把**其后未完成阶段**重置为 `pending`（round 清零、旧 `lastGate` 清除、相关未结算 attempt 结清），
+  保留此前所有 `passed` 阶段。若 `fromStage` 之后存在 `passed` 阶段，或指向已通过阶段，直接拒绝——
+  已验收内容不会被悄悄回退。重置要求当前没有成员 `working` / `rework`；先等回报或 `factory_halt`（stop）。
+- `requireApproval=true`：修订后把工厂置为 `halted`；必须等用户明确确认后 `factory_resume`，再 `factory_dispatch`。
+- 每次修订追加到 `factory.json.revisions`（最多 50 条，含 reason / resetStages / preservedPassed / approvalRequired），
+  并在 `factory_status.revisions` 与审计 feed 可查。编制、任务类型、流水线仍不可在运行中修改。
 
 任何时候都可以用 `factory_status` 读磁盘真相来决策；需要留痕迹就用 `factory_message`。**不要凭记忆推进流水线**：每个工具返回里的 `nextAction` 才是权威指引（§9.1）。
 

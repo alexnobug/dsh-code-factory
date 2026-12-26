@@ -23,6 +23,7 @@ import type {
   ImprovementTarget,
   EvolutionStats,
   SnapshotAlert,
+  PlanRevision,
 } from '../../shared/types.js'
 import { UNKNOWN_GATE_TYPE } from '../../shared/types.js'
 import { getStage } from '../../domain/pipeline.js'
@@ -249,6 +250,17 @@ export interface StatusRecoveryRow {
   readonly needsVerification: number
   readonly note: string
 }
+/** Mutable copy of a plan revision row (tool output schema arrays are mutable). */
+export interface StatusRevisionRow {
+  readonly revision: number
+  readonly at: number
+  readonly reason: string
+  readonly briefChanged: boolean
+  readonly fromStage?: string
+  readonly resetStages: string[]
+  readonly preservedPassed: string[]
+  readonly approvalRequired: boolean
+}
 export interface StatusFactoryResult {
   readonly summary: string
   readonly scope: string
@@ -277,6 +289,8 @@ export interface StatusFactoryResult {
   readonly executorAudit?: ExecutorAudit
   readonly evolution?: StatusEvolutionRow
   readonly recovery?: StatusRecoveryRow
+  /** Running-plan revision audit, oldest first (bounded). */
+  readonly revisions?: StatusRevisionRow[]
   /** Derived "待你处理" list: alerts (approval, block, stall, etc.), never persisted. */
   readonly inbox?: SnapshotAlert[]
   readonly notes: string[]
@@ -448,6 +462,9 @@ export async function readFactoryStatus(call: ToolCallContext, input: StatusFact
     })),
     executorAudit,
     recovery,
+    ...(state.revisions === undefined || state.revisions.length === 0
+      ? {}
+      : { revisions: state.revisions.map((item) => ({ ...item, resetStages: [...item.resetStages], preservedPassed: [...item.preservedPassed] })) }),
     ...(evolution === undefined ? {} : { evolution }),
     inbox: deriveAlerts(state, { stalled }),
     notes,

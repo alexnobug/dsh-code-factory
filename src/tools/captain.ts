@@ -166,6 +166,25 @@ const COMMAND_ROWS = {
   },
 } as const satisfies ValueSchemaSpec
 
+/** Running-plan revision audit rows for factory_status. */
+const REVISION_ROWS = {
+  type: 'array',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      revision: { type: 'number', required: true },
+      at: { type: 'number', required: true },
+      reason: { type: 'string', required: true },
+      briefChanged: { type: 'boolean', required: true },
+      fromStage: { type: 'string' },
+      resetStages: { type: 'array', required: true, items: { type: 'string' } },
+      preservedPassed: { type: 'array', required: true, items: { type: 'string' } },
+      approvalRequired: { type: 'boolean', required: true },
+    },
+  },
+} as const satisfies ValueSchemaSpec
+
 /** Cold-read projection of unsettled dispatch attempts for factory_status. */
 const RECOVERY_ROWS = {
   type: 'object',
@@ -648,18 +667,20 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
       defineTool({
         name: 'factory_edit_plan',
         description:
-          '修改一份还没批准的 staged 计划（brief / 名称 / 任务类型 / 编制 / 上限 / 备注）。'
-          + '何时用：用户对计划提出修改意见、且计划仍是 staged、还没有任何成员会话时。'
-          + '改完仍是 awaiting_review：必须重新把计划呈现给用户并等明确批准。'
-          + '一旦有成员会话（已批准）编制即冻结，此时只能走 factory_message / 门禁打回单。',
+          '修改计划：staged 时可改 brief / 名称 / 任务类型 / 编制 / 上限 / 备注（改后必须重新人工批准）；'
+          + 'running/halted 时用 reason 进入**运行中修订**：可更新 brief、用 fromStage 重置一段未完成阶段（保留 passed 阶段）、'
+          + 'requireApproval=true 要求用户确认后 resume。运行中不能改编制/任务类型/流水线；重置阶段要求当前无成员 working/rework。',
         parameters: {
           factoryId: FACTORY_ID,
-          brief: { type: 'string', description: '新的需求描述（会重新路由任务类型与编制，除非同时给出 taskType / members）。' },
-          name: { type: 'string', description: '新的工厂显示名。' },
-          taskType: { type: 'string', enum: TASK_TYPE_IDS, description: '新的任务类型（同时决定流水线模板）。' },
-          members: { type: 'array', items: { type: 'string' }, description: '新的编制（角色 id 或别名）。' },
-          maxMembers: { type: 'number', description: '新的编制上限。' },
-          note: { type: 'string', description: '这次改动的原因/用户原话，会记进工厂 feed。' },
+          brief: { type: 'string', description: '新的需求描述。staged 会重新路由任务类型与编制；运行中只改 brief。' },
+          name: { type: 'string', description: '新的工厂显示名（仅 staged）。' },
+          taskType: { type: 'string', enum: TASK_TYPE_IDS, description: '新的任务类型（仅 staged）。' },
+          members: { type: 'array', items: { type: 'string' }, description: '新的编制（仅 staged）。' },
+          maxMembers: { type: 'number', description: '新的编制上限（仅 staged）。' },
+          note: { type: 'string', description: 'staged 这次改动的原因/用户原话，会记进工厂 feed。' },
+          reason: { type: 'string', description: '运行中修订的必填审计理由（说明为什么改/谁要求）。' },
+          fromStage: { type: 'string', description: '运行中修订：从该阶段起重置其后未完成阶段（suffix）；已 passed 阶段受保护。' },
+          requireApproval: { type: 'boolean', description: '运行中修订：置为 halted，必须等用户明确确认后 factory_resume。' },
         },
         output: {
           schema: {
@@ -690,6 +711,11 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
               nextAction: { type: 'string', required: true },
               changedFields: { type: 'array', required: true, items: { type: 'string' } },
               editedAt: { type: 'number', required: true },
+              revision: { type: 'number' },
+              fromStage: { type: 'string' },
+              resetStages: { type: 'array', items: { type: 'string' } },
+              preservedPassed: { type: 'array', items: { type: 'string' } },
+              approvalRequired: { type: 'boolean' },
             },
           },
           render: (_args, value) => renderToolResult(String(value.summary), value),
@@ -931,6 +957,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
                 },
               },
               recovery: RECOVERY_ROWS,
+              revisions: REVISION_ROWS,
               evolution: EVOLUTION_SUMMARY,
               inbox: INBOX_ALERT_ROWS,
               notes: { type: 'array', required: true, items: { type: 'string' } },

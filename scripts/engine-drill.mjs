@@ -1566,8 +1566,9 @@ stage('13-halt-resume', 'factory_halt parks the factory and factory_resume resto
     // Soft pause: stop advancing/dispatching without interrupting the member
     // that already holds the current turn. A fresh factory is needed because
     // the hard halt above already interrupted the first roster.
+    const softBrief = `${BRIEF}（软暂停测试）`
     const plannedSoft = await callTool('factory_plan', captainCtx(ws, makeStore(ws), 'h-plan-soft'), {
-      brief: `${BRIEF}（软暂停测试）`,
+      brief: softBrief,
     })
     const approvedSoft = await callTool('factory_approve', captainCtx(ws, makeStore(ws), 'h-approve-soft'), {
       factoryId: plannedSoft.factoryId,
@@ -1603,6 +1604,32 @@ stage('13-halt-resume', 'factory_halt parks the factory and factory_resume resto
       (await readRecord(ws, plannedSoft.factoryId)).members.filter((row) => row.status === 'working').length,
       workingBefore,
       'resume must not re-staff or interrupt a softly paused member',
+    )
+
+    // Running-plan revision: update the durable brief with an audit reason; a
+    // suffix reset must wait for the working member to settle first.
+    const revised = await callTool('factory_edit_plan', captainCtx(ws, makeStore(ws), 'h-revise'), {
+      factoryId: plannedSoft.factoryId,
+      reason: '用户补充审计要求',
+      brief: `${softBrief}\n新增约束：所有输出必须记录审计哈希。`,
+    })
+    check.equal(revised.revision, 1, 'a running revision is numbered from 1')
+    check.equal(revised.phase, 'running', 'a revision without requireApproval keeps running')
+    check.equal(revised.brief, `${softBrief}\n新增约束：所有输出必须记录审计哈希。`, 'the revised brief must be echoed')
+    check.ok(revised.changedFields.includes('brief'), 'the revision must name the changed field')
+    check.equal((await readRecord(ws, plannedSoft.factoryId)).revisions?.length, 1, 'the revision audit must be durable')
+    const blockedRevision = await settles(() => callTool('factory_edit_plan', captainCtx(ws, makeStore(ws), 'h-revise-busy'), {
+      factoryId: plannedSoft.factoryId,
+      reason: '尝试在成员工作时回退阶段',
+      fromStage: 'requirement',
+    }))
+    check.equal(blockedRevision.ok, false, 'fromStage must refuse while a member is working/rework')
+    const revisionStatus = await callTool('factory_status', captainCtx(ws, makeStore(ws), 'h-revise-status'), {
+      factoryId: plannedSoft.factoryId,
+    })
+    check.ok(
+      Array.isArray(revisionStatus.revisions) && revisionStatus.revisions[0]?.reason === '用户补充审计要求',
+      'factory_status must expose the revision audit trail',
     )
 
     // Repeated no-change writes increment the persisted progress sample; after

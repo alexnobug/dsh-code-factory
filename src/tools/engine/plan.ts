@@ -12,18 +12,20 @@
  * @module dsh-code-factory/tools/engine/plan
  */
 
-import type { StageDef, PipelineId, FactoryState, SecuritySignalSource } from '../../shared/types.js'
-import { getPipeline } from '../../domain/pipeline.js'
+import { randomUUID } from 'node:crypto'
+import type { StageDef, PipelineId, FactoryState, SecuritySignalSource, PlanRevision } from '../../shared/types.js'
+import { getPipeline, getStage, stageIndex } from '../../domain/pipeline.js'
 import { DEFAULT_DEV_ROLE, normaliseRoster, sanitizeCap, teamFloor, trimToCap, assembleTeam, requiredRolesFor, securitySignal } from '../../domain/router.js'
 import { EXTRA_ROLES, ROLE_IDS, canonicalRoleId, isRoleId, SECURITY_ROLE_ID, TRIAD_BASE_ROLES, isDevRoleId, roleTitle } from '../../domain/roles.js'
 import { TASK_TYPE_IDS, getTaskType } from '../../domain/task-types.js'
-import { FactoryToolError, loadFactory, readEvolutionLessons, requireCaptainOf, requireFactoryId } from '../context.js'
+import { FactoryToolError, loadFactory, mutateFactory, readEvolutionLessons, requireCaptainOf, requireFactoryId } from '../context.js'
 import type { ToolCallContext } from '../context.js'
+import { transitionMember, transitionPhase, transitionStage } from '../../store/state.js'
 
 import { evolutionStats } from '../../store/evolution.js'
 import { reusePlanNote } from '../../domain/reuse.js'
 import { searchReuse } from './reuse.js'
-import { optional, required, roleRow, freshStageRecords, freshMemberRecords, planPath, captainNote } from './plumbing.js'
+import { optional, required, roleRow, freshStageRecords, freshMemberRecords, planPath, captainNote, postMail } from './plumbing.js'
 import type { PlanRoleRow } from './plumbing.js'
 
 /** One pipeline row of a staged plan. */
@@ -445,21 +447,238 @@ export interface EditPlanInput {
   readonly members?: string[]
   readonly maxMembers?: number
   readonly note?: string
+  /** Running revision: required reason for the audit trail. */
+  readonly reason?: string
+  /** Running revision: first unfinished stage to reset (suffix re-run; passed stages preserved). */
+  readonly fromStage?: string
+  /** Running revision: park the factory in halted and require explicit user resume. */
+  readonly requireApproval?: boolean
 }
 /** Result of {@link editFactoryPlan}. */
 export interface EditPlanResult extends PlanFactoryResult {
   readonly changedFields: string[]
   readonly editedAt: number
+  /** Present only on a running/halted plan revision. */
+  readonly revision?: number
+  readonly fromStage?: string
+  readonly resetStages?: string[]
+  readonly preservedPassed?: string[]
+  readonly approvalRequired?: boolean
 }
+/**
+ * Running/halted revision path: update the durable brief and optionally reset a
+ * suffix of unfinished stages for rework. Passed stages before the suffix are
+ * never reopened; a passed stage after the suffix would be inconsistent and is
+ * refused. At least one choice (brief / fromStage / requireApproval) is needed.
+ */
+async function reviseRunningPlan(
+  call: ToolCallContext,
+  loaded: FactoryState,
+  input: EditPlanInput,
+): Promise<EditPlanResult> {
+  if (input.name !== undefined || input.taskType !== undefined || input.members !== undefined || input.maxMembers !== undefined) {
+    throw new FactoryToolError(
+      'code-factory: 运行中计划修订只能改 brief / fromStage / requireApproval；name、taskType、编制和上限已冻结（要改这些请新建工厂）。',
+    )
+  }
+  const factoryId = loaded.id
+  const { value: info, state: revised } = await mutateFactory(call, factoryId, async (current) => {
+    if (current.captainSessionId !== call.callerId) {
+      throw new FactoryToolError(`code-factory: 只有队长能修订工厂 ${factoryId} 的计划。`)
+    }
+    if (current.phase !== 'running' && current.phase !== 'halted') {
+      throw new FactoryToolError(`code-factory: 工厂 ${factoryId} 处于 ${current.phase}，运行中修订只适用于 running / halted。`)
+    }
+    const reason = typeof input.reason === 'string' ? input.reason.trim() : ''
+    if (reason === '') {
+      throw new FactoryToolError('code-factory: 运行中修订必须提供 reason（写入修订审计，说明为什么改/谁要求）。')
+    }
+    const hasBrief = input.brief !== undefined
+    const nextBrief = hasBrief ? String(input.brief).trim() : current.brief
+    if (hasBrief && nextBrief === '') {
+      throw new FactoryToolError('code-factory: brief 不能改为空；不改需求就省略 brief。')
+    }
+    const fromRaw = typeof input.fromStage === 'string' ? input.fromStage.trim() : undefined
+    const fromStageId = fromRaw === undefined || fromRaw === '' ? undefined : fromRaw
+    const approvalRequired = input.requireApproval === true
+    if (!hasBrief && fromStageId === undefined && !approvalRequired) {
+      throw new FactoryToolError('code-factory: 运行中修订至少给出 brief（新需求）、fromStage（从某阶段起重跑）或 requireApproval 之一。')
+    }
+
+    const stages = current.stages
+    const firstUnfinished = stages.findIndex((stage) => stage.status !== 'passed')
+    let fromIdx: number | undefined
+    if (fromStageId !== undefined) {
+      if (getStage(current.pipeline, fromStageId) === undefined) {
+        throw new FactoryToolError(`code-factory: 流水线 ${current.pipeline} 没有阶段 ${fromStageId}。`)
+      }
+      fromIdx = stageIndex(current.pipeline, fromStageId)
+      if (fromIdx < 0) throw new FactoryToolError(`code-factory: 无法定位阶段 ${fromStageId}。`)
+      if (stages.slice(fromIdx).some((stage) => stage.status === 'passed')) {
+        throw new FactoryToolError(
+          'code-factory: fromStage 及其之后存在已通过（passed）阶段；修订只保护并保留 passed 阶段，不能回退已验收内容。',
+        )
+      }
+      if (firstUnfinished >= 0 && fromIdx < firstUnfinished) {
+        throw new FactoryToolError(
+          'code-factory: fromStage 位于已通过阶段之前；已通过阶段受保护，修订只能从当前或未来未完成阶段开始。',
+        )
+      }
+      const workers = current.members.filter((member) => member.status === 'working' || member.status === 'rework')
+      if (workers.length > 0) {
+        throw new FactoryToolError(
+          `code-factory: 有成员正在工作/返修（${workers.map((member) => member.role).join('、')}），`
+            + '先等它们回报或 factory_halt（stop）后再修订重置阶段，避免旧尝试写入新计划。',
+        )
+      }
+    }
+
+    const now = call.store.now()
+    const preservedPassed = stages
+      .filter((stage, index) => stage.status === 'passed' && (fromIdx === undefined || index < fromIdx))
+      .map((stage) => stage.id)
+    const resetStages: string[] = []
+    if (fromIdx !== undefined) {
+      for (const rec of current.stages.slice(fromIdx)) {
+        if (rec.status === 'passed') continue
+        resetStages.push(rec.id)
+        if (rec.status === 'gate') transitionStage(rec, 'active', now)
+        if (rec.status !== 'pending') transitionStage(rec, 'pending', now)
+        rec.round = 0
+        rec.lastGate = undefined
+      }
+      for (const attempt of current.dispatchAttempts ?? []) {
+        if (attempt.settledAt === undefined && resetStages.includes(attempt.stageId)) {
+          Object.assign(attempt, { settledAt: now })
+        }
+      }
+      for (const member of current.members) {
+        if (member.currentStage !== undefined && resetStages.includes(member.currentStage)) {
+          if (member.status === 'done' || member.status === 'blocked' || member.status === 'error') {
+            try { transitionMember(member, 'idle', now) } catch { /* best-effort normalization */ }
+          }
+        }
+      }
+    }
+    const revision = (current.revisions?.length ?? 0) + 1
+    const changedFields: string[] = []
+    if (hasBrief) changedFields.push('brief')
+    if (fromIdx !== undefined) changedFields.push('stages')
+    if (approvalRequired) changedFields.push('approval')
+    const record: PlanRevision = {
+      revision,
+      at: now,
+      reason,
+      briefChanged: hasBrief,
+      ...(fromStageId === undefined ? {} : { fromStage: fromStageId }),
+      resetStages,
+      preservedPassed,
+      approvalRequired,
+    }
+    Object.assign(current, {
+      brief: nextBrief,
+      revisions: [...(current.revisions ?? []), record].slice(-50),
+    })
+    if (approvalRequired && current.phase === 'running') transitionPhase(current, 'halted', now)
+    return { revision, at: now, reason, briefChanged: hasBrief, ...(fromStageId === undefined ? {} : { fromStage: fromStageId }), resetStages, preservedPassed, approvalRequired, changedFields, brief: nextBrief }
+  })
+
+  const mailText = [
+    `【计划修订 · r${info.revision}】`,
+    `原因: ${info.reason}`,
+    `改动字段: ${info.changedFields.join('、')}`,
+    info.briefChanged ? `新的需求 brief（以此为准）: ${info.brief}` : '',
+    info.fromStage === undefined
+      ? ''
+      : `重置阶段（从 ${info.fromStage} 起重新执行）: ${info.resetStages.join('、') || '（无）'}；保留已通过阶段: ${info.preservedPassed.join('、') || '（无）'}`,
+    info.approvalRequired ? '队长已标记本修订需要用户重新确认；恢复前请等待用户明确批准。' : '',
+  ].filter((line) => line !== '').join('\n')
+  let notified = 0
+  for (const member of revised.members) {
+    if (typeof member.sessionId !== 'string' || member.sessionId === '') continue
+    try {
+      await postMail(call, factoryId, {
+        id: randomUUID(),
+        from: 'captain',
+        to: member.role,
+        content: mailText,
+        kind: 'system',
+        ...(info.fromStage === undefined ? {} : { stage: info.fromStage }),
+      })
+      notified += 1
+    } catch {
+      /* the durable revision and captain note are already saved; mail is best-effort */
+    }
+  }
+  await captainNote(
+    call,
+    factoryId,
+    `[运行中计划修订 r${info.revision}] 原因: ${info.reason}\n改动字段: ${info.changedFields.join('、')}\n`
+      + `保留 passed: ${info.preservedPassed.join('、') || '（无）'}；重置: ${info.resetStages.join('、') || '（无）'}；`
+      + `需要重新批准: ${info.approvalRequired ? '是' : '否'}`,
+    'system',
+    { ...(info.fromStage === undefined ? {} : { stage: info.fromStage }) },
+  )
+
+  const spawnedMembers = revised.members.filter((member) => typeof member.sessionId === 'string' && member.sessionId !== '').length
+  const notes = [
+    `修订 r${info.revision} 已写入 factory.json；已通知 ${notified} 名成员（写邮箱，不强行叫醒）。`,
+    info.preservedPassed.length > 0 ? `保留已通过阶段: ${info.preservedPassed.join('、')}。` : '没有需要保留的已通过阶段。',
+    info.resetStages.length > 0 ? `重置阶段（round 清零、旧未结算尝试结清）: ${info.resetStages.join('、')}。` : '本次未重置阶段。',
+  ]
+  if (info.approvalRequired) notes.push('requireApproval=true：工厂已置为 halted；必须等用户明确确认后 factory_resume，再 factory_dispatch。')
+  return {
+    summary:
+      `工厂 ${factoryId} 运行中计划修订 r${info.revision}：${info.reason}；`
+      + `改动 ${info.changedFields.join('、')}；保留 passed ${info.preservedPassed.length} 个，重置 ${info.resetStages.length} 个阶段。`,
+    factoryId,
+    name: revised.name,
+    brief: revised.brief,
+    taskType: revised.taskType,
+    pipeline: revised.pipeline,
+    phase: revised.phase,
+    planReviewState: revised.planReviewState ?? 'approved',
+    securityTriggered: revised.securityTriggered,
+    maxMembers: call.config.maxMembers,
+    team: revised.members.map((member) => roleRow(member.role)),
+    stages: pipelineRows(revised.pipeline),
+    reasoning: [info.reason],
+    trimmed: [],
+    trimmedRequired: [],
+    overCap: false,
+    factoryFile: planPath(call, factoryId),
+    reusedPlan: false,
+    spawnedMembers,
+    childSessions: spawnedMembers,
+    notes,
+    nextAction: info.approvalRequired || revised.phase === 'halted'
+      ? '把修订 r 与原因呈现给用户；用户明确确认后 factory_resume（写明确认），再 factory_dispatch。'
+      : info.fromStage !== undefined
+        ? `factory_dispatch 派发 ${info.fromStage}（重置后的第一个未完成阶段）；已通过阶段保留。`
+        : '新 brief 已保存；用 factory_message 告知在跑成员；如需重跑未完成阶段，带 fromStage 再修订。',
+    changedFields: info.changedFields,
+    editedAt: info.at,
+    revision: info.revision,
+    ...(info.fromStage === undefined ? {} : { fromStage: info.fromStage }),
+    resetStages: [...info.resetStages],
+    preservedPassed: [...info.preservedPassed],
+    approvalRequired: info.approvalRequired,
+  }
+}
+
 /**
  * Revise a staged plan. Only legal while nothing has been spawned: once a member
  * has a session id the roster is frozen (its brief is already in its context), and
  * the refusal says so instead of silently diverging the plan from the running team.
+ * Running/halted factories use the audited revision path above instead.
  */
 export async function editFactoryPlan(call: ToolCallContext, input: EditPlanInput): Promise<EditPlanResult> {
   const factoryId = requireFactoryId(input.factoryId)
   const current = await loadFactory(call, factoryId)
   requireCaptainOf(call, current)
+  if (current.phase === 'running' || current.phase === 'halted') {
+    return await reviseRunningPlan(call, current, input)
+  }
   if (current.phase !== 'staged') {
     throw new FactoryToolError(
       `code-factory: 工厂 ${factoryId} 处于 ${current.phase}，只有 staged 计划可编辑。`

@@ -616,6 +616,8 @@ export interface FactoryState {
   members: MemberState[]
   stages: StageStateRec[]
   dod: DodState[]
+  /** Running-plan revisions, oldest first; passed stages are preserved. */
+  revisions?: PlanRevision[]
   /**
    * Last progress signature sample. `unchanged` counts consecutive writes where
    * the stage/member/DoD shape did not move; see `store/progress.ts`.
@@ -632,6 +634,18 @@ export interface FactoryState {
   createdAt: number
   updatedAt: number
   deliveryPath?: string
+}
+
+/** One durable running-plan revision (brief and/or rework suffix). */
+export interface PlanRevision {
+  readonly revision: number
+  readonly at: number
+  readonly reason: string
+  readonly briefChanged: boolean
+  readonly fromStage?: string
+  readonly resetStages: readonly string[]
+  readonly preservedPassed: readonly string[]
+  readonly approvalRequired: boolean
 }
 
 /** One sampled progress fingerprint; detects repeated no-change writes. */
