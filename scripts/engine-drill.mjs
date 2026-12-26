@@ -1588,6 +1588,27 @@ stage('13-halt-resume', 'factory_halt parks the factory and factory_resume resto
       workingBefore,
       'resume must not re-staff or interrupt a softly paused member',
     )
+
+    // Repeated no-change writes increment the persisted progress sample; after
+    // the threshold factory_status reports "疑似停滞" without mutating the record.
+    const beforeStall = await readRecord(ws, plannedSoft.factoryId)
+    for (let index = 0; index < 2; index += 1) {
+      await settles(() => callTool('factory_dispatch', captainCtx(ws, makeStore(ws), `h-stall-dispatch-${index}`), {
+        factoryId: plannedSoft.factoryId,
+      }))
+    }
+    const afterStall = await readRecord(ws, plannedSoft.factoryId)
+    check.ok((afterStall.progress?.unchanged ?? 0) >= 3, `repeated no-change samples must reach threshold, saw ${afterStall.progress?.unchanged}`)
+    check.equal(
+      afterStall.stages.map((row) => [row.id, row.status, row.round]).join(','),
+      beforeStall.stages.map((row) => [row.id, row.status, row.round]).join(','),
+      'a no-progress sample must not alter the stage state machine',
+    )
+    const stalledStatus = await callTool('factory_status', captainCtx(ws, makeStore(ws), 'h-stall-status'), {
+      factoryId: plannedSoft.factoryId,
+    })
+    check.ok(stalledStatus.notes.some((line) => /疑似停滞/u.test(line)), `factory_status must surface suspected stall: ${oneLine(stalledStatus.notes.join(';'))}`)
+    check.ok(/factory_halt mode=pause/u.test(stalledStatus.nextAction), 'stall advice should point at the soft pause')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

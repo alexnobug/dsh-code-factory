@@ -36,6 +36,7 @@ import type { ToolCallContext } from '../context.js'
 
 import { optional, clip, optionalCount, roleRow, planPath, ledgerFor, findMemberFactoryForCall, findCaptainFactoryForCall } from './plumbing.js'
 import { summarizeDodStates, dodStateRows } from './dod.js'
+import { progressIsStalled } from '../../store/progress.js'
 import type { DodItemRow, DodSummaryRow } from './plumbing.js'
 
 /** One stage row of a live status projection. */
@@ -354,6 +355,13 @@ export async function readFactoryStatus(call: ToolCallContext, input: StatusFact
         + ' —— 无法判定执行者是否在场，不要据此判定工厂卡死。',
     )
   }
+  const stalled = progressIsStalled(state.progress) && state.phase === 'running'
+  if (stalled) {
+    notes.push(
+      `疑似停滞：连续 ${state.progress?.unchanged ?? 0} 次写入观察到的阶段/成员/DoD 形态完全未变`
+        + ' —— 先确认成员是在正常长任务、等审批，还是空转；可考虑 factory_halt mode=pause（只停推进、让在跑工作继续）。',
+    )
+  }
 
   // Read-only evolution clauses. The lesson clause is byte-identical to the old
   // summary; the improvement clause is only appended when a recurring lesson
@@ -375,6 +383,7 @@ export async function readFactoryStatus(call: ToolCallContext, input: StatusFact
       + `（当前 ${dispatchable?.rec.id ?? '无'}）；成员 ${state.members.length}；DoD ${dodRow === undefined ? '未跑' : `${dodRow.passed}/${dodRow.total}`}`
       + evolutionSummary
       + improvementSummary
+      + (stalled ? '；疑似停滞（连续无形态变化）' : '')
       + '。',
     scope: 'factory',
     workspace: call.workspace,
@@ -416,7 +425,9 @@ export async function readFactoryStatus(call: ToolCallContext, input: StatusFact
     executorAudit,
     ...(evolution === undefined ? {} : { evolution }),
     notes,
-    nextAction: nextActionFor(state, executorAudit.stale),
+    nextAction: stalled
+      ? `疑似停滞：先确认成员是否在正常长任务或等审批；如确实空转，用 factory_halt mode=pause 软暂停。${nextActionFor(state, executorAudit.stale)}`
+      : nextActionFor(state, executorAudit.stale),
   }
 }
 

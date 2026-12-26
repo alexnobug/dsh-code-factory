@@ -188,7 +188,7 @@ docs/               API 契约、角色与流水线规格、架构说明、E2E �
   （且绝不接受模型指定）、以及**禁止写自定义会话事件**。
 - **`src/domain/` 会被打进浏览器产物**：领域层不允许有任何 host 侧依赖。
 - **当前状态（截至本次刷新 t29）**：**全部已落地并接线** —— 领域层（`src/domain/`，10 模块 / 4034 行）、
-  持久层（`src/store/`，7 模块 / 5125 行）、成员运行时与门禁执行器（`src/runtime/`）、工具面 + 宿主入口
+  持久层（`src/store/`，8 模块 / 5182 行）、成员运行时与门禁执行器（`src/runtime/`）、工具面 + 宿主入口
   （`src/tools/` + `src/index.ts`，16 个 `factory_*` 工具）、提示词段落（`src/prompt/`，4 模块，order 118 已接线）、
   HTTP 状态路由（`src/web/`，2 模块）、驾驶舱客户端（`src/client/`，6 模块 → `lib/client.js`）、`/factory` 命令
   （`src/command.ts`）。验证：`pnpm build` exit 0、`node scripts/verify.mjs` 104/104、`pnpm run doctor:install` 9/9、

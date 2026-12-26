@@ -45,6 +45,8 @@
 - 新增**内容寻址证据绑定**：工件登记时由宿主计算并记录 SHA-256（`ArtifactRecord.sha256`）；
   `factory_report` 返回 `evidence` 证据行，`factory_gate` 在裁决前复核当前文件哈希，
   文件在回报后被改动/缺失会返回 `evidence` 失败行并打回；`factory_status` 工件表带哈希。
+- 新增**停滞检测**（`store/progress.ts`）：按阶段/成员/DoD 形态计算进度签名；连续 3 次写入无变化时
+  `factory_status` 给出「疑似停滞」并建议 `factory_halt mode=pause`。只是提醒，不自动中断合法长任务。
 
 ## [0.2.3] — 2026-11-14
 

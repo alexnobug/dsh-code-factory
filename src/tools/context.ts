@@ -49,6 +49,7 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 
 import type { FactoryState, LessonRecord } from '../shared/types.js'
 import { FactoryStore, isSafeFactoryId } from '../store/store.js'
+import { sampleFactoryProgress } from '../store/progress.js'
 
 /* --------------------------------------------------------------- constants */
 
@@ -271,7 +272,9 @@ export async function mutateFactory<T>(
   return await call.store.withLock(factoryId, async () => {
     const state = await call.store.loadOrThrow(factoryId)
     const value = await fn(state)
-    state.updatedAt = call.store.now()
+    const now = call.store.now()
+    state.updatedAt = now
+    state.progress = sampleFactoryProgress(state, now)
     await call.store.save(state, { touch: false })
     return { value, state }
   })

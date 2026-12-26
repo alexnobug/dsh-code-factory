@@ -615,6 +615,11 @@ export interface FactoryState {
   stages: StageStateRec[]
   dod: DodState[]
   /**
+   * Last progress signature sample. `unchanged` counts consecutive writes where
+   * the stage/member/DoD shape did not move; see `store/progress.ts`.
+   */
+  progress?: FactoryProgress
+  /**
    * The dispatch ledger: every hand-out the captain has applied, newest last.
    *
    * Optional so a `factory.json` written before this field existed still loads;
@@ -625,6 +630,14 @@ export interface FactoryState {
   createdAt: number
   updatedAt: number
   deliveryPath?: string
+}
+
+/** One sampled progress fingerprint; detects repeated no-change writes. */
+export interface FactoryProgress {
+  readonly signature: string
+  readonly unchanged: number
+  readonly lastChangedAt: number
+  readonly checkedAt: number
 }
 
 /* -------------------------------------------------------------- snapshot */
