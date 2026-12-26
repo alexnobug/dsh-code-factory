@@ -161,7 +161,10 @@ factory_block       reason*:string  need:string  factoryId:string  stage:string
 - `factory_dispatch` 不会重复派发：成员已在工作、或已有未完成的派发时，它返回 `wait`（这不是故障，见 §9.2）。
 - `factory_status` 是纯读：它连"状态过期的成员"都只解释、不修（§9.4）。
 - `factory_gate` **不是**幂等的：一次裁决会推进阶段、回退阶段、增加轮次或升级人工。
-- `factory_message` / `factory_report` / `factory_block` **不是**幂等的：每次调用都会往邮箱追加一条新消息。
+- `factory_report` 可带 **`requestId`** 做顺序重试幂等：同一成员/阶段再次提交相同 `requestId` 时，
+  返回 `duplicate=true` 与原消息 id，不重复写邮箱、登记工件或 settlement；从 inbox 持久查找，
+  不依赖进程内缓存。**不带 `requestId` 时**仍不是幂等的（每次追加一条消息）。
+- `factory_message` / `factory_block` 仍不是幂等的：每次调用都会往邮箱追加一条新消息。
 
 ### 3.4 队长的推进循环
 

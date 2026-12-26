@@ -94,7 +94,8 @@ export function registerFactoryMemberTools(ctx: Context, config: FactoryToolConf
           + '何时用：完成本阶段工件后（status=done）、需要说明进展时（working）、或无法继续时（blocked，或用 factory_block 详细说明）。'
           + '状态=done 后请停下等队长裁决门禁——**不要**自行宣布通过、也不要自行进入下一阶段。'
           + 'artifacts 里的路径必须是工作区相对路径，会被登记成阶段交接工件；宿主会立即计算并记录 sha256，'
-          + '门禁裁决时若文件在回报后被改动或缺失，会按证据失效打回，必须重新生成并再次回报。',
+          + '门禁裁决时若文件在回报后被改动或缺失，会按证据失效打回，必须重新生成并再次回报。'
+          + '可选 requestId 用于重试幂等：相同 requestId 的重复回报会返回原消息且不改状态。',
         parameters: {
           status: {
             type: 'string',
@@ -112,6 +113,10 @@ export function registerFactoryMemberTools(ctx: Context, config: FactoryToolConf
           },
           commands: { type: 'array', items: { type: 'string' }, description: '你真实执行过的命令（会原样记录，供队长与门禁复核）。' },
           next: { type: 'string', description: '你需要队长/用户提供什么才能继续（可选）。' },
+          requestId: {
+            type: 'string',
+            description: '可选幂等键：同一成员/阶段重复提交同一个 requestId 时，直接返回原回报消息，不重复登记/发邮件。',
+          },
         },
         output: {
           schema: {
@@ -142,6 +147,7 @@ export function registerFactoryMemberTools(ctx: Context, config: FactoryToolConf
               },
               messageId: { type: 'string', required: true },
               captainNotified: { type: 'boolean', required: true },
+              duplicate: { type: 'boolean' },
               nextAction: { type: 'string', required: true },
             },
           },

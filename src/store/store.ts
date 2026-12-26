@@ -440,6 +440,8 @@ export interface MailInput {
   readonly kind?: MessageKind
   readonly stage?: string
   readonly round?: number
+  /** Caller-supplied idempotency key (e.g. a replayed factory_report). */
+  readonly requestId?: string
   /** Explicit message id (tests, idempotent replays). */
   readonly id?: string
   /** Explicit timestamp. Defaults to now. */
@@ -1116,6 +1118,7 @@ export class FactoryStore {
       kind: input.kind,
       stage: input.stage,
       round: input.round,
+      requestId: input.requestId,
       deliveredAt: input.deliveredAt,
       readAt: input.readAt,
     }

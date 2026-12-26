@@ -47,6 +47,9 @@
   文件在回报后被改动/缺失会返回 `evidence` 失败行并打回；`factory_status` 工件表带哈希。
 - 新增**停滞检测**（`store/progress.ts`）：按阶段/成员/DoD 形态计算进度签名；连续 3 次写入无变化时
   `factory_status` 给出「疑似停滞」并建议 `factory_halt mode=pause`。只是提醒，不自动中断合法长任务。
+- 新增 **`factory_report requestId` 顺序重试幂等**：从持久 inbox 查找同成员/阶段/requestId 的原回报，
+  重复提交返回 `duplicate=true` 与原消息 id，不重复写邮件/登记工件；`factory_message`/`factory_block`
+  仍非幂等。另：契约（`GateFactoryResult.evidence` / 报告 `evidence` / 停滞字段）在工具 schema 同步。
 
 ## [0.2.3] — 2026-11-14
 

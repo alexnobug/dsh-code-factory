@@ -148,6 +148,8 @@ export interface MemberReportInput {
   readonly artifacts?: string[]
   readonly commands?: string[]
   readonly next?: string
+  /** Client-chosen idempotency key; a sequential replay returns the original report. */
+  readonly requestId?: string
 }
 /** One host-computed evidence row for a reported artifact. */
 export interface ArtifactEvidenceRow {
@@ -170,6 +172,8 @@ export interface MemberReportResult {
   readonly evidence: ArtifactEvidenceRow[]
   readonly messageId: string
   readonly captainNotified: boolean
+  /** True when requestId matched an already-recorded report; no state changed. */
+  readonly duplicate?: boolean
   readonly nextAction: string
 }
 /**
@@ -196,6 +200,40 @@ export async function reportFromMember(call: ToolCallContext, input: MemberRepor
   const artifacts = (input.artifacts ?? []).map((item) => String(item).trim()).filter((item) => item !== '')
   const commands = (input.commands ?? []).map((item) => String(item).trim()).filter((item) => item !== '')
   const next = optional(input.next)
+  const requestIdRaw = optional(input.requestId)?.trim()
+  const requestId = requestIdRaw === undefined || requestIdRaw === '' ? undefined : requestIdRaw
+
+  // Sequential retry idempotency: a report that already landed (and possibly
+  // crashed before its caller saw the result) is returned verbatim instead of
+  // duplicating the mailbox row, artifacts and attempt settlements. This is a
+  // durable lookup in the inbox, not a process-local cache.
+  if (requestId !== undefined) {
+    const existingMember = resolved.state.members.find((candidate) => candidate.sessionId === call.callerId)
+    if (existingMember !== undefined) {
+      const role = canonicalRoleId(existingMember.role)
+      const prior = (await call.store.readAllMessages(factoryId)).find(
+        (message) => message.requestId === requestId && message.from === role && message.stage === stageId,
+      )
+      if (prior !== undefined) {
+        return {
+          summary: `重复回报已忽略（requestId=${requestId}）：该报告已记录为消息 ${prior.id}，本次未修改状态。`,
+          factoryId,
+          role,
+          status: existingMember.status,
+          stage: stageId,
+          settledAttempts: 0,
+          artifactsRegistered: [],
+          artifactRejected: [],
+          evidence: [],
+          messageId: prior.id,
+          captainNotified: false,
+          duplicate: true,
+          nextAction: '已收到过这次回报；不要重复提交。等队长裁决门禁即可。',
+        }
+      }
+    }
+  }
+
   // `member.tokens` 的真数：成员刚干完一段活、正要回报，正是刷新它的时刻。
   // 计量要读宿主的会话日志（异步），所以必须在同步的 mutate 之外先做完。
   const tokens = await measureMemberTokens(call.plugin, call.callerId)
@@ -264,6 +302,7 @@ export async function reportFromMember(call: ToolCallContext, input: MemberRepor
     content: body,
     kind: statusRaw === 'blocked' ? 'blocked' : statusRaw === 'done' ? 'report' : 'handoff',
     stage: stageId,
+    ...(requestId === undefined ? {} : { requestId }),
   })
 
   return {

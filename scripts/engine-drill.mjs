@@ -1218,11 +1218,27 @@ stage('08-member-tools', 'member report/inbox/block resolve their factory from t
     )
   }
 
+  const reportRequestId = 'report-stage-10-primary'
   const reported = await callTool('factory_report', memberCtx(workspace, makeStore(workspace), 'call-report', staffed.sessionId, staffed.role), {
     status: 'done',
     summary: '本阶段工件已完成，请队长裁决门禁。',
     artifacts: ['PRD.md'],
+    requestId: reportRequestId,
   })
+  check.ok(
+    Array.isArray(reported.evidence) && reported.evidence.some((row) => row.path === 'PRD.md' && typeof row.sha256 === 'string'),
+    'the report must return host-computed sha256 evidence',
+  )
+  const replayReport = await callTool('factory_report', memberCtx(workspace, makeStore(workspace), 'call-report-replay', staffed.sessionId, staffed.role), {
+    status: 'done',
+    summary: '本阶段工件已完成，请队长裁决门禁。',
+    artifacts: ['PRD.md'],
+    requestId: reportRequestId,
+  })
+  check.equal(replayReport.duplicate, true, 'a same-requestId report replay must be a duplicate')
+  check.equal(replayReport.messageId, reported.messageId, 'the duplicate must point at the original report message')
+  const reportMessages = (await makeStore(workspace).readAllMessages(id)).filter((mail) => mail.requestId === reportRequestId)
+  check.equal(reportMessages.length, 1, 'the replayed report must not append a second mailbox row')
   check.equal(reported.factoryId, id, 'the member report must resolve its factory from the session id')
   check.equal(reported.role, staffed.role, 'the report must be attributed to the resolved role')
   check.equal(reported.status, 'done', 'the report must echo the status it applied')

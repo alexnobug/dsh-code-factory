@@ -289,6 +289,7 @@ export async function postMail(
     readonly kind: MessageKind
     readonly stage?: string
     readonly round?: number
+    readonly requestId?: string
     readonly deliveredAt?: number
   },
 ): Promise<FactoryMessage> {
@@ -300,6 +301,7 @@ export async function postMail(
     kind: input.kind,
     ...(input.stage === undefined ? {} : { stage: input.stage }),
     ...(input.round === undefined ? {} : { round: input.round }),
+    ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
     ...(input.deliveredAt === undefined ? {} : { deliveredAt: input.deliveredAt }),
   })
 }

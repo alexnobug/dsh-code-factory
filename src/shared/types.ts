@@ -532,6 +532,8 @@ export interface FactoryMessage {
   readonly stage?: string
   /** Gate round this message relates to. */
   readonly round?: number
+  /** Caller-supplied idempotency key for replayed member reports. */
+  readonly requestId?: string
   /** Set once the recipient's live inbox accepted it. */
   deliveredAt?: number
   /** Set once the recipient consumed it. */
