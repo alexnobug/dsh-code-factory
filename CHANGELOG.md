@@ -87,6 +87,9 @@
 - P2 运维导出：只读 CLI 新增 `export [factoryId] [--out <file>]`，输出 `dsh-code-factory.export/v1`
   安全证据包（状态/工件哈希/门禁/DoD/任务/审计摘要；不含原始对话/session id/秘密），可用于归档与交接；
   不修改工厂状态。`cli-drill` 覆盖脱敏与导出。
+- P2 备份/恢复：CLI 新增 `backup [factoryId] --out <dir>`（完整工厂目录 + manifest sha256）与
+  `restore <backupDir> [--apply] [--force]`（默认 dry-run 校验；--apply 临时目录校验后再替换；拒绝不安全路径/已有目标）。
+  `cli-drill` 覆盖 dry-run 不写、apply 恢复、工件哈希一致。
 
 ## [0.2.3] — 2026-11-14
 

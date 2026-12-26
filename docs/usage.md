@@ -266,6 +266,11 @@ dsh-code-factory export [factoryId] [--out <file>] [--json]
 - `evidence`：工件路径 + bytes + sha256、阶段门禁证据、DoD 逐条、风险审批结果；
 - `export`：生成安全证据包 JSON（`schema: dsh-code-factory.export/v1`），合并 status/evidence/任务/审计，
   不写工厂状态；`--out <file>` 写入文件，省略时输出到 stdout（适合运维归档与前后端交接）；
+- `backup [factoryId] --out <dir>`：把 `.code-factory/<id>/`（factory.json / artifacts.json / inbox / 审计）
+  复制到 `<out>/<id>/` 并写 `manifest.json`（逐文件 bytes + sha256）；不修改源工厂；
+- `restore <backupDir> [--apply] [--force]`：默认 **dry-run**，先校验 manifest/所有文件哈希与相对路径安全；
+  只有 `--apply` 才写入目标工作区的 `.code-factory/<id>/`（先写临时目录、校验、再替换）；目标已存在时必须
+  `--apply --force`，否则拒绝覆盖；备份/恢复不改变原始记录内容；
 - 输出经过 `redactSecrets`，不返回原始成员对话、session id、邮箱正文或秘密；
 - 本切片先做只读 CLI；控制型 loopback HTTP API / MCP（创建计划、批准、裁决）尚未实现，后续 P2 继续。
 

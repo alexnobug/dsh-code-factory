@@ -2,6 +2,7 @@
 /** Offline smoke for the read-only local CLI (P2 bridge foundation). */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -59,8 +60,28 @@ try {
   assert.equal(exportedText.includes('sk-abcdef1234567890'), false, 'export must not leak secrets')
   assert.equal(exportedText.includes('captain-cli-smoke-session'), false, 'export must not leak session ids')
   assert.equal(exportedText.includes('raw inbox secret'), false, 'export must not include raw mail')
+  const backupRoot = join(workspace, 'backups')
+  const backup = JSON.parse(run('backup', saved.id, '--out', backupRoot, '--json'))
+  assert.equal(backup.backedUp, true)
+  assert.ok(existsSync(join(backup.backupPath, 'manifest.json')))
+  assert.ok(existsSync(join(backup.backupPath, 'factory.json')))
+  const restoreWorkspace = await mkdtemp(join(tmpdir(), 'code-factory-restore-'))
+  try {
+    const dry = JSON.parse(execFileSync(process.execPath, [cli, 'restore', backup.backupPath, '--workspace', restoreWorkspace, '--state-dir', '.code-factory', '--json'], { encoding: 'utf8' }))
+    assert.equal(dry.verified, true)
+    assert.equal(dry.dryRun, true)
+    assert.equal(existsSync(join(restoreWorkspace, '.code-factory', saved.id)), false, 'dry-run restore must not write')
+    const applied = JSON.parse(execFileSync(process.execPath, [cli, 'restore', backup.backupPath, '--workspace', restoreWorkspace, '--state-dir', '.code-factory', '--apply', '--json'], { encoding: 'utf8' }))
+    assert.equal(applied.restored, true)
+    const restored = JSON.parse(execFileSync(process.execPath, [cli, 'status', saved.id, '--workspace', restoreWorkspace, '--state-dir', '.code-factory', '--json'], { encoding: 'utf8' }))
+    assert.equal(restored.factoryId, saved.id)
+    assert.equal(restored.artifacts[0].sha256, artifact.sha256)
+    assert.equal(JSON.stringify(restored).includes('sk-abcdef1234567890'), false)
+  } finally {
+    await rm(restoreWorkspace, { recursive: true, force: true })
+  }
   assert.match(run('--help'), /read-only local factory CLI/u)
-  process.stdout.write('SUCCESS: cli drill — read-only list/status/evidence/export and redaction passed\n')
+  process.stdout.write('SUCCESS: cli drill — list/status/evidence/export/backup/restore and redaction passed\n')
 } finally {
   await rm(workspace, { recursive: true, force: true })
 }
