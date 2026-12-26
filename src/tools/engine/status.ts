@@ -231,6 +231,24 @@ export interface StatusEvolutionRow {
   readonly improvements?: StatusImprovementsRow
 }
 /** Result of {@link readFactoryStatus}. */
+/** One open dispatch attempt projected for cold-read / restart verification. */
+export interface RecoveryAttemptRow {
+  readonly stageId: string
+  readonly role: string
+  readonly round: number
+  readonly dispatchedAt: number
+  readonly ageMs: number
+  readonly sessionId?: string
+  readonly executor: string
+  readonly running: boolean
+  readonly verdict: 'live' | 'stranded' | 'needs_verification'
+}
+/** Read-only recovery projection for in-flight dispatch attempts. */
+export interface StatusRecoveryRow {
+  readonly openAttempts: RecoveryAttemptRow[]
+  readonly needsVerification: number
+  readonly note: string
+}
 export interface StatusFactoryResult {
   readonly summary: string
   readonly scope: string
@@ -258,6 +276,7 @@ export interface StatusFactoryResult {
   readonly factories?: FactoryIndexRow[]
   readonly executorAudit?: ExecutorAudit
   readonly evolution?: StatusEvolutionRow
+  readonly recovery?: StatusRecoveryRow
   /** Derived "待你处理" list: alerts (approval, block, stall, etc.), never persisted. */
   readonly inbox?: SnapshotAlert[]
   readonly notes: string[]
@@ -346,6 +365,7 @@ export async function readFactoryStatus(call: ToolCallContext, input: StatusFact
   // probe (see `explainStaleMembers`), and it is computed before `nextAction` so the
   // advice can mention a stale roster instead of dismissing it as "a busy member".
   const executorAudit = explainStaleMembers(call, state)
+  const recovery = recoveryProjection(call, state)
   const evolution = await summarizeEvolution(call)
   if (executorAudit.stale.length > 0) {
     notes.push(
@@ -427,12 +447,60 @@ export async function readFactoryStatus(call: ToolCallContext, input: StatusFact
       ...(message.stage === undefined ? {} : { stage: message.stage }),
     })),
     executorAudit,
+    recovery,
     ...(evolution === undefined ? {} : { evolution }),
     inbox: deriveAlerts(state, { stalled }),
     notes,
     nextAction: stalled
       ? `疑似停滞：先确认成员是否在正常长任务或等审批；如确实空转，用 factory_halt mode=pause 软暂停。${nextActionFor(state, executorAudit.stale)}`
       : nextActionFor(state, executorAudit.stale),
+  }
+}
+
+/**
+ * Cold-read projection of unsettled dispatch attempts. Read-only: it never
+ * mutates the roster or ledger. A live, running executor stays `live`; a gone
+ * executor is `stranded` (existing dispatch recovery owns re-handout); anything
+ * else cannot be assumed finished — mark `needs_verification` and let the
+ * captain inspect the report/artifacts before re-dispatching.
+ */
+function recoveryProjection(call: ToolCallContext, state: FactoryState): StatusRecoveryRow {
+  const probes = schedulerProbes(call.plugin)
+  const now = call.store.now()
+  const openAttempts: RecoveryAttemptRow[] = []
+  for (const attempt of ledgerFor(state)) {
+    if (attempt.settledAt !== undefined) continue
+    const member = state.members.find((row) => row.role === attempt.role)
+    const sessionId = attempt.sessionId ?? member?.sessionId
+    const executor = sessionId === undefined
+      ? { state: 'unknown' as const, running: false }
+      : memberExecutorVerdict({ state, now, isLive: probes.isLive, isRunning: probes.isRunning }, sessionId)
+    const verdict: RecoveryAttemptRow['verdict'] = executor.state === 'gone'
+      ? 'stranded'
+      : executor.state === 'live' && executor.running
+        ? 'live'
+        : 'needs_verification'
+    openAttempts.push({
+      stageId: attempt.stageId,
+      role: attempt.role,
+      round: attempt.round,
+      dispatchedAt: attempt.dispatchedAt,
+      ageMs: Math.max(0, now - attempt.dispatchedAt),
+      ...(sessionId === undefined ? {} : { sessionId }),
+      executor: executor.state,
+      running: executor.running,
+      verdict,
+    })
+  }
+  const needsVerification = openAttempts.filter((row) => row.verdict === 'needs_verification').length
+  return {
+    openAttempts,
+    needsVerification,
+    note: openAttempts.length === 0
+      ? '没有未结算的派发尝试。'
+      : needsVerification > 0
+        ? `有 ${needsVerification} 个未结算派发尝试需要冷读核对（needs_verification）：执行者未在运行或无法判定；先核对成员回报/工件/状态，不要盲目重派。执行者已消失（stranded）的尝试会由 factory_dispatch 按既有恢复规则重派。`
+        : '未结算派发尝试的执行者仍存活或在运行，继续等待其回报；不要重复派发。',
   }
 }
 

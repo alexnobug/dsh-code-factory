@@ -53,6 +53,9 @@
 - 新增**统一派生收件箱**：`factory_status.inbox` 与面板 `alerts` 共用 `deriveAlerts` 规则，
   汇总计划/审批/轮次用尽/成员阻塞/停滞等“待你处理”条目，带 `severity/title/detail/next`；
   `stalled` 是新增的派生 alert kind，不落盘。
+- 新增**冷读恢复投影** `factory_status.recovery`：列出未结算 `dispatchAttempts`，按执行者探针标为
+  `live` / `stranded` / `needs_verification`，明确重启后哪些尝试必须先核对回报/工件而不能盲目重派；
+  只读派生，不改变既有 stranded 恢复与 attempt 结算逻辑。
 
 ## [0.2.3] — 2026-11-14
 

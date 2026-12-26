@@ -1629,6 +1629,12 @@ stage('13-halt-resume', 'factory_halt parks the factory and factory_resume resto
       Array.isArray(stalledStatus.inbox) && stalledStatus.inbox.some((item) => item.kind === 'stalled' && item.severity === 'attention'),
       `the derived inbox must carry the stalled item: ${oneLine((stalledStatus.inbox ?? []).map((item) => item.kind).join(','))}`,
     )
+    check.ok(
+      stalledStatus.recovery !== undefined
+        && Array.isArray(stalledStatus.recovery.openAttempts)
+        && typeof stalledStatus.recovery.needsVerification === 'number',
+      'factory_status must expose the cold-read recovery projection',
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
   }

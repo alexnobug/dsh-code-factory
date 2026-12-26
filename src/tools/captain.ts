@@ -166,6 +166,35 @@ const COMMAND_ROWS = {
   },
 } as const satisfies ValueSchemaSpec
 
+/** Cold-read projection of unsettled dispatch attempts for factory_status. */
+const RECOVERY_ROWS = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    openAttempts: {
+      type: 'array',
+      required: true,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          stageId: { type: 'string', required: true },
+          role: { type: 'string', required: true },
+          round: { type: 'number', required: true },
+          dispatchedAt: { type: 'number', required: true },
+          ageMs: { type: 'number', required: true },
+          sessionId: { type: 'string' },
+          executor: { type: 'string', required: true },
+          running: { type: 'boolean', required: true },
+          verdict: { type: 'string', required: true },
+        },
+      },
+    },
+    needsVerification: { type: 'number', required: true },
+    note: { type: 'string', required: true },
+  },
+} as const satisfies ValueSchemaSpec
+
 /** One derived "what needs attention" inbox row for factory_status. */
 const INBOX_ALERT_ROWS = {
   type: 'array',
@@ -901,6 +930,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
                   note: { type: 'string', required: true },
                 },
               },
+              recovery: RECOVERY_ROWS,
               evolution: EVOLUTION_SUMMARY,
               inbox: INBOX_ALERT_ROWS,
               notes: { type: 'array', required: true, items: { type: 'string' } },

@@ -292,6 +292,17 @@ factory_dispatch → 等成员用 factory_report（完成）或 factory_block（
 - 停滞条目（`kind=stalled`）只在 `phase=running` 且进度签名连续达到阈值时出现；软暂停后由 `halted` 取代。
 - 面板快照的 `alerts` 使用同一派生规则（含 `stalled`），因此工具和驾驶舱读到的是同一份待办语义。
 
+### 5.1.4 重启后的冷读对账（`recovery`）
+
+- `factory_status.recovery` 只读投影 `dispatchAttempts` 中所有**未结算**尝试（`settledAt` 缺失），
+  结合执行者探针给出 `verdict`：
+  - `live`：执行者存活且正在运行，继续等回报，不要重复派发；
+  - `stranded`：执行者已消失，下一次 `factory_dispatch` 按既有 stranded 恢复规则重派；
+  - `needs_verification`：执行者存在但未运行，或无法判定 —— 冷读/重启后必须先核对成员回报、
+    工件与邮箱，**不要盲目重派**（`needsVerification` 给出数量与 `note`）。
+- 它和 `executorAudit` 一样不修改任何状态，也不假装知道结果；`factory_report requestId` 负责让
+  成员回报重试幂等，`recovery` 负责让队长在重启后知道“哪些尝试不能当没发生”。
+
 ### 5.2 门禁停在 `gate` 是什么意思
 
 阶段 `status=gate` 表示"活干完了，等裁决"：
