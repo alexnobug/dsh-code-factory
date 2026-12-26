@@ -158,6 +158,10 @@ export interface Config {
    * a pass — a gate may not pass on evidence that does not exist.
    */
   allowNodeFallback?: boolean
+  /** Opt-in read-only loopback HTTP API (default false). */
+  apiEnabled?: boolean
+  /** Bearer token for the local API; required (>=16 chars) when apiEnabled=true. */
+  apiToken?: string
 }
 
 /** Schemastery schema for {@link Config}. */
@@ -173,6 +177,8 @@ export const Config: z<Config> = z.object({
   slashCommand: z.boolean().default(true),
   feedLimit: z.natural().default(DEFAULT_TOOL_FEED_LIMIT),
   allowNodeFallback: z.boolean().default(false),
+  apiEnabled: z.boolean().default(false),
+  apiToken: z.string().default(''),
 })
 
 /* ------------------------------------------------------------------- apply */
@@ -249,7 +255,10 @@ export function apply(ctx: Context, config: Config): void {
 
   /* 3. Web route: the cockpit's only data channel — mounted only if this
         composition actually has a browser carrier. */
-  mountWebSurface(ctx, stateDir)
+  mountWebSurface(ctx, stateDir, {
+    enabled: config.apiEnabled === true,
+    ...(typeof config.apiToken === 'string' && config.apiToken.trim() !== '' ? { token: config.apiToken } : {}),
+  })
 
   /* 4. slash command: deterministic activation, registered lazily so a
         composition without the command registry keeps the whole tool surface. */
@@ -355,7 +364,11 @@ function isWebServerKey(name: string): boolean {
  * @param ctx - the plugin context.
  * @param stateDir - the resolved state directory leaf handed to the route.
  */
-function mountWebSurface(ctx: Context, stateDir: string): void {
+function mountWebSurface(
+  ctx: Context,
+  stateDir: string,
+  api: { readonly enabled: boolean; readonly token?: string },
+): void {
   let mounted = false
 
   const mount = (): void => {
@@ -364,7 +377,7 @@ function mountWebSurface(ctx: Context, stateDir: string): void {
     ctx.effect(
       () => {
         try {
-          return registerFactoryStateRoute(ctx, { stateDir })
+          return registerFactoryStateRoute(ctx, { stateDir, api })
         } catch (error) {
           // A carrier that rejects the route is an anomaly worth one line, but it
           // must not fail activation: the tool surface does not depend on it.

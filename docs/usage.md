@@ -266,6 +266,25 @@ dsh-code-factory evidence [factoryId] [--json]
 - 输出经过 `redactSecrets`，不返回原始成员对话、session id、邮箱正文或秘密；
 - 本切片先做只读 CLI；控制型 loopback HTTP API / MCP（创建计划、批准、裁决）尚未实现，后续 P2 继续。
 
+### 3.12 只读本地 HTTP API（P2，默认关闭）
+
+在 DSH profile 配置中显式开启（默认 `apiEnabled=false`）：
+
+```yaml
+apiEnabled: true
+apiToken: "<至少 16 字符的随机 token>"
+```
+
+- 路由挂在现有本地 `webServer` 下：`/plugins/code-factory/api`；只接受**本机 loopback socket**，
+  所有请求必须带 `Authorization: Bearer <apiToken>`（常量时间比较）；token 缺失/过短时 API 不注册并警告（fail-closed）。
+- 目前只读：
+  - `GET /plugins/code-factory/api/health` → `{ok, scope:"read-only", service, version}`；
+  - `GET /plugins/code-factory/api/factories` → 工厂索引（安全投影，名称脱敏）；
+  - `GET /plugins/code-factory/api/factories/<id>/status` → 阶段/成员状态（无 session id）、任务、DoD、QA 计数、修订、风险审批、工件哈希；
+  - `GET /plugins/code-factory/api/factories/<id>/evidence` → 工件 sha256、阶段门禁、DoD、风险审批。
+- 不返回原始成员对话/邮箱正文/session id/秘密；只允许 `GET`（其他 405）；非法 id 400、未知 404。
+- 尚未提供控制端点（创建计划/批准/裁决）、`Idempotency-Key`、SSE 或 MCP server；这些属于 P2 后续。
+
 任何时候都可以用 `factory_status` 读磁盘真相来决策；需要留痕迹就用 `factory_message`。**不要凭记忆推进流水线**：每个工具返回里的 `nextAction` 才是权威指引（§9.1）。
 
 ---
