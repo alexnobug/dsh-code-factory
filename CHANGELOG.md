@@ -80,7 +80,10 @@
   控制型 HTTP API / MCP 尚未实现。
 - P2 只读本地 HTTP API：`apiEnabled`（默认 false）+ 至少 16 字符 `apiToken`；循环回环限制 + Bearer
   常量时间校验；`/plugins/code-factory/api` 下提供健康、工厂索引、status、evidence 安全投影；
-  `scripts/api-drill.mjs` 覆盖未授权/错误 token/只读/脱敏。控制端点、Idempotency-Key、SSE 与 MCP 仍未实现。
+  `scripts/api-drill.mjs` 覆盖未授权/错误 token/只读/脱敏。控制端点、Idempotency-Key、SSE 仍未实现。
+- P2 只读 stdio MCP server：新增 `dsh-code-factory-mcp` bin（`scripts/factory-mcp.mjs`），支持
+  initialize/tools/list/tools/call，暴露 `factory_list` / `factory_status` / `factory_evidence` 只读安全投影；
+  `scripts/mcp-drill.mjs` 覆盖协议握手与调用；控制型 MCP 尚未实现。
 
 ## [0.2.3] — 2026-11-14
 

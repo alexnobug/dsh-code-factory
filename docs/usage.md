@@ -283,7 +283,17 @@ apiToken: "<至少 16 字符的随机 token>"
   - `GET /plugins/code-factory/api/factories/<id>/status` → 阶段/成员状态（无 session id）、任务、DoD、QA 计数、修订、风险审批、工件哈希；
   - `GET /plugins/code-factory/api/factories/<id>/evidence` → 工件 sha256、阶段门禁、DoD、风险审批。
 - 不返回原始成员对话/邮箱正文/session id/秘密；只允许 `GET`（其他 405）；非法 id 400、未知 404。
-- 尚未提供控制端点（创建计划/批准/裁决）、`Idempotency-Key`、SSE 或 MCP server；这些属于 P2 后续。
+- 尚未提供控制端点（创建计划/批准/裁决）、`Idempotency-Key`、SSE 控制面；这些属于 P2 后续。
+
+### 3.13 只读 stdio MCP server（P2）
+
+包里另提供 `dsh-code-factory-mcp` bin（`scripts/factory-mcp.mjs`），用标准 MCP stdio 一行一条 JSON-RPC：
+
+- 支持 `initialize` / `ping` / `tools/list` / `tools/call`；
+- 只读工具：`factory_list`、`factory_status`、`factory_evidence`（内部调用只读 CLI 的安全投影）；
+- 可传 `--workspace <dir>` / `--state-dir <leaf>`，或每次 tools/call 参数覆盖；
+- 无控制/变更工具，不返回原始成员对话、邮箱正文、session id 或秘密；不自动启动，由 MCP 客户端按需拉起；
+- 控制型 MCP（创建计划/批准/裁决）与 SSE/资源订阅尚未实现。
 
 任何时候都可以用 `factory_status` 读磁盘真相来决策；需要留痕迹就用 `factory_message`。**不要凭记忆推进流水线**：每个工具返回里的 `nextAction` 才是权威指引（§9.1）。
 

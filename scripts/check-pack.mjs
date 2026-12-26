@@ -147,6 +147,7 @@ const REQUIRED = [
   'package/scripts/doctor.mjs',
   'package/scripts/profile-backup.mjs',
   'package/scripts/factory-cli.mjs',
+  'package/scripts/factory-mcp.mjs',
   // The rollback runbook itself. It used to live in docs/, which is not
   // published, so the people who needed it could not read it (report item B4).
   'package/ROLLBACK.md',
@@ -156,8 +157,8 @@ const REQUIRED = [
 const FORBIDDEN = [
   [/^package\/lib\/client\//, 'lib/client/** is the tsc intermediate the bundler READS; it is not a published entry (this also keeps its .map files out)'],
   [
-    /^package\/scripts\/(?!doctor\.mjs$)(?!profile-backup\.mjs$)(?!factory-cli\.mjs$)/,
-    'only scripts/doctor.mjs, scripts/profile-backup.mjs and the read-only factory-cli.mjs bin ship (operator needs them on a machine with no checkout); every other script is dev-only — verify/check-docs read src/, docs/ and the checkout layout that a profile install does not have',
+    /^package\/scripts\/(?!doctor\.mjs$)(?!profile-backup\.mjs$)(?!factory-cli\.mjs$)(?!factory-mcp\.mjs$)/,
+    'only scripts/doctor.mjs, scripts/profile-backup.mjs and the read-only factory CLI/MCP bins ship (operator needs them on a machine with no checkout); every other script is dev-only — verify/check-docs read src/, docs/ and the checkout layout that a profile install does not have',
   ],
   [/^package\/src\//, 'src/ is not published; the tarball ships build output only'],
   [/^package\/node_modules\//, 'node_modules must never be packed'],
