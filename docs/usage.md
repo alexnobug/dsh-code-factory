@@ -217,6 +217,14 @@ factory_dispatch → 等成员用 factory_report（完成）或 factory_block（
 - `action="list"`：可按 `stage` / `status` 过滤，返回 `tasks` 与五态计数；`factory_status.tasks` 展示同一份任务板。
 - 当前用途：长阶段、并行角色、review 返修与遗留问题清单；尚未新增驾驶舱独立任务面板（先保证持久化协议与工具可见）。
 
+### 3.8 上下文交接与项目记忆
+
+- **阶段交接**：成员简报（spawn / dispatch / rework）继续原样携带用户目标 brief 与上游工件索引；
+  另外显式列出已通过阶段（`passed`）并提醒不要重复改动已验收内容，降低长流程跨阶段丢约束。
+- **项目记忆**：工作区根目录的 `PROJECT_MEMORY.md` 是可选的人工维护约束/决策/术语文件；
+  每次派发/打回读取一次（截断 6000 字符），以只读「项目记忆」块注入成员简报。缺失或不可读时静默跳过，不阻塞派发。
+- 不引入自动记忆写入或跨项目污染：项目规则放 `PROJECT_MEMORY.md` / 工件，可复用资产仍走 `factory_reuse`，教训走 `evolution`。
+
 任何时候都可以用 `factory_status` 读磁盘真相来决策；需要留痕迹就用 `factory_message`。**不要凭记忆推进流水线**：每个工具返回里的 `nextAction` 才是权威指引（§9.1）。
 
 ---

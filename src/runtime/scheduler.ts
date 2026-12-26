@@ -834,6 +834,8 @@ export interface ApplyDispatchOptions {
   readonly spawnOptions?: (role: RoleDef, state: FactoryState) => Partial<MemberSpawnOptions>
   /** Artifacts upstream stages produced (rendered into the dispatch). */
   readonly upstreamArtifacts?: readonly string[]
+  /** Workspace project memory (`PROJECT_MEMORY.md`), read once by the engine. */
+  readonly projectMemory?: string
   /**
    * The workspace evolution ledger, read **once** by the engine before dispatch.
    *
@@ -966,6 +968,7 @@ export async function applyStageDispatch(
       round: decision.action === 'rework' ? (decision.rework?.round ?? plan.round) : plan.round,
       ...(decision.rework !== undefined ? { rework: decision.rework } : {}),
       ...(options.upstreamArtifacts !== undefined ? { upstreamArtifacts: options.upstreamArtifacts } : {}),
+      ...(options.projectMemory === undefined ? {} : { projectMemory: options.projectMemory }),
       ...(roleLessons.length === 0 ? {} : { lessons: roleLessons }),
     }
     const spawnFor = (extra: Partial<MemberSpawnOptions> = {}): Promise<MemberSpawnResult> =>

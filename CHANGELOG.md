@@ -66,6 +66,8 @@
   持久 `factory.json.tasks`（owner / active·review·blocked·done·cancelled / progress / result / notes），
   `create`/`update`/`list`，仅 owner/创建者/队长可更新，非 owner 备注写邮箱并投递，`requestId` create 幂等；
   `factory_status.tasks` 暴露同一任务板。
+- P1 上下文交接与项目记忆：成员 spawn/dispatch/rework 简报增加已通过阶段交接与上游工件索引；
+  工作区可选 `PROJECT_MEMORY.md` 以只读块注入（截断 6000 字符，缺失静默跳过），不自动写入。
 
 ## [0.2.3] — 2026-11-14
 

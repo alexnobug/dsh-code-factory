@@ -71,6 +71,8 @@ export interface MemberDispatchFocus {
    * clock, no I/O — so both renderers stay byte-identical for equal inputs.
    */
   readonly lessons?: readonly LessonRecord[]
+  /** Workspace project-memory text (`PROJECT_MEMORY.md`, bounded by the reader). */
+  readonly projectMemory?: string
 }
 
 /* ------------------------------------------------------------------ consts */
@@ -247,6 +249,20 @@ export function renderMemberBrief(role: RoleDef, state: FactoryState, focus?: Me
   lines.push('【用户目标】（原样保留，不要改写）')
   lines.push(state.brief)
   lines.push('')
+  const memory = (focus?.projectMemory ?? '').trim()
+  if (memory.length > 0) {
+    lines.push('【项目记忆 PROJECT_MEMORY.md】（工作区持久约束/决策/术语；只读）')
+    lines.push(memory)
+    lines.push('')
+  }
+  const passedStages = state.stages.filter((item) => item.status === 'passed').map((item) => item.id)
+  if (passedStages.length > 0) {
+    lines.push('【阶段交接】已通过阶段（不得重复改动已验收内容，除非新修订/打回）：' + passedStages.join('、'))
+    if (focus?.upstreamArtifacts !== undefined && focus.upstreamArtifacts.length > 0) {
+      lines.push('上游工件索引：' + focus.upstreamArtifacts.map((path) => `\`${path}\``).join(' / '))
+    }
+    lines.push('')
+  }
   lines.push('【流水线全景】（阶段顺序不可跳，任何阶段都不能绕过门禁推进）')
   lines.push(...stageOverviewLines(state, stage?.id))
   lines.push('')
@@ -362,6 +378,10 @@ export function renderStageDispatch(role: RoleDef, state: FactoryState, focus: M
   }
   if (focus.note !== undefined && focus.note.trim().length > 0) {
     lines.push(`- 队长补充：${focus.note.trim()}`)
+  }
+  const memory = (focus.projectMemory ?? '').trim()
+  if (memory.length > 0) {
+    lines.push('', '【项目记忆 PROJECT_MEMORY.md】（工作区持久约束/决策/术语；只读）', memory)
   }
   // Same handbook on every dispatch/rework turn: the standards survive the
   // round boundary, and non-design roles get no extra bytes.

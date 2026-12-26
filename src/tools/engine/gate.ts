@@ -28,7 +28,7 @@ import { transitionStage } from '../../store/state.js'
 import { FactoryToolError, loadFactory, mutateFactory, readEvolutionLessons, requireCaptainOf, requireFactoryId, jsonText, logLine } from '../context.js'
 import type { ToolCallContext } from '../context.js'
 
-import { optional, recordAttempt, settleAttempts, postMail, captainNote, freshMemberRecords, gateRunnerFor, commandRows } from './plumbing.js'
+import { optional, recordAttempt, settleAttempts, postMail, captainNote, freshMemberRecords, gateRunnerFor, commandRows, readProjectMemory } from './plumbing.js'
 import { summarizeDodStates, summarizeDodAudit, dodRows } from './dod.js'
 import type { CommandRow, DodItemRow, DodSummaryRow } from './plumbing.js'
 
@@ -248,6 +248,7 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
   // and the pass path needs it for the resolution stamp. The record of THIS
   // rejection happens after the verdict so a ledger failure cannot affect it.
   const lessonLedger = await readEvolutionLessons(call)
+  const projectMemory = await readProjectMemory(call)
   const { value, state } = await mutateFactory(call, factoryId, async (current): Promise<StageVerdict> => {
     if (current.captainSessionId !== call.callerId) {
       throw new FactoryToolError(`code-factory: 只有队长能裁决工厂 ${factoryId} 的门禁。`)
@@ -339,6 +340,7 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
       const roleLessons = selectLessonsForRole(lessonLedger, role, undefined, LESSON_PROMPT_LIMIT)
       const focus: MemberDispatchFocus = {
         ...baseFocus,
+        ...(projectMemory === undefined ? {} : { projectMemory }),
         ...(roleLessons.length === 0 ? {} : { lessons: roleLessons }),
       }
       const send = await dispatchToMember(call.plugin, call.caller, roleDef, current, call.signal, {

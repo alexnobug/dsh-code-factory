@@ -22,7 +22,7 @@ import { transitionPhase } from '../../store/state.js'
 import { FactoryToolError, loadFactory, mutateFactory, readEvolutionLessons, requireCaptainOf, requireFactoryId } from '../context.js'
 import type { ToolCallContext } from '../context.js'
 
-import { UPSTREAM_ARTIFACT_LIMIT, optional, ledgerFor, recordPlanAttempts, postMail, captainNote } from './plumbing.js'
+import { UPSTREAM_ARTIFACT_LIMIT, optional, ledgerFor, recordPlanAttempts, postMail, captainNote, readProjectMemory } from './plumbing.js'
 import { nextActionFor } from './status.js'
 
 /** One decision/dispatch row shared by approve and dispatch. */
@@ -193,6 +193,7 @@ export async function approveFactory(call: ToolCallContext, input: ApproveFactor
     delete state.planReviewState
 
     const upstream = await upstreamArtifacts(call, factoryId)
+    const projectMemory = await readProjectMemory(call)
     const plan = planStageDispatch({
       state,
       attempts: ledgerFor(state),
@@ -207,6 +208,7 @@ export async function approveFactory(call: ToolCallContext, input: ApproveFactor
       memberDepth: call.config.memberMaxDepth,
       now: () => call.store.now(),
       upstreamArtifacts: upstream,
+      ...(projectMemory === undefined ? {} : { projectMemory }),
       lessons,
     })
     recordPlanAttempts(state, plan, applied, call.store.now())
@@ -340,6 +342,7 @@ export async function dispatchFactory(call: ToolCallContext, input: DispatchFact
       throw new FactoryToolError(`code-factory: 工厂 ${factoryId} 处于 ${current.phase}，不能派发。`)
     }
     const upstream = await upstreamArtifacts(call, factoryId)
+    const projectMemory = await readProjectMemory(call)
     // Inside this callback the live record is `current`; the outer `state` from
     // `const { value, state } = await mutateFactory(...)` is still in its temporal
     // dead zone here, so reaching for it is a ReferenceError, not a state read.
@@ -359,6 +362,7 @@ export async function dispatchFactory(call: ToolCallContext, input: DispatchFact
       memberDepth: call.config.memberMaxDepth,
       now: () => call.store.now(),
       upstreamArtifacts: upstream,
+      ...(projectMemory === undefined ? {} : { projectMemory }),
       lessons,
     })
     recordPlanAttempts(current, plan, applied, call.store.now())

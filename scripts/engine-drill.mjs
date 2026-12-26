@@ -869,6 +869,7 @@ stage('03-edit-plan', 'factory_edit_plan mutates only a staged plan', async ({ w
 
 stage('04-approve', 'factory_approve flips staged→running, spawns, and is idempotent', async ({ workspace, store }) => {
   const id = world.sharedId
+  await writeArtifact(workspace, 'PROJECT_MEMORY.md', '# 项目记忆\n- 所有时间统一使用 UTC 并标注来源。\n')
   const spawnsBefore = world.host.calls.startActivation.length
   const approved = await callTool('factory_approve', captainCtx(workspace, store, 'call-approve'), { factoryId: id })
   check.equal(approved.factoryId, id, 'approve must answer for the requested factory')
@@ -890,6 +891,10 @@ stage('04-approve', 'factory_approve flips staged→running, spawns, and is idem
     check.ok(
       typeof call.promptText === 'string' && call.promptText.includes('【你的职责】'),
       `the spawn of ${call.label} must carry the rendered role brief in promptText`,
+    )
+    check.ok(
+      typeof call.promptText === 'string' && call.promptText.includes('PROJECT_MEMORY.md') && call.promptText.includes('UTC'),
+      `the spawn of ${call.label} must carry workspace project memory`,
     )
   }
 

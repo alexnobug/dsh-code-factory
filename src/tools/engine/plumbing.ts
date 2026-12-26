@@ -411,3 +411,14 @@ export async function resolveMemberFactory(
       + '队长请用 factory_status / factory_gate / factory_message。',
   )
 }
+
+/** Reads workspace project memory once; missing/oversized content degrades to none. */
+export async function readProjectMemory(call: ToolCallContext): Promise<string | undefined> {
+  try {
+    const text = await call.store.primitives.readFile(call.store.workspacePath('PROJECT_MEMORY.md'), { encoding: 'utf8' })
+    const clipped = text.trim().slice(0, 6000)
+    return clipped === '' ? undefined : clipped
+  } catch {
+    return undefined
+  }
+}
