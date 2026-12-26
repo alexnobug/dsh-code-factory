@@ -259,6 +259,17 @@ factory_dispatch → 等成员用 factory_report（完成）或 factory_block（
 - 工件缺失、命令没跑、DoD 有条目未达标，一律算**未通过**，不接受文字解释；
 - `humanApproval` 阶段也一样：先过门禁，**再**等人（§7）。
 
+### 5.1.1 证据绑定：工件在回报后不能被偷偷替换
+
+- `factory_report` 登记 `artifacts` 时，**宿主**会读取文件并计算 SHA-256，写入
+  `artifacts.json` 的 `sha256`；结果里的 `evidence` 行是宿主实测值，不是模型自述。
+- `factory_gate` 在裁决前复核当前阶段（`stage`）所有带哈希的工件：文件被改动或缺失时，
+  返回 `evidence` 失败行、`detail` 写明「证据哈希校验失败」，按未达标打回；
+  不会用改后的内容替换刚登记的证据。
+- 正确返工顺序：成员重新生成工件 → `factory_report(status=done, artifacts=[...])` 重新登记 →
+  队长再次 `factory_gate`。只改文件而不重新回报，会被证据绑定拦住。
+- `factory_status` 的工件表也带 `sha256`，可用于事后核对。
+
 ### 5.2 门禁停在 `gate` 是什么意思
 
 阶段 `status=gate` 表示"活干完了，等裁决"：

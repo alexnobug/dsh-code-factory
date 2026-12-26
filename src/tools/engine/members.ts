@@ -149,6 +149,13 @@ export interface MemberReportInput {
   readonly commands?: string[]
   readonly next?: string
 }
+/** One host-computed evidence row for a reported artifact. */
+export interface ArtifactEvidenceRow {
+  readonly path: string
+  readonly bytes: number
+  readonly sha256?: string
+  readonly at: number
+}
 /** Result of {@link reportFromMember}. */
 export interface MemberReportResult {
   readonly summary: string
@@ -159,6 +166,8 @@ export interface MemberReportResult {
   readonly settledAttempts: number
   readonly artifactsRegistered: string[]
   readonly artifactRejected: string[]
+  /** Host-computed content hashes of registered artifacts (not model claims). */
+  readonly evidence: ArtifactEvidenceRow[]
   readonly messageId: string
   readonly captainNotified: boolean
   readonly nextAction: string
@@ -219,10 +228,17 @@ export async function reportFromMember(call: ToolCallContext, input: MemberRepor
 
   const registered: string[] = []
   const rejected: string[] = []
+  const evidence: ArtifactEvidenceRow[] = []
   for (const path of artifacts) {
     try {
-      await call.store.registerArtifact(factoryId, { path, by: value.role, stage: stageId }, { lock: true })
+      const record = await call.store.registerArtifact(factoryId, { path, by: value.role, stage: stageId }, { lock: true })
       registered.push(path)
+      evidence.push({
+        path: record.path,
+        bytes: record.bytes,
+        ...(record.sha256 === undefined ? {} : { sha256: record.sha256 }),
+        at: record.at,
+      })
     } catch (error) {
       rejected.push(`${path}（${error instanceof Error ? error.message : String(error)}）`)
     }
@@ -233,6 +249,9 @@ export async function reportFromMember(call: ToolCallContext, input: MemberRepor
     `阶段: ${stageId}`,
     `结论: ${summaryText}`,
     artifacts.length > 0 ? `工件: ${artifacts.join('、')}` : '',
+    evidence.length > 0
+      ? `证据: ${evidence.map((item) => `${item.path} ${item.sha256 === undefined ? '（无哈希）' : `sha256:${item.sha256.slice(0, 16)}…`} ${item.bytes}B`).join('；')}`
+      : '',
     commands.length > 0 ? `命令: ${commands.map((command) => `\`${command}\``).join('、')}` : '',
     next === undefined ? '' : `下一步需求: ${next}`,
   ]
@@ -260,6 +279,7 @@ export async function reportFromMember(call: ToolCallContext, input: MemberRepor
     settledAttempts: value.settled,
     artifactsRegistered: registered,
     artifactRejected: rejected,
+    evidence,
     messageId: message.id,
     captainNotified: true,
     nextAction:

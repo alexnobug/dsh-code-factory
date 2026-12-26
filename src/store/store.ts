@@ -58,7 +58,7 @@
  * @module dsh-code-factory/store/store
  */
 
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import path from 'node:path'
 
 import type {
@@ -419,6 +419,8 @@ export interface RegisterArtifactInput {
   readonly stage: string
   /** Byte size. Omitted = stat the file (falls back to 0 with a warning). */
   readonly bytes?: number
+  /** Optional pre-computed SHA-256; omitted = computed from the file content. */
+  readonly sha256?: string
 }
 
 /** Options for {@link FactoryStore.registerArtifact}. */
@@ -1049,12 +1051,26 @@ export class FactoryStore {
           this.reportWarning(warn, 'artifact-missing', `artifact ${relative} cannot be stat'ed: ${describeError(error)}`, error)
         }
       }
+      let sha256 = input.sha256
+      if (sha256 === undefined) {
+        // Content-addressed evidence: record what the gate actually sees now.
+        // A file edited after the report gets a different hash and the gate can
+        // reject the stale hand-off instead of silently accepting new content.
+        try {
+          const content = await this.primitives.readFile(absolute, { encoding: 'utf8' })
+          sha256 = createHash('sha256').update(content, 'utf8').digest('hex')
+        } catch {
+          // Missing/unreadable file: keep the record hash-less; gates and DoD
+          // still report the artifact as missing instead of fabricating one.
+        }
+      }
       const record: ArtifactRecord = {
         path: relative,
         by: input.by,
         stage: input.stage,
         bytes,
         at: this.now(),
+        ...(sha256 === undefined ? {} : { sha256 }),
       }
       const existing = await this.listArtifacts(id, warn)
       const index = existing.findIndex((artifact) => artifact.path === record.path)
@@ -1902,7 +1918,8 @@ export function isArtifactRecord(value: unknown): value is ArtifactRecord {
     typeof record.by === 'string' &&
     typeof record.stage === 'string' &&
     typeof record.bytes === 'number' &&
-    typeof record.at === 'number'
+    typeof record.at === 'number' &&
+    (record.sha256 === undefined || typeof record.sha256 === 'string')
   )
 }
 

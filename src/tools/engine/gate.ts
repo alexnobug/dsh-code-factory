@@ -12,7 +12,8 @@
  * @module dsh-code-factory/tools/engine/gate
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import type { FactoryState, SecuritySignalSource, StageDef, GateAction, LessonKind } from '../../shared/types.js'
 import { getStage, resolveStageRoles, stageIndex, getPipeline, isFinalStage, stageIds } from '../../domain/pipeline.js'
 import { securitySignalForDocuments } from '../../domain/router.js'
@@ -84,6 +85,16 @@ export interface GateFactoryInput {
   readonly humanConfirm?: boolean
   readonly minCommits?: number
 }
+/** One content-addressed artifact evidence check performed at gate time. */
+export interface GateEvidenceRow {
+  readonly path: string
+  /** SHA-256 recorded when the artifact was registered by a report. */
+  readonly sha256: string
+  /** Whether the file on disk still matches the registered hash. */
+  readonly ok: boolean
+  readonly actualSha256?: string
+  readonly reason?: string
+}
 /** Result of {@link gateFactory}. */
 export interface GateFactoryResult {
   readonly summary: string
@@ -106,6 +117,7 @@ export interface GateFactoryResult {
   readonly wokenRoles: string[]
   readonly refusedCommands: string[]
   readonly commands: CommandRow[]
+  readonly evidence?: GateEvidenceRow[]
   readonly dod?: DodSummaryRow
   readonly dodItems?: DodItemRow[]
   readonly nextStage?: string
@@ -194,11 +206,22 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
         signal: call.signal,
       })
 
+  const evidence = await verifyStageEvidence(call, factoryId, def.id)
+  const evidenceFindings = evidence.filter((row) => !row.ok).map(
+    (row) =>
+      `证据哈希不一致: \`${row.path}\` 在回报后被修改或文件缺失（登记 sha256 ${row.sha256.slice(0, 12)}…，`
+      + `${row.actualSha256 === undefined ? '当前文件不可读/缺失' : `当前 sha256 ${row.actualSha256.slice(0, 12)}…`}）`
+      + ' —— 以最后一次真实回报为准：重新生成该工件并由责任角色 factory_report 登记后，再重新裁决。',
+  )
+  const evidenceOk = evidenceFindings.length === 0
   const evaluation = runnerOutput?.evaluation
-  const gateOk = runnerOutput === undefined ? true : evaluation?.ok === true
-  const detail = runnerOutput === undefined
+  const baseDetail = runnerOutput === undefined
     ? `用户已确认 humanApproval 阶段「${def.name}」的产出（沿用上一轮门禁证据）`
     : (evaluation?.detail ?? '门禁未给出结论')
+  const detail = evidenceOk
+    ? baseDetail
+    : `${baseDetail}；证据哈希校验失败 ${evidenceFindings.length} 项（工件在回报后被改动或缺失）`
+  const gateOk = evidenceOk && (runnerOutput === undefined ? true : evaluation?.ok === true)
   const pendingEvidence = evaluation?.needsExecution === true
   const dodSummary = runnerOutput?.dod === undefined
     ? undefined
@@ -217,7 +240,7 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
       `工件读取被拒绝: \`${item.path}\` — ${item.reason}`
       + '（文件可能存在但读不到：先关掉占用它的进程或修权限，不要当成"缺失"重写一遍）',
   )
-  const corrective = [...findings, ...readErrorFindings]
+  const corrective = [...findings, ...readErrorFindings, ...evidenceFindings]
 
   const probes = schedulerProbes(call.plugin)
   // Read the workspace ledger once, BEFORE the locked mutation. The reject path
@@ -394,8 +417,17 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
     { stage: def.id, round },
   )
 
-  // Register the stage's own artifacts (only the ones that really exist).
-  const registered = await registerGateArtifacts(call, state, def, rollback?.roles[0] ?? def.roles[0] ?? 'captain')
+  // Register the stage's own artifacts (only the ones that really exist). A
+  // stale artifact is deliberately skipped: re-registering it here would
+  // overwrite the old hash and erase the evidence that the gate just rejected.
+  const staleEvidencePaths = evidence.filter((row) => !row.ok).map((row) => row.path)
+  const registered = await registerGateArtifacts(
+    call,
+    state,
+    def,
+    rollback?.roles[0] ?? def.roles[0] ?? 'captain',
+    staleEvidencePaths,
+  )
 
   const notes: string[] = []
   if (evolution.recorded > 0) {
@@ -424,6 +456,13 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
       `工件读取失败 ${readErrors.length} 处（不是"文件不存在"）: `
         + readErrors.map((item) => `${item.path}（${item.reason}）`).join('；')
         + ' —— 已写进整改清单。',
+    )
+  }
+  if (evidence.length > 0) {
+    notes.push(
+      evidenceOk
+        ? `证据绑定: ${evidence.length} 个阶段工件的 sha256 与回报登记一致（${evidence.map((row) => row.path).join('、')}）。`
+        : `证据绑定失败: ${evidenceFindings.length} 个工件在回报后被改动/缺失（${evidence.filter((row) => !row.ok).map((row) => row.path).join('、')}）—— 已按未达标处理并写入整改清单。`,
     )
   }
   if (registered.length > 0) notes.push(`已登记工件: ${registered.join('、')}`)
@@ -482,6 +521,7 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
     wokenRoles,
     refusedCommands: [...(runnerOutput?.refused ?? [])],
     commands: commandRows(runnerOutput?.outcomes ?? []),
+    ...(evidence.length === 0 ? {} : { evidence }),
     ...(value.dodSummary === undefined ? {} : { dod: value.dodSummary }),
     ...(value.dodItems === undefined ? {} : { dodItems: value.dodItems }),
     ...(nextStageDef === undefined ? {} : { nextStage: nextStageDef.id, nextStageName: nextStageDef.name }),
@@ -640,6 +680,56 @@ async function escalateSecurityFromDocuments(
 
   return { hits: [...signal.hits], source: signal.source, addedRoles }
 }
+/** Compute current SHA-256 for one workspace-relative artifact path. */
+async function hashWorkspaceArtifact(call: ToolCallContext, relative: string): Promise<string> {
+  const bytes = await readFile(call.store.workspacePath(relative))
+  return createHash('sha256').update(bytes).digest('hex')
+}
+/**
+ * Verify host-recorded artifact hashes for one stage at gate time.
+ *
+ * Only artifacts registered by a member report carry `sha256`; older records
+ * (or artifacts the gate registers itself after a pass) are hashed and
+ * recorded without retroactively blocking them. A mismatch means the file the
+ * gate is about to inspect is not the report the captain was asked to judge.
+ */
+async function verifyStageEvidence(
+  call: ToolCallContext,
+  factoryId: string,
+  stageId: string,
+): Promise<GateEvidenceRow[]> {
+  let records
+  try {
+    records = await call.store.listArtifacts(factoryId)
+  } catch (error) {
+    logLine(call.plugin, 'warn', `证据哈希读取 artifacts.json 失败（不影响门禁裁决）: ${jsonText(String(error))}`)
+    return []
+  }
+  const rows: GateEvidenceRow[] = []
+  for (const record of records) {
+    if (record.stage !== stageId || record.sha256 === undefined) continue
+    try {
+      const actualSha256 = await hashWorkspaceArtifact(call, record.path)
+      const ok = actualSha256 === record.sha256
+      rows.push({
+        path: record.path,
+        sha256: record.sha256,
+        ok,
+        actualSha256,
+        ...(ok ? {} : { reason: 'artifact content changed after report' }),
+      })
+    } catch (error) {
+      rows.push({
+        path: record.path,
+        sha256: record.sha256,
+        ok: false,
+        reason: `artifact unreadable after report: ${error instanceof Error ? error.message : String(error)}`,
+      })
+    }
+  }
+  return rows
+}
+
 /** Every artifact path a gate tree references. */
 function gateArtifacts(def: StageDef): string[] {
   const found: string[] = []
@@ -656,9 +746,11 @@ async function registerGateArtifacts(
   state: FactoryState,
   def: StageDef,
   by: string,
+  skipPaths: readonly string[] = [],
 ): Promise<string[]> {
   const registered: string[] = []
   for (const relative of gateArtifacts(def)) {
+    if (skipPaths.includes(relative)) continue
     try {
       await call.store.primitives.stat(call.store.workspacePath(relative))
     } catch (error) {

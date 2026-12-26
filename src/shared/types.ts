@@ -554,6 +554,8 @@ export interface ArtifactRecord {
   readonly stage: string
   readonly bytes: number
   readonly at: number
+  /** Content hash at registration; lets a gate reject a file changed after report. */
+  readonly sha256?: string
 }
 
 /** The durable factory record — the single source of truth. */

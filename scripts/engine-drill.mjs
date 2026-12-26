@@ -625,6 +625,15 @@ async function ownersReportDone(workspace, factoryId, stageId) {
   // A substituted role answers through its stand-in, so the assignment — not the
   // stage definition — decides who owes a report.
   const roles = staffing.assigned.length > 0 ? staffing.assigned : direct
+  // Report the stage's declared artifacts so the evidence hash is refreshed
+  // after the fixture writes them (a real member reports after writing too).
+  const declared = []
+  const collectArtifacts = (gate) => {
+    if (gate?.artifact !== undefined && !declared.includes(gate.artifact)) declared.push(gate.artifact)
+    for (const child of gate?.checks ?? []) collectArtifacts(child)
+  }
+  collectArtifacts(def?.gate)
+  const artifacts = declared.filter((path) => existsSync(join(workspace, path)))
   let reported = 0
   if (DEBUG) {
     const trace = roles.map((role) => {
@@ -654,7 +663,12 @@ async function ownersReportDone(workspace, factoryId, stageId) {
       callTool(
         'factory_report',
         memberCtx(workspace, makeStore(workspace), `park-report-${stageId}-${role}`, member.sessionId, role),
-        { status: 'done', summary: `${stageId} 阶段工件已完成，请队长裁决门禁。`, stage: stageId },
+        {
+          status: 'done',
+          summary: `${stageId} 阶段工件已完成，请队长裁决门禁。`,
+          stage: stageId,
+          ...(artifacts.length === 0 ? {} : { artifacts }),
+        },
       ))
     // A refused `done` report is invisible in the record, so it has to be visible here.
     check.ok(
@@ -1019,6 +1033,34 @@ stage('06-gate-human', 'the humanApproval gate refuses thin evidence, then passe
   check.ok(
     registered.some((row) => row.path === 'PRD.md'),
     `the gate must register the artifact it verified: ${oneLine(registered.map((row) => row.path).join(','))}`,
+  )
+
+  // Content-addressed evidence: a file edited after the member's report must
+  // not be judged as the reported artifact. The gate rejects and names the path.
+  const evidenceFactory = await callTool('factory_plan', captainCtx(workspace, makeStore(workspace), 'evidence-plan'), {
+    brief: '写一份产品需求文档并验证工件证据绑定（独立 fixture）',
+  })
+  const evidenceApproved = await callTool('factory_approve', captainCtx(workspace, makeStore(workspace), 'evidence-approve'), {
+    factoryId: evidenceFactory.factoryId,
+  })
+  check.ok(evidenceApproved.spawned.length >= 1, 'the evidence fixture needs a member')
+  await writeArtifact(workspace, 'PRD.md', PRD_BODY)
+  await parkAndCheck(workspace, evidenceFactory.factoryId, 'requirement')
+  await writeArtifact(workspace, 'PRD.md', `${PRD_BODY}\n<!-- edited after report -->\n`)
+  const stale = await callTool('factory_gate', captainCtx(workspace, makeStore(workspace), 'evidence-gate'), {
+    factoryId: evidenceFactory.factoryId,
+    stageId: 'requirement',
+  })
+  check.equal(stale.action, 'reject', `a file changed after report must be rejected: ${oneLine(stale.detail)}`)
+  check.equal(stale.ok, false, 'stale evidence cannot pass')
+  check.ok(String(stale.detail).includes('证据哈希'), `the rejection must name the evidence check: ${oneLine(stale.detail)}`)
+  check.ok(
+    Array.isArray(stale.evidence) && stale.evidence.some((row) => row.path === 'PRD.md' && row.ok === false),
+    'the gate must return the failed evidence row',
+  )
+  check.ok(
+    (await makeStore(workspace).listArtifacts(evidenceFactory.factoryId)).find((row) => row.path === 'PRD.md')?.sha256 !== undefined,
+    'the report must record the host-computed sha256',
   )
 })
 

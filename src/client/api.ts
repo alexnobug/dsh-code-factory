@@ -439,12 +439,14 @@ function normalizeArtifact(raw: unknown): ArtifactRecord | undefined {
   if (!isRecord(raw)) return undefined
   const path = asString(raw.path)
   if (!path) return undefined
+  const sha256 = asString(raw.sha256)
   return {
     path,
     by: asString(raw.by) ?? '',
     stage: asString(raw.stage) ?? '',
     bytes: asNumber(raw.bytes) ?? 0,
     at: asNumber(raw.at) ?? 0,
+    ...(sha256 === undefined ? {} : { sha256 }),
   }
 }
 

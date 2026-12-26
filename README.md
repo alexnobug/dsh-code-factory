@@ -206,7 +206,7 @@ docs/               API contract, role/pipeline spec, architecture, E2E acceptan
   stack assumptions (and are never model-chosen), and custom session events must never be written.
 - **`src/domain/` is bundled into the browser half**, so nothing host-side may leak into it.
 - **Status (as of this refresh, t29).** Everything is landed and wired: the domain layer
-  (`src/domain/`, 10 modules / 4034 lines), the store (`src/store/`, 7 modules / 5108 lines), the member
+  (`src/domain/`, 10 modules / 4034 lines), the store (`src/store/`, 7 modules / 5125 lines), the member
   runtime (`src/runtime/`) and gate runner, the tool surface + host entry (`src/tools/` + `src/index.ts`,
   16 `factory_*` tools), the prompt section (`src/prompt/`, 4 modules, wired at order 118), the HTTP state
   route (`src/web/`, 2 modules), the cockpit client (`src/client/`, 6 modules → `lib/client.js`) and the

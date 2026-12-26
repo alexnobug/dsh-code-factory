@@ -166,6 +166,22 @@ const COMMAND_ROWS = {
   },
 } as const satisfies ValueSchemaSpec
 
+/** One content-addressed artifact evidence row returned by factory_gate. */
+const GATE_EVIDENCE_ROWS = {
+  type: 'array',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      path: { type: 'string', required: true },
+      sha256: { type: 'string', required: true },
+      ok: { type: 'boolean', required: true },
+      actualSha256: { type: 'string' },
+      reason: { type: 'string' },
+    },
+  },
+} as const satisfies ValueSchemaSpec
+
 /** One DoD item row. */
 const DOD_ITEMS = {
   type: 'array',
@@ -291,6 +307,7 @@ const ARTIFACT_ROWS = {
       stage: { type: 'string', required: true },
       bytes: { type: 'number', required: true },
       at: { type: 'number', required: true },
+      sha256: { type: 'string' },
     },
   },
 } as const satisfies ValueSchemaSpec
@@ -748,7 +765,8 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
         name: 'factory_gate',
         description:
           '对当前阶段出**门禁裁决**（只认真实证据：checklist 查 Markdown 标题、keyword 查最后结论行、'
-          + 'script 由执行器真实跑模板命令取退出码、dod 逐条机器校验；模型的说明一律不算通过）。'
+          + 'script 由执行器真实跑模板命令取退出码、dod 逐条机器校验；同时复核阶段工件的 sha256 证据绑定，'
+          + '文件在成员回报后被改动或缺失会按证据失效打回；模型的说明一律不算通过）。'
           + '返回 advance / reject / escalate / await_approval / delivered 之一：'
           + 'reject 会按 failGoto 回退、轮次 +1、把整改清单写进责任角色邮箱；轮次用尽（round ≥ maxRounds）返回 escalate；'
           + 'humanApproval 阶段在门禁通过后返回 await_approval，直到用户明确确认（再调用一次并传 humanConfirm=true）。',
@@ -787,6 +805,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
               wokenRoles: { type: 'array', required: true, items: { type: 'string' } },
               refusedCommands: { type: 'array', required: true, items: { type: 'string' } },
               commands: COMMAND_ROWS,
+              evidence: GATE_EVIDENCE_ROWS,
               dod: DOD_SUMMARY,
               dodItems: DOD_ITEMS,
               nextStage: { type: 'string' },

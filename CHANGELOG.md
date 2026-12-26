@@ -42,6 +42,9 @@
   16 个 factory 工具、45-tool registry 重新实测通过。
 - 新增**软暂停**：`factory_halt mode=pause` 只停止推进/派发，在跑成员继续完成并回报；
   默认 `mode=stop` 保持原有立即中断语义。`factory_resume` 两条路径共用。
+- 新增**内容寻址证据绑定**：工件登记时由宿主计算并记录 SHA-256（`ArtifactRecord.sha256`）；
+  `factory_report` 返回 `evidence` 证据行，`factory_gate` 在裁决前复核当前文件哈希，
+  文件在回报后被改动/缺失会返回 `evidence` 失败行并打回；`factory_status` 工件表带哈希。
 
 ## [0.2.3] — 2026-11-14
 
