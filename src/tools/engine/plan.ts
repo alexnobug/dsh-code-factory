@@ -224,6 +224,8 @@ export interface PlanFactoryInput {
   readonly taskType?: string
   readonly members?: string[]
   readonly maxMembers?: number
+  /** Privacy factory: no reuse/evolution read or write-back. */
+  readonly privacy?: boolean
 }
 /** Result of {@link planFactory} / {@link editFactoryPlan}. */
 export interface PlanFactoryResult {
@@ -236,6 +238,7 @@ export interface PlanFactoryResult {
   readonly phase: string
   readonly planReviewState: string
   readonly securityTriggered: boolean
+  readonly privacy: boolean
   readonly maxMembers: number
   readonly team: PlanRoleRow[]
   readonly stages: PlanStageRow[]
@@ -297,6 +300,7 @@ function projectPlan(
     phase: state.phase,
     planReviewState: state.planReviewState ?? 'awaiting_review',
     securityTriggered: state.securityTriggered,
+    privacy: state.privacy === true,
     maxMembers: decision.maxMembers,
     team: state.members.map((member) => roleRow(member.role)),
     stages: pipelineRows(state.pipeline),
@@ -387,13 +391,18 @@ export async function planFactory(call: ToolCallContext, input: PlanFactoryInput
   )
 
   const existing = await findIdenticalStagedPlan(call, brief, decision)
+  const privacy = input.privacy === true
   const notes: string[] = []
-  notes.push(...(await evolutionPlanNotes(call)))
-  // Global reuse library: suggest already-delivered cross-project assets. This
-  // is read-only and failure-tolerant — a missing/broken library never blocks
-  // planning (and never copies a file into the workspace by itself).
-  notes.push(...(await reusePlanNotes(call, brief, decision.taskType)))
-  if (existing !== undefined) {
+  if (privacy) {
+    notes.push('隐私工厂：不读取/写入跨项目复用库，也不写入工作区进化教训库（PROJECT_MEMORY.md 仍可人工维护并被注入）。')
+  } else {
+    notes.push(...(await evolutionPlanNotes(call)))
+    // Global reuse library: suggest already-delivered cross-project assets. This
+    // is read-only and failure-tolerant — a missing/broken library never blocks
+    // planning (and never copies a file into the workspace by itself).
+    notes.push(...(await reusePlanNotes(call, brief, decision.taskType)))
+  }
+  if (existing !== undefined && (existing.privacy === true) === privacy) {
     notes.push(`检测到完全相同的 staged 计划 ${existing.id}，直接复用（幂等）；如需修改请用 factory_edit_plan。`)
     return projectPlan(
       call,
@@ -413,6 +422,7 @@ export async function planFactory(call: ToolCallContext, input: PlanFactoryInput
     securityTriggered: decision.securityTriggered,
     ...(decision.securityHits === undefined ? {} : { securityHits: [...decision.securityHits] }),
     ...(decision.securitySource === undefined ? {} : { securitySource: decision.securitySource }),
+    ...(privacy ? { privacy: true } : {}),
     members: freshMemberRecords(decision.team),
     stages: freshStageRecords(decision.pipeline),
     phase: 'staged',
@@ -447,6 +457,8 @@ export interface EditPlanInput {
   readonly members?: string[]
   readonly maxMembers?: number
   readonly note?: string
+  /** Staged-only: privacy factory (no reuse/evolution read or write-back). */
+  readonly privacy?: boolean
   /** Running revision: required reason for the audit trail. */
   readonly reason?: string
   /** Running revision: first unfinished stage to reset (suffix re-run; passed stages preserved). */
@@ -476,9 +488,9 @@ async function reviseRunningPlan(
   loaded: FactoryState,
   input: EditPlanInput,
 ): Promise<EditPlanResult> {
-  if (input.name !== undefined || input.taskType !== undefined || input.members !== undefined || input.maxMembers !== undefined) {
+  if (input.name !== undefined || input.taskType !== undefined || input.members !== undefined || input.maxMembers !== undefined || input.privacy !== undefined) {
     throw new FactoryToolError(
-      'code-factory: 运行中计划修订只能改 brief / fromStage / requireApproval；name、taskType、编制和上限已冻结（要改这些请新建工厂）。',
+      'code-factory: 运行中计划修订只能改 brief / fromStage / requireApproval；name、taskType、编制、上限与隐私模式已冻结（要改这些请新建工厂）。',
     )
   }
   const factoryId = loaded.id
@@ -639,6 +651,7 @@ async function reviseRunningPlan(
     phase: revised.phase,
     planReviewState: revised.planReviewState ?? 'approved',
     securityTriggered: revised.securityTriggered,
+    privacy: revised.privacy === true,
     maxMembers: call.config.maxMembers,
     team: revised.members.map((member) => roleRow(member.role)),
     stages: pipelineRows(revised.pipeline),
@@ -699,15 +712,17 @@ export async function editFactoryPlan(call: ToolCallContext, input: EditPlanInpu
   const nameInput = optional(input.name)
   const typeInput = optional(input.taskType)
   const noteInput = optional(input.note)
+  const privacyInput = input.privacy
   if (briefInput !== undefined) changedFields.push('brief')
   if (nameInput !== undefined) changedFields.push('name')
   if (typeInput !== undefined) changedFields.push('taskType')
   if (input.members !== undefined && input.members.length > 0) changedFields.push('members')
   if (input.maxMembers !== undefined) changedFields.push('maxMembers')
+  if (privacyInput !== undefined) changedFields.push('privacy')
   if (noteInput !== undefined) changedFields.push('note')
   if (changedFields.length === 0) {
     throw new FactoryToolError(
-      'code-factory: 没有给出任何要修改的内容（brief / name / taskType / members / maxMembers / note 至少给一项）。',
+      'code-factory: 没有给出任何要修改的内容（brief / name / taskType / members / maxMembers / privacy / note 至少给一项）。',
     )
   }
 
@@ -747,6 +762,7 @@ export async function editFactoryPlan(call: ToolCallContext, input: EditPlanInpu
       securityTriggered: decision.securityTriggered,
       ...(decision.securityHits === undefined ? {} : { securityHits: [...decision.securityHits] }),
       ...(decision.securitySource === undefined ? {} : { securitySource: decision.securitySource }),
+      ...(privacyInput === undefined ? {} : { privacy: privacyInput }),
       members: freshMemberRecords(decision.team),
       stages: freshStageRecords(decision.pipeline),
       planReviewState: 'awaiting_review',

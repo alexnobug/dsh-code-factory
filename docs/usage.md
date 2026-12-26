@@ -225,6 +225,18 @@ factory_dispatch → 等成员用 factory_report（完成）或 factory_block（
   每次派发/打回读取一次（截断 6000 字符），以只读「项目记忆」块注入成员简报。缺失或不可读时静默跳过，不阻塞派发。
 - 不引入自动记忆写入或跨项目污染：项目规则放 `PROJECT_MEMORY.md` / 工件，可复用资产仍走 `factory_reuse`，教训走 `evolution`。
 
+### 3.9 隐私工厂与密钥脱敏
+
+- `factory_plan` / staged `factory_edit_plan` 支持 `privacy: true`（默认 false）：
+  - 不检索/不提示跨项目复用库；`factory_reuse action=harvest` 对隐私工厂直接拒绝；
+  - 门禁 reject 与 DoD 失败不写入工作区进化教训库（不 write-back）；
+  - `factory_status.privacy=true` 且 notes 明确提示；运行中不能切换 privacy；
+  - `PROJECT_MEMORY.md` 仍可人工维护并被注入。
+- **密钥脱敏（best-effort）**：进入邮箱/报告/门禁详情的文本经 `clip`/`redactSecrets` 处理，覆盖
+  `sk-…`、`ghp_…`、`AKIA…`、`Bearer …`、`password/token/api_key/secret = …`、PEM 私钥块；
+  原始凭证不会写入 inbox 或回报摘要。它是模式匹配，不是秘密管理系统；真正的风险审批/工具级
+  审批钩子与 secrets 注入仍待接入（当前 P1 #10 的剩余部分）。
+
 任何时候都可以用 `factory_status` 读磁盘真相来决策；需要留痕迹就用 `factory_message`。**不要凭记忆推进流水线**：每个工具返回里的 `nextAction` 才是权威指引（§9.1）。
 
 ---

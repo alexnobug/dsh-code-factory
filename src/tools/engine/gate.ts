@@ -29,6 +29,7 @@ import { FactoryToolError, loadFactory, mutateFactory, readEvolutionLessons, req
 import type { ToolCallContext } from '../context.js'
 
 import { optional, recordAttempt, settleAttempts, postMail, captainNote, freshMemberRecords, gateRunnerFor, commandRows, readProjectMemory } from './plumbing.js'
+import { redactSecrets } from '../../shared/redact.js'
 import { summarizeDodStates, summarizeDodAudit, dodRows } from './dod.js'
 import type { CommandRow, DodItemRow, DodSummaryRow } from './plumbing.js'
 
@@ -215,9 +216,9 @@ export async function gateFactory(call: ToolCallContext, input: GateFactoryInput
   )
   const evidenceOk = evidenceFindings.length === 0
   const evaluation = runnerOutput?.evaluation
-  const baseDetail = runnerOutput === undefined
+  const baseDetail = redactSecrets(runnerOutput === undefined
     ? `用户已确认 humanApproval 阶段「${def.name}」的产出（沿用上一轮门禁证据）`
-    : (evaluation?.detail ?? '门禁未给出结论')
+    : (evaluation?.detail ?? '门禁未给出结论'))
   const detail = evidenceOk
     ? baseDetail
     : `${baseDetail}；证据哈希校验失败 ${evidenceFindings.length} 项（工件在回报后被改动或缺失）`
@@ -578,6 +579,7 @@ async function recordGateEvolution(
   gateOk: boolean,
 ): Promise<GateEvolutionReport> {
   try {
+    if (state.privacy === true) return { recorded: 0, resolved: 0 }
     if (gateOk) {
       const stageDef = getStage(state.pipeline, def.id) ?? def
       const staffing = resolveStageRoles(stageDef, state.members.map((member) => member.role))

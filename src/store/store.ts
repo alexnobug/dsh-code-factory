@@ -301,6 +301,8 @@ export interface CreateFactoryInput {
   readonly pipeline: PipelineId
   readonly captainSessionId: string
   readonly securityTriggered?: boolean
+  /** Privacy factory: no reuse/evolution write-back. */
+  readonly privacy?: boolean
   /** The words that caused the security path, and which input they came from (H4). */
   readonly securityHits?: readonly string[]
   readonly securitySource?: SecuritySignalSource
@@ -794,6 +796,7 @@ export class FactoryStore {
       captainSessionId: input.captainSessionId,
       phase: input.phase ?? 'staged',
       securityTriggered: input.securityTriggered ?? false,
+      ...(input.privacy === true ? { privacy: true } : {}),
       ...(input.securityHits === undefined ? {} : { securityHits: [...input.securityHits] }),
       ...(input.securitySource === undefined ? {} : { securitySource: input.securitySource }),
       members: (input.members ?? []).map(toMemberState),

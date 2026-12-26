@@ -190,7 +190,7 @@ export async function reportFromMember(call: ToolCallContext, input: MemberRepor
   if (!['working', 'done', 'blocked', 'note'].includes(statusRaw)) {
     throw new FactoryToolError(`code-factory: status 只能是 working / done / blocked / note，收到 ${JSON.stringify(statusRaw)}。`)
   }
-  const summaryText = required(input.summary, 'summary（本次工作的一句话结论）')
+  const summaryText = clip(required(input.summary, 'summary（本次工作的一句话结论）'), 2000)
   const resolved = await resolveMemberFactory(call, input.factoryId)
   const factoryId = resolved.state.id
   const requestedStageRaw = optional(input.stage)

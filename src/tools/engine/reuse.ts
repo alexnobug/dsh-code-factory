@@ -244,6 +244,9 @@ export async function reuseFactory(call: ToolCallContext, input: ReuseFactoryInp
     }
     const factoryId = requireFactoryId(rawFactoryId)
     const state = await loadFactory(call, factoryId)
+    if (state.privacy === true) {
+      throw new FactoryToolError(`code-factory: 工厂 ${factoryId} 是隐私工厂（privacy=true），禁止沉淀到跨项目复用库。`)
+    }
     if (state.phase !== 'delivered') {
       throw new FactoryToolError(
         `code-factory: 工厂 ${factoryId} 当前 phase=${state.phase}，不能沉淀到复用库 —— `

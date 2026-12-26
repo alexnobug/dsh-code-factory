@@ -655,7 +655,8 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
           + '何时用：用户给出要做的目标、且还没有已批准的计划时。'
           + '拿到结果后把计划完整呈现给用户并结束本轮——只有用户明确批准后才能调用 factory_approve。'
           + '同一个 brief 重复调用是幂等的（复用已存在的 staged 计划）。'
-          + '规划时会自动检索跨项目复用库，命中可复用资产会写进 notes（不会自动复制文件）。',
+          + '规划时会自动检索跨项目复用库，命中可复用资产会写进 notes（不会自动复制文件）。'
+          + 'privacy=true 创建隐私工厂：不读写跨项目复用库、不写入进化教训库。',
         parameters: {
           brief: { type: 'string', required: true, description: '用户的原始需求（原样传入，不要改写、不要补全）。' },
           name: { type: 'string', description: '工厂显示名；省略时取 brief 第一行。' },
@@ -676,6 +677,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
               + '装不下模板需要的岗位时不会静默：结果里的 trimmedRequired 会列出被裁掉的岗位，'
               + '对应阶段将退回 ROLE_FALLBACKS。',
           },
+          privacy: { type: 'boolean', description: '隐私工厂：不读写跨项目复用库，不写入工作区进化教训库（默认 false）。' },
         },
         output: {
           schema: {
@@ -691,6 +693,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
               phase: { type: 'string', required: true },
               planReviewState: { type: 'string', required: true },
               securityTriggered: { type: 'boolean', required: true },
+              privacy: { type: 'boolean', required: true },
               maxMembers: { type: 'number', required: true },
               team: ROLE_ROWS,
               stages: PLAN_STAGE_ROWS,
@@ -734,6 +737,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
           taskType: { type: 'string', enum: TASK_TYPE_IDS, description: '新的任务类型（仅 staged）。' },
           members: { type: 'array', items: { type: 'string' }, description: '新的编制（仅 staged）。' },
           maxMembers: { type: 'number', description: '新的编制上限（仅 staged）。' },
+          privacy: { type: 'boolean', description: 'staged-only：切换隐私工厂（不读写复用库、不写进化教训库）。' },
           note: { type: 'string', description: 'staged 这次改动的原因/用户原话，会记进工厂 feed。' },
           reason: { type: 'string', description: '运行中修订的必填审计理由（说明为什么改/谁要求）。' },
           fromStage: { type: 'string', description: '运行中修订：从该阶段起重置其后未完成阶段（suffix）；已 passed 阶段受保护。' },
@@ -753,6 +757,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
               phase: { type: 'string', required: true },
               planReviewState: { type: 'string', required: true },
               securityTriggered: { type: 'boolean', required: true },
+              privacy: { type: 'boolean', required: true },
               maxMembers: { type: 'number', required: true },
               team: ROLE_ROWS,
               stages: PLAN_STAGE_ROWS,
@@ -991,6 +996,7 @@ export function registerFactoryCaptainTools(ctx: Context, config: FactoryToolCon
               pipeline: { type: 'string' },
               planReviewState: { type: 'string' },
               securityTriggered: { type: 'boolean' },
+              privacy: { type: 'boolean' },
               brief: { type: 'string' },
               captainSessionId: { type: 'string' },
               factoryFile: { type: 'string' },

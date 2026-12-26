@@ -23,6 +23,7 @@ import type { GateRunner } from '../../runtime/gates-runner.js'
 import type { DispatchAttempt, StageDispatchOutcome, StageDispatchPlan } from '../../runtime/scheduler.js'
 import { activeStage, pendingStages, transitionStage } from '../../store/state.js'
 import { FactoryToolError, logLine, loadFactory, requireFactoryId } from '../context.js'
+import { redactSecrets } from '../../shared/redact.js'
 import type { ToolCallContext } from '../context.js'
 
 /* ------------------------------------------------------------------ limits */
@@ -99,7 +100,8 @@ export function required(value: unknown, what: string): string {
 }
 /** Truncates a string for a mailbox line / a tool result. */
 export function clip(text: string, max = MAIL_CLIP_CHARS): string {
-  return text.length <= max ? text : `${text.slice(0, max)}\n…（截断，共 ${text.length} 字符）`
+  const safe = redactSecrets(text)
+  return safe.length <= max ? safe : `${safe.slice(0, max)}\n…（截断，共 ${safe.length} 字符）`
 }
 /** A finite non-negative integer, or `undefined`. */
 export function optionalCount(value: unknown, minimum = 0): number | undefined {

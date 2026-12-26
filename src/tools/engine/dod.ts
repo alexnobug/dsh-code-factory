@@ -246,6 +246,7 @@ export async function recordDodLessons(
   state: FactoryState,
   items: readonly DodLessonItem[],
 ): Promise<number> {
+  if (state.privacy === true) return 0
   const failures = items.filter((item) => item.status === 'failed' || item.status === 'pending')
   if (failures.length === 0) return 0
   const roster = state.members.map((member) => member.role)

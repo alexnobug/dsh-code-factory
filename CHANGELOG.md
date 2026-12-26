@@ -68,6 +68,9 @@
   `factory_status.tasks` 暴露同一任务板。
 - P1 上下文交接与项目记忆：成员 spawn/dispatch/rework 简报增加已通过阶段交接与上游工件索引；
   工作区可选 `PROJECT_MEMORY.md` 以只读块注入（截断 6000 字符，缺失静默跳过），不自动写入。
+- P1 隐私工厂与密钥脱敏：`factory_plan`/staged edit 新增 `privacy`，隐私工厂禁止 reuse harvest、
+  不写进化教训，`factory_status.privacy` 可见；报告/邮箱/门禁文本经模式脱敏（API key、Bearer、
+  password/token 赋值、PEM 私钥）。风险审批钩子与 secrets 注入仍未完成。
 
 ## [0.2.3] — 2026-11-14
 

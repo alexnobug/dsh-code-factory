@@ -1351,6 +1351,41 @@ stage('08-member-tools', 'member report/inbox/block resolve their factory from t
   const taskStatus = await callTool('factory_status', captainCtx(workspace, makeStore(workspace), 'task-status'), { factoryId: id })
   check.ok((taskStatus.tasks ?? []).some((task) => task.id === taskId), 'factory_status.tasks must expose the same task board')
 
+  // Privacy factory + secret redaction: privacy is durable, harvest is refused,
+  // and credentials in a report never reach the durable mailbox or tool summary.
+  const privacyPlan = await callTool('factory_plan', captainCtx(workspace, makeStore(workspace), 'privacy-plan'), {
+    brief: '隐私工厂测试（独立 fixture）',
+    privacy: true,
+  })
+  check.equal(privacyPlan.privacy, true, 'privacy must be echoed in the plan result')
+  const privacyId = privacyPlan.factoryId
+  check.equal((await readRecord(workspace, privacyId)).privacy, true, 'privacy must be persisted on factory.json')
+  const privacyStatus = await callTool('factory_status', captainCtx(workspace, makeStore(workspace), 'privacy-status'), { factoryId: privacyId })
+  check.equal(privacyStatus.privacy, true, 'factory_status must expose privacy=true')
+  check.ok(privacyStatus.notes.some((line) => /隐私工厂/u.test(line)), 'factory_status must explain privacy mode')
+  const privacyHarvest = await settles(() => callTool('factory_reuse', captainCtx(workspace, makeStore(workspace), 'privacy-harvest'), {
+    action: 'harvest',
+    factoryId: privacyId,
+    paths: ['PRD.md'],
+    name: 'privacy probe',
+  }))
+  check.equal(privacyHarvest.ok, false, 'a privacy factory must refuse reuse harvest')
+  await callTool('factory_approve', captainCtx(workspace, makeStore(workspace), 'privacy-approve'), { factoryId: privacyId })
+  const privacyMember = (await readRecord(workspace, privacyId)).members.find((row) => typeof row.sessionId === 'string' && row.sessionId !== '')
+  check.ok(privacyMember !== undefined, 'the privacy fixture needs an active member')
+  if (privacyMember !== undefined) {
+    const rawSecret = 'sk-abcdef1234567890'
+    const secretReport = await callTool('factory_report', memberCtx(workspace, makeStore(workspace), 'privacy-report', privacyMember.sessionId, privacyMember.role), {
+      factoryId: privacyId,
+      status: 'working',
+      summary: `debug key ${rawSecret} password=hunter2`,
+    })
+    check.ok(!String(secretReport.summary).includes(rawSecret), 'a report summary must redact API keys')
+    check.ok(String(secretReport.summary).includes('sk-***'), 'the report summary must show the redaction marker')
+    const privacyMail = await makeStore(workspace).readAllMessages(privacyId)
+    check.ok(!JSON.stringify(privacyMail).includes(rawSecret), 'the durable mailbox must not contain the raw secret')
+  }
+
   const registered = await makeStore(workspace).listArtifacts(id)
   check.ok(
     registered.some((row) => row.path === 'PRD.md'),

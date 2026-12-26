@@ -616,6 +616,8 @@ export interface FactoryState {
   members: MemberState[]
   stages: StageStateRec[]
   dod: DodState[]
+  /** Privacy factory: no cross-project reuse/evolution write-back. */
+  privacy?: boolean
   /** Controlled member-to-member Q&A ledger, oldest first (bounded). */
   qa?: QaRecord[]
   /** Explicit in-stage tasks / shared todos (factory_task), bounded. */

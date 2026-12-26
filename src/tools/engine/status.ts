@@ -277,6 +277,7 @@ export interface StatusFactoryResult {
   readonly pipeline?: string
   readonly planReviewState?: string
   readonly securityTriggered?: boolean
+  readonly privacy?: boolean
   readonly brief?: string
   readonly captainSessionId?: string
   readonly factoryFile?: string
@@ -401,6 +402,9 @@ export async function readFactoryStatus(call: ToolCallContext, input: StatusFact
         + ' —— 无法判定执行者是否在场，不要据此判定工厂卡死。',
     )
   }
+  if (state.privacy === true) {
+    notes.push('隐私工厂：不读写跨项目复用库，不写入工作区进化教训库；派发/打回仍注入 PROJECT_MEMORY.md。')
+  }
   const stalled = progressIsStalled(state.progress) && state.phase === 'running'
   if (stalled) {
     notes.push(
@@ -447,6 +451,7 @@ export async function readFactoryStatus(call: ToolCallContext, input: StatusFact
     pipeline: state.pipeline,
     ...(state.planReviewState === undefined ? {} : { planReviewState: state.planReviewState }),
     securityTriggered: state.securityTriggered,
+    ...(state.privacy === true ? { privacy: true } : {}),
     brief: state.brief,
     captainSessionId: state.captainSessionId,
     factoryFile: planPath(call, state.id),
